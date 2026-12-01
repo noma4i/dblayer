@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Remove main-thread preference reads when Android uploads start.
+
 ## 6.52.1 - 2026-11-27
 
 ### Fixed

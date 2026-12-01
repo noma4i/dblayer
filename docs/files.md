@@ -201,6 +201,7 @@ For a batch, this rule applies to each item key. A single failed upload at an it
 On iOS the PUT of a file runs in the app, see [upload with the app in the background](#upload-with-the-app-in-the-background). The outbox keeps an upload that the app stopped and sends it after the next start.
 
 On Android the app gives the text and the small icon of the notification to `DBlayer.open` as `uploadNotification = UploadNotification(title, text, icon)`.
+The scheduled upload carries its initial notification. Android posts it without reading preferences.
 
 API 34 and later run one user-initiated job with a network requirement. Below API 34 the library runs a sticky `dataSync` foreground task that starts its notification before `open` finishes: `open` fails with `Config` when the manifest of the app lacks `android.permission.FOREGROUND_SERVICE_DATA_SYNC`. The library does not use WorkManager. A job or foreground task never repeats a transfer: retries follow the upload `Backoff` of the core. When the system refuses the start, the reason appears in the `error` (kind `refused`) of the accepted upload until the next job is asked, and nothing else changes. The notification of the job shows the share of the running uploads as its progress. Upload requests (the file `PUT`, the steps and the content mutation) use the network of the job, all other requests use the default route. A restart or a force stop continues at the next `open`.
 

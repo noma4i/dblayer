@@ -1,5 +1,7 @@
 package com.noma4i.dblayer
 
+import android.app.Application
+import android.app.Notification
 import android.app.job.JobScheduler
 import com.noma4i.dblayer.models.Asset
 import com.noma4i.dblayer.models.User
@@ -24,7 +26,7 @@ import org.robolectric.Shadows.shadowOf
 @org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
 @org.robolectric.annotation.Config(sdk = [35], shadows = [PulsingService::class])
 class UploadWorkTest {
-    private val notification = UploadNotification("Uploading", "Files are on their way", 1)
+    private val notification = UploadNotification("Uploading", "Files are on their way", android.R.drawable.stat_sys_upload)
 
     @Test
     fun theApiLevelPicksTheUserInitiatedJobFromApi34AndTheForegroundServiceBelow() {
@@ -37,12 +39,13 @@ class UploadWorkTest {
     fun theJobIsUserInitiatedNeedsANetworkAndIsNotPersisted() {
         val context = org.robolectric.RuntimeEnvironment.getApplication()
         val round = RoundJob(7uL, 3u, 9uL)
-        assertNull(UploadJobService.schedule(context, round))
+        assertNull(UploadJobService.schedule(context, round, UploadNotifications.build(context, notification)))
         val job = context.getSystemService(JobScheduler::class.java).allPendingJobs.single()
         assertTrue(job.isUserInitiated)
         assertTrue(job.networkType != android.app.job.JobInfo.NETWORK_TYPE_NONE)
         assertTrue(!job.isPersisted)
         assertEquals("the system job carries the round value of the core", round, roundJobOf(job.extras))
+        assertUploadNotification(job.transientExtras.getParcelable(UploadNotifications.EXTRA, Notification::class.java))
     }
 
     @Test
@@ -98,7 +101,6 @@ class UploadWorkTest {
     @Test
     fun twoStartCommandsWithDifferentIdentitiesReachTheOwnerBoth() = bounded {
         val context = org.robolectric.RuntimeEnvironment.getApplication()
-        UploadNotifications.store(context, notification)
         val database = openSigned(Config(null), modelsJSON, MockTransport())
         val ended = java.util.concurrent.CopyOnWriteArrayList<UInt>()
         try {
@@ -108,8 +110,8 @@ class UploadWorkTest {
                 override fun roundProgress(roundId: UInt, fraction: Double) {}
             })
             val controller = Robolectric.buildService(UploadService::class.java).create()
-            controller.withIntent(android.content.Intent(context, UploadService::class.java).putExtra("request", 1L).putExtra("round", 1L).putExtra("epoch", 1L)).startCommand(0, 1)
-            controller.withIntent(android.content.Intent(context, UploadService::class.java).putExtra("request", 2L).putExtra("round", 2L).putExtra("epoch", 1L)).startCommand(0, 2)
+            controller.withIntent(scheduleForeground(context, RoundJob(1uL, 1u, 1uL))).startCommand(0, 1)
+            controller.withIntent(scheduleForeground(context, RoundJob(2uL, 2u, 1uL))).startCommand(0, 2)
             UploadService.opened(database)
             eventually("the owner answered both starts") { ended.toSet() == setOf(1u, 2u) }
         } finally {
@@ -140,10 +142,10 @@ class UploadWorkTest {
         val scheduler = context.getSystemService(JobScheduler::class.java)
         val database = openSigned(Config(null), modelsJSON, MockTransport())
         try {
-            val rounds = UploadRounds(context, database, UploadScheduler { _, _ -> null })
+            val rounds = UploadRounds(context, database, notification, UploadScheduler { _, _, _ -> null })
             UploadNetwork.requested(RoundJob(2uL, 8u, 1uL))
             UploadNetwork.started(RoundJob(2uL, 8u, 1uL), null)
-            UploadJobService.schedule(context, RoundJob(2uL, 8u, 1uL))
+            UploadJobService.schedule(context, RoundJob(2uL, 8u, 1uL), UploadNotifications.build(context, notification))
             rounds.endJob(7u)
             assertEquals(8u, roundJobOf(scheduler.getPendingJob(UploadJobService.JOB_ID)!!.extras).roundId)
             refused { OkHttpTransport().send(probeRequest("http://127.0.0.1:1/graphql", "{}").copy(purpose = NetworkPurpose.TRANSFER)) }
@@ -158,8 +160,9 @@ class UploadWorkTest {
     @Test
     fun theProgressOfTheRoundIsTheProgressOfTheNotificationOfTheJob() {
         val context = org.robolectric.RuntimeEnvironment.getApplication()
-        UploadNotifications.store(context, notification)
-        assertEquals(40, UploadNotifications.build(context, 0.4).extras.getInt(android.app.Notification.EXTRA_PROGRESS))
+        val progress = UploadNotifications.build(context, notification, 0.4)
+        assertUploadNotification(progress)
+        assertEquals(40, progress.extras.getInt(Notification.EXTRA_PROGRESS))
     }
 
     private suspend fun refused(block: suspend () -> RawOutcome) {
@@ -174,7 +177,7 @@ class UploadWorkTest {
             val source = java.io.File(directory, "image.png").apply { writeText("image") }
             val database = openSigned(Config(null), modelsJSON, MockTransport(), operations = """[{"name":"CreateBlob","document":"mutation CreateBlob { createBlob { url headers signedId blobId } }"},{"name":"CreateAssets","document":"mutation CreateAssets { createAssets { assets { id clientKey size } } }"}]""")
             database.setOnline(false)
-            database.setRoundJobs(UploadRounds(org.robolectric.RuntimeEnvironment.getApplication(), database, UploadScheduler { _, _ -> Refusal(RoundRefusal.JOB_REFUSED, "") }))
+            database.setRoundJobs(UploadRounds(org.robolectric.RuntimeEnvironment.getApplication(), database, notification, UploadScheduler { _, _, _ -> Refusal(RoundRefusal.JOB_REFUSED, "") }))
             fun batch(keys: IntRange) = keys.map { UploadItem(values = buildJsonObject { put("clientKey", "key-$it"); put("size", 2) }, path = source.path) }
             val rows = AccountScope.current().uploadBatch(Asset, batch(0..1), UploadBatchRequest(operation = "create_files"))
             Asset.ids(rows.items.map { it.optimisticValue.id }).rowsReach("every member of the refused batch shows the reason") { found ->
@@ -190,10 +193,9 @@ class UploadWorkTest {
     fun theUploadServiceShowsItsNotificationBeforeOpenFinishedAndStopsWhenNothingIsUnfinished() = bounded {
         closeForCleanup()
         val context = org.robolectric.RuntimeEnvironment.getApplication()
-        UploadNotifications.store(context, notification)
         val controller = Robolectric.buildService(UploadService::class.java).create()
-        controller.withIntent(android.content.Intent(context, UploadService::class.java).putExtra("request", 1L).putExtra("round", 1L).putExtra("epoch", 1L)).startCommand(0, 1)
-        assertNotNull("the foreground notification is shown before open ran", shadowOf(controller.get()).lastForegroundNotification)
+        controller.withIntent(scheduleForeground(context, RoundJob(1uL, 1u, 1uL))).startCommand(0, 1)
+        assertUploadNotification(shadowOf(controller.get()).lastForegroundNotification)
         assertTrue(!shadowOf(controller.get()).isStoppedBySelf)
         try {
             DBlayer.open(context, endpoint = SCRIPTED_ENDPOINT, transport = MockTransport(), modelsJson = modelsJSON, operations = UPLOAD_STEP_OPERATIONS.filter { it.first != "CreateAsset" }.map { (name, text) -> object : GraphQLOperation { override val operationName = name; override val document = text } }, uploadNotification = notification)
@@ -201,5 +203,18 @@ class UploadWorkTest {
         } finally {
             closeForCleanup()
         }
+    }
+
+    private fun scheduleForeground(context: Application, round: RoundJob): android.content.Intent {
+        assertNull(UploadService.start(context, round, UploadNotifications.build(context, notification)))
+        return checkNotNull(shadowOf(context).nextStartedService)
+    }
+
+    private fun assertUploadNotification(posted: Notification?) {
+        assertNotNull("the scheduled upload carries a notification", posted)
+        val shown = checkNotNull(posted)
+        assertEquals(notification.title, shown.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
+        assertEquals(notification.text, shown.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString())
+        assertEquals(notification.smallIcon, shown.smallIcon.resId)
     }
 }
