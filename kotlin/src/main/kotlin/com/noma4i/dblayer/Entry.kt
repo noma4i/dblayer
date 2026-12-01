@@ -87,11 +87,11 @@ object DBlayer {
     ) {
         offCaller {
             val dataSync = dataSyncDeclared(android.os.Build.VERSION.SDK_INT) { context.packageManager.getPackageInfo(context.packageName, android.content.pm.PackageManager.GET_PERMISSIONS).requestedPermissions.orEmpty().toList() }
-            UploadNotifications.store(context, uploadNotification)
+            UploadNotifications.registerChannel(context, uploadNotification)
             val ports = OpenPorts(transport, encrypted, credentials, http, endpoint, OkHttpTransport(headers), dataSync, preparer, cloud = cloud)
             NetworkStatus(context)
             val made = opener.open(Config(path), modelsJson, OpenOptions(definitions(operations)), ports, SystemObservers(context))
-            made.setRoundJobs(UploadRounds(context.applicationContext, made))
+            made.setRoundJobs(UploadRounds(context.applicationContext, made, uploadNotification))
             UploadService.opened(made)
         }
     }

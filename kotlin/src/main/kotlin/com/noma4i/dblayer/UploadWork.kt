@@ -23,28 +23,17 @@ import okhttp3.OkHttpClient
 class UploadNotification(val title: String, val text: String, @DrawableRes val smallIcon: Int)
 
 internal object UploadNotifications {
-    private const val FILE = "com.noma4i.dblayer.uploads"
     const val CHANNEL = "com.noma4i.dblayer.uploads"
     const val ID = 0x0DB1
+    const val EXTRA = "com.noma4i.dblayer.notification"
 
-    fun store(context: Context, notification: UploadNotification) {
-        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
-            .putString("title", notification.title).putString("text", notification.text).putInt("icon", notification.smallIcon).apply()
-    }
-
-    private fun stored(context: Context): UploadNotification {
-        val file = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
-        val title = file.getString("title", null)
-        val text = file.getString("text", null)
-        check(title != null && text != null && file.contains("icon")) { "the upload notification is not declared: pass uploadNotification to DBlayer.open" }
-        return UploadNotification(title, text, file.getInt("icon", 0))
-    }
-
-    fun build(context: Context, fraction: Double? = null): Notification {
-        val shown = stored(context)
+    fun registerChannel(context: Context, config: UploadNotification) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.createNotificationChannel(NotificationChannel(CHANNEL, shown.title, NotificationManager.IMPORTANCE_LOW))
-        val builder = Notification.Builder(context, CHANNEL).setContentTitle(shown.title).setContentText(shown.text).setSmallIcon(shown.smallIcon).setOngoing(true)
+        manager.createNotificationChannel(NotificationChannel(CHANNEL, config.title, NotificationManager.IMPORTANCE_LOW))
+    }
+
+    fun build(context: Context, config: UploadNotification, fraction: Double? = null): Notification {
+        val builder = Notification.Builder(context, CHANNEL).setContentTitle(config.title).setContentText(config.text).setSmallIcon(config.smallIcon).setOngoing(true)
         if (fraction != null) builder.setProgress(100, (fraction * 100).toInt(), false)
         return builder.build()
     }
@@ -63,22 +52,22 @@ internal fun dataSyncDeclared(sdk: Int, requested: () -> Collection<String>): Bo
 internal class Refusal(val kind: RoundRefusal, val detail: String)
 
 internal fun interface UploadScheduler {
-    fun start(context: Context, job: RoundJob): Refusal?
+    fun start(context: Context, job: RoundJob, notification: Notification): Refusal?
 }
 
 internal object SystemUploadScheduler : UploadScheduler {
-    override fun start(context: Context, job: RoundJob): Refusal? = when (uploadMode(Build.VERSION.SDK_INT)) {
-        UploadMode.UserInitiatedJob -> UploadJobService.schedule(context, job)
-        UploadMode.ForegroundService -> UploadService.start(context, job)
+    override fun start(context: Context, job: RoundJob, notification: Notification): Refusal? = when (uploadMode(Build.VERSION.SDK_INT)) {
+        UploadMode.UserInitiatedJob -> UploadJobService.schedule(context, job, notification)
+        UploadMode.ForegroundService -> UploadService.start(context, job, notification)
     }
 }
 
 /** The jobs of the rounds of the core: the core asks for a job, the system runs it, the core ends it. */
-internal class UploadRounds(private val context: Context, private val database: Database, private val scheduler: UploadScheduler = SystemUploadScheduler) : RoundJobsSink {
+internal class UploadRounds(private val context: Context, private val database: Database, private val config: UploadNotification, private val scheduler: UploadScheduler = SystemUploadScheduler) : RoundJobsSink {
     override fun scheduleJob(job: RoundJob) {
         UploadNetwork.requested(job)
         val refusal = try {
-            scheduler.start(context, job)
+            scheduler.start(context, job, UploadNotifications.build(context, config))
         } catch (error: RuntimeException) {
             Refusal(RoundRefusal.SCHEDULER_FAILED, error.message ?: error.javaClass.simpleName)
         }
@@ -93,7 +82,7 @@ internal class UploadRounds(private val context: Context, private val database: 
     }
 
     override fun roundProgress(roundId: UInt, fraction: Double) {
-        val notification = UploadNotifications.build(context, fraction)
+        val notification = UploadNotifications.build(context, config, fraction)
         when (uploadMode(Build.VERSION.SDK_INT)) {
             UploadMode.UserInitiatedJob -> UploadJobService.progress(roundId, notification)
             UploadMode.ForegroundService -> (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(UploadNotifications.ID, notification)
@@ -106,6 +95,10 @@ private const val ROUND = "round"
 private const val EPOCH = "epoch"
 
 internal fun roundJobOf(extras: android.os.PersistableBundle) = RoundJob(extras.getLong(REQUEST).toULong(), extras.getLong(ROUND).toUInt(), extras.getLong(EPOCH).toULong())
+
+private fun refuseUndelivered(job: RoundJob) {
+    DBlayer.openedDatabase()?.roundRefused(job.requestId, job.epoch, RoundRefusal.SCHEDULER_FAILED, "the scheduled start carried no upload notification")
+}
 
 /** The networks of the started jobs by the full identity of the round. The network of the last requested round is the one the uploads use: a late callback of another round holds its own entry and never replaces it. */
 internal object UploadNetwork {
@@ -128,8 +121,13 @@ internal object UploadNetwork {
 @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
 internal class UploadJobService : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
+        val notification = params.transientExtras.getParcelable(UploadNotifications.EXTRA, Notification::class.java)
+        if (notification == null) {
+            if (params.extras.containsKey(REQUEST)) refuseUndelivered(roundJobOf(params.extras))
+            return false
+        }
         running.set(this to params)
-        setNotification(params, UploadNotifications.ID, UploadNotifications.build(this), JOB_END_NOTIFICATION_POLICY_REMOVE)
+        setNotification(params, UploadNotifications.ID, notification, JOB_END_NOTIFICATION_POLICY_REMOVE)
         val database = DBlayer.openedDatabase()
         if (database == null) { jobFinished(params, false); return false }
         val job = roundJobOf(params.extras)
@@ -160,13 +158,14 @@ internal class UploadJobService : JobService() {
             service.setNotification(params, UploadNotifications.ID, notification, JOB_END_NOTIFICATION_POLICY_REMOVE)
         }
 
-        fun schedule(context: Context, job: RoundJob): Refusal? {
+        fun schedule(context: Context, job: RoundJob, notification: Notification): Refusal? {
             val scheduler = context.getSystemService(JobScheduler::class.java)
             val extras = android.os.PersistableBundle().apply { putLong(REQUEST, job.requestId.toLong()); putLong(ROUND, job.roundId.toLong()); putLong(EPOCH, job.epoch.toLong()) }
             val info = JobInfo.Builder(JOB_ID, ComponentName(context, UploadJobService::class.java))
                 .setUserInitiated(true)
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                 .setExtras(extras)
+                .setTransientExtras(android.os.Bundle().apply { putParcelable(UploadNotifications.EXTRA, notification) })
                 .build()
             return if (scheduler.schedule(info) == JobScheduler.RESULT_SUCCESS) null else Refusal(RoundRefusal.JOB_REFUSED, "")
         }
@@ -180,14 +179,16 @@ internal class UploadService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startForeground(UploadNotifications.ID, UploadNotifications.build(this), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        live = this
         val requested = intent?.takeIf { it.hasExtra(REQUEST) }
-        if (requested == null) {
-            stopSelf()
+        val job = requested?.let { RoundJob(it.getLongExtra(REQUEST, 0).toULong(), it.getLongExtra(ROUND, 0).toUInt(), it.getLongExtra(EPOCH, 0).toULong()) }
+        val notification = requested?.getParcelableExtra(UploadNotifications.EXTRA, Notification::class.java)
+        if (job == null || notification == null) {
+            if (job != null) refuseUndelivered(job)
+            if (seen.get().rounds.isEmpty()) stopSelf()
             return START_NOT_STICKY
         }
-        val job = RoundJob(requested.getLongExtra(REQUEST, 0).toULong(), requested.getLongExtra(ROUND, 0).toUInt(), requested.getLongExtra(EPOCH, 0).toULong())
+        startForeground(UploadNotifications.ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        live = this
         val database = DBlayer.openedDatabase()
         seen.updateAndGet { it.copy(rounds = it.rounds + job, unreported = if (database == null) it.unreported + job else it.unreported) }
         database?.roundStarted(job.requestId, job.roundId, job.epoch)
@@ -217,8 +218,8 @@ internal class UploadService : Service() {
 
         fun stop(roundId: UInt) { live?.release(roundId) }
 
-        fun start(context: Context, job: RoundJob): Refusal? = try {
-            context.startForegroundService(Intent(context, UploadService::class.java).putExtra(REQUEST, job.requestId.toLong()).putExtra(ROUND, job.roundId.toLong()).putExtra(EPOCH, job.epoch.toLong()))
+        fun start(context: Context, job: RoundJob, notification: Notification): Refusal? = try {
+            context.startForegroundService(Intent(context, UploadService::class.java).putExtra(REQUEST, job.requestId.toLong()).putExtra(ROUND, job.roundId.toLong()).putExtra(EPOCH, job.epoch.toLong()).putExtra(UploadNotifications.EXTRA, notification))
             null
         } catch (error: IllegalStateException) {
             Refusal(RoundRefusal.START_NOT_ALLOWED, error.message ?: "")
