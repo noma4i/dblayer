@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 6.54.0 - 2026-12-03
+
+### Changed
+
+- Carry optional server time in raw HTTP responses.
 
 ### Fixed
 
