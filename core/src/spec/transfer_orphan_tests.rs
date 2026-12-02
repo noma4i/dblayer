@@ -623,6 +623,37 @@ fn xfer_released_init_answer_owes_abort() {
     assert_eq!(out.orphans_written(), vec![(owed, "k".to_string())], "an answer of an older cycle of a live transfer, for an upload nobody owns, is a debt");
 }
 
+#[test]
+fn xfer_restored_init_answer_retries_debt_and_answer_removal_together() {
+    use crate::owners::store::StoreOp;
+    use crate::owners::write::transfer::TransferTick;
+    use crate::owners::write::{upload::UploadStage, wire::step_request_id};
+    let mut twin = Twin::new();
+    let request_id = step_request_id(42, 1, UploadStage::Init, 1);
+    let upload_id = crate::owners::write::upload_codec::multipart_id("k", "u1");
+    let restored = || TransferInput::AnswersRestored { answers: vec![(request_id, Some(INIT.into()))] };
+    let assert_debt = |out: &Out| {
+        assert_eq!(out.batches.len(), 1, "{out:?}");
+        assert_eq!(out.batches[0].stamp, crate::runtime::EpochStamp::Epoch(EPOCH));
+        assert_eq!(out.batches[0].ops, vec![
+            StoreOp::UploadOrphan { upload_id: upload_id.clone(), key: "k".into() },
+            StoreOp::RemoveAnswer { request_id },
+        ]);
+        assert!(out.orphan_aborts().is_empty());
+    };
+
+    assert_debt(&twin.post(restored()));
+    assert!(twin.post(restored()).batches.is_empty());
+    let refused = twin.reject(crate::owners::contract::RejectReason::Storage("locked".into()));
+    let retry = refused.schedules.into_iter().find_map(|(_, input)| match input {
+        TransferInput::Tick { kind: TransferTick::Minted { .. } } => Some(input),
+        _ => None,
+    }).expect("the durable cleanup schedules its retry");
+    assert!(twin.post(restored()).batches.is_empty());
+    assert_debt(&twin.post(retry));
+    assert_eq!(twin.commit().orphan_aborts(), vec![upload_id]);
+}
+
 /// xfer_removed_with_init_in_flight_owes_abort: the removal of a transfer whose `Init` step is in flight (or was cancelled by the network and waits) releases the pair of the step once, so its answer reaches Transfer; no release when the upload is known, when the step was answered, or when a step goes back to `Ready` by the network.
 #[test]
 fn xfer_removed_with_init_in_flight_owes_abort() {
