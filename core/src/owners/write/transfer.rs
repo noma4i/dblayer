@@ -286,7 +286,7 @@ impl TransferState {
     /// A committed replacement of an initialization: the seeded or held answers of the exact request commit their abort debt with their removal first, then the retained minted notice runs against the owned debt.
     fn release_init(&mut self, now: Time, seed: Option<(u64, Option<String>)>, held: Vec<TransferInput>, fx: &mut Fx) {
         if self.closing || self.ended { return; }
-        let (answers, rest): (Vec<_>, Vec<_>) = held.into_iter().partition(|input| matches!(input, TransferInput::StepAnswer { .. }));
+        let (answers, rest): (Vec<_>, Vec<_>) = held.into_iter().filter(|input| !matches!(input, TransferInput::Tick { .. })).partition(|input| matches!(input, TransferInput::StepAnswer { .. }));
         let held_answers = answers.into_iter().filter_map(|input| match input { TransferInput::StepAnswer { request_id, outcome: crate::owners::session::AuthorOutcome::Response { body, .. } } => Some((request_id, Some(body))), _ => None });
         let mut seen = std::collections::BTreeSet::new();
         let answers: Vec<_> = seed.into_iter().chain(held_answers).filter(|(request_id, _)| seen.insert(*request_id)).collect();
@@ -783,7 +783,8 @@ impl TransferState {
         }
         if pending.kind == StoreKind::SyncUpload {
             for id in &pending.ids {
-                if let Some(Replacement { old, release, init, held, .. }) = self.replacements.remove(id) {
+                if let Some(Replacement { old, release, init, retry, held, .. }) = self.replacements.remove(id) {
+                    if let Some(attempt_id) = self.transfers.get(&old).map(|transfer| transfer.attempt_id).filter(|_| retry) { fx.push(Effect::Cancel(ScheduleId(RETRY_TIMER + attempt_id))); }
                     let seed = self.transfers.get(&old).and_then(|transfer| transfer.seeded.clone()).filter(|(request_id, _)| release == Some(*request_id)).and_then(|(request_id, answer)| answer.ok().map(|(body, _)| (request_id, Some(body))));
                     if let Some(transfer) = self.transfers.get_mut(&old) { transfer.outcomes.insert(transfer.cycle_id, OutboxOutcome::Discarded); }
                     self.stop_first_step(old, fx);

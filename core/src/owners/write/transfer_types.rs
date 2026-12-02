@@ -648,6 +648,8 @@ pub(super) struct Replacement {
     pub paused: bool,
     /// The old upload is a multipart initialization with no upload id: `release` is its `Init` request, and its minted id and answer wait in `held`.
     pub init: bool,
+    /// The old step waits for its retry timer: the matching retry tick waits in `held`, the timer is cancelled on commit.
+    pub retry: bool,
     /// The results of the first file step of the old transfer that arrived while the replacement was pending, in input order.
     pub held: Vec<TransferInput>,
 }
