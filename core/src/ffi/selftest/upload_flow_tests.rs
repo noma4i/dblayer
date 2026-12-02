@@ -56,6 +56,32 @@ fn local_url(rows: &Rows, id: &str, action: &str) -> Option<String> {
 fn puts(rig: &Rig) -> usize { rig.world.log().iter().filter(|entry| entry.operation == "PUT").count() }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_singleton_upload_is_visible_on_its_current_row() {
+    let rig = Rig::signed_as(World::new("server", "A", true), false, |models| {
+        let user = models.as_array_mut().unwrap().iter_mut().find(|model| model["key"] == "User").unwrap();
+        let mut action = crate::schema_fixtures::upload_declared("photo");
+        action.mutation = Some("ChatUpdatePhoto".into());
+        user["actions"].as_array_mut().unwrap().push(serde_json::to_value(action).unwrap());
+        user["upload_steps"] = serde_json::to_value(crate::owners::write::upload::UploadOperations::test_steps()).unwrap();
+    }).await;
+    let epoch = rig.database.session_epoch();
+    let rows = Arc::new(Rows::default());
+    let stream = rig.database.watch_query(r#"{"model":"User","relation":"profile","params":{}}"#, rows.clone());
+    bound(stream.wait_for_initial_load()).await.unwrap();
+    settled(&rig, "the singleton row is visible", || rows.len() == 1).await;
+    assert!(status(&rows, "user", "photo").is_none());
+    rig.database.set_online(false).await.unwrap();
+    let (_directory, path) = source("photo.jpg", b"jpeg");
+
+    bound(rig.database.upload(epoch, "User".into(), crate::schema::SINGLETON.into(), "photo".into(), request(&path, json!({})))).await.unwrap();
+    bound(crate::ffi::settled(&rig.database)).await.unwrap();
+
+    assert_eq!(status(&rows, "user", "photo"), Some(WireUploadStatus::Queued));
+    assert_eq!(puts(&rig), 0);
+    rig.database.close_now();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn confirmed_after_discard_same_as_explicit_discard() {
     let mut observed = Vec::new();
     for automatic in [false, true] {
