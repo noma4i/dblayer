@@ -61,6 +61,86 @@ impl Transition {
     }
 }
 
+#[derive(Clone, Copy)]
+enum ClockReply { Marked, Unmarked, AfterReset }
+
+struct ClockHttp {
+    world: Arc<super::rig_tests::World>,
+    operation: &'static str,
+    reply: ClockReply,
+    held: Arc<Gate>,
+    sent: std::sync::Mutex<Vec<(crate::transport::HttpRequest, serde_json::Value)>>,
+}
+
+#[async_trait::async_trait]
+impl crate::ffi::EncryptedHttp for ClockHttp {
+    fn app_headers(&self) -> std::collections::HashMap<String, String> { Default::default() }
+    fn rotate_connections(&self) {}
+
+    async fn send(&self, request: crate::transport::HttpRequest) -> crate::transport::RawOutcome {
+        if request.operation == self.operation {
+            let envelope = crate::transport::encrypted::tests::fake_server_tests::decrypt_request(&request.body).unwrap();
+            let first = {
+                let mut sent = self.sent.lock().unwrap();
+                sent.push((request.clone(), envelope));
+                sent.len() == 1
+            };
+            if first {
+                if matches!(self.reply, ClockReply::AfterReset) { self.held.pass().await; }
+                let server_time = (!matches!(self.reply, ClockReply::Unmarked)).then(|| "1800000000".to_string());
+                return crate::transport::RawOutcome::Response { status: 400, etag: None, body: String::new(), server_time };
+            }
+        }
+        crate::ffi::EncryptedHttp::send(self.world.as_ref(), request).await
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn encrypted_clock_resend_keeps_identity_and_obeys_the_original_admission() {
+    use super::rig_models::{plain_models, plain_operations};
+    use super::rig_tests::{Switchable, World};
+    use crate::ffi::{Config, EncryptedSessionOperation, OpenDatabase, OpenOptions, OpenPorts, TestClock};
+    for operation in ["UnregisterDevice", "MyProfile"] {
+        for reply in [ClockReply::Marked, ClockReply::Unmarked, ClockReply::AfterReset] {
+            let world = World::new("server", "A", true);
+            let http = Arc::new(ClockHttp { world: world.clone(), operation, reply, held: Gate::new(), sent: Default::default() });
+            let mut encrypted = crate::transport::encrypted::tests::protocol_tests::config();
+            encrypted.endpoints.session_operations.insert("login_link".into(), EncryptedSessionOperation { path: "/api/auth/login_link".into(), class: crate::transport::EncryptedOperationClass::Authenticated });
+            let opener = OpenDatabase::new();
+            let ports = OpenPorts { partial_operations: true, transport: Some(Switchable::new(Some(world.clone()), false)), encrypted: Some(encrypted), credentials: Some(Arc::new(crate::ffi::tests::session_guards_tests::WatchedHeld::default())), http: Some(http.clone()), endpoint: Some(crate::ffi::FAKE_ENDPOINT.into()), ..Default::default() };
+            let database = bound(opener.open_with_clock(Config { path: None }, crate::ffi::specs(plain_models()), ports, TestClock::new(1_000_000), OpenOptions::default(), None)).await.unwrap();
+            bound(database.register_operations(plain_operations())).await.unwrap();
+            bound(database.set_online(true)).await.unwrap();
+            bound(database.session_call("login_link".into(), json!({"account": "A"}).to_string())).await.unwrap();
+            let call_db = database.clone();
+            let call = tokio::spawn(async move { call_db.run(call_db.session_epoch(), operation.into(), "{}".into()).await });
+            if matches!(reply, ClockReply::AfterReset) {
+                http.held.entered().await;
+                bound(database.session_reset()).await.unwrap();
+                http.held.release();
+            }
+            let result = bound(call).await.unwrap();
+            if matches!(reply, ClockReply::Marked) { assert!(result.is_ok(), "{operation}: {result:?}"); }
+            else { assert!(result.is_err(), "{operation} must fail without a corrected send"); }
+            let sent = std::mem::take(&mut *http.sent.lock().unwrap());
+            if let ClockReply::Marked = reply {
+                assert_eq!(sent.len(), 2, "{operation}");
+                let [(first, before), (second, after)] = sent.as_slice() else { unreachable!() };
+                assert_eq!(first.request_id, second.request_id);
+                assert_ne!(first.attempt, second.attempt);
+                let mut expected = before.clone();
+                assert_ne!(expected["issuedAt"], 1_800_000_000);
+                assert!(after["issuedAt"].as_u64().is_some_and(|value| (1_800_000_000..=1_800_000_000 + BOUND).contains(&value)));
+                expected["issuedAt"] = after["issuedAt"].clone();
+                assert_eq!(&expected, after);
+                assert_eq!(after["sequence"].is_number(), operation == "UnregisterDevice");
+                assert_eq!(world.count(operation), 1);
+            } else { assert_eq!(sent.len(), 1, "{operation}"); }
+            bound(database.close_database()).await.unwrap();
+        }
+    }
+}
+
 /// C10, G-02, G-09: every explicit call is in flight at the server when reset, sessionReset or close arrives. The call ends within the bound, the late answer (success or sealed refusal) writes nothing into held handles, and the next request of the same key reads the next account.
 async fn every_explicit_call_survives_every_transition_with_a_late_answer(refusal: bool) {
     let runs: Vec<_> = CALLS.into_iter().flat_map(|call| TRANSITIONS.into_iter().map(move |transition| tokio::spawn(late_answer_case(call, transition, refusal)))).collect();

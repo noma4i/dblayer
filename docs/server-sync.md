@@ -427,13 +427,14 @@ Applications await the original call and use its cancellation instead of adding 
 Retries cover HTTP exchange failures. Local Pending conflicts, credential storage failures and SQLite failures still return immediately without retrying.
 
 Security, Config, unsupported versions, invalid origins, RequestTooLarge, ResponseTooLarge and Session refusals return immediately.
-HTTP 400, 404, 405, 413, 415 and 422 remain permanent refusals.
+HTTP 400, 404, 405, 413, 415 and 422 remain permanent refusals. An empty HTTP 400 with a valid `X-Server-Time` allows one clock correction before this rule applies.
 Bare HTTP 401 and 403 keep their existing immediate errors.
 Malformed or unauthenticated encrypted responses also return immediately.
 
-Bootstrap seals a new requestId and response key on every attempt.
+Bootstrap creates a new request ID and response key for each backoff attempt. A clock correction keeps both values.
 Numbered requests keep the same Pending requestId, response key, sequence, path, owner and body after an unconfirmed failure.
 Each attempt refreshes issuedAt after waiting for online and seals the request again.
+An encrypted read or Session request repeats once after a clock-skew refusal. The resend retains its identity and rechecks its original epoch or session admission before sending.
 The mutation lock stays held across the current encrypted call.
 A confirmed temporary refusal atomically commits the confirmed sequence and stores the next Pending with a new requestId and response key.
 The next attempt uses that new sequence and the same operation body.
