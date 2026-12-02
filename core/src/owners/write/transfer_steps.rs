@@ -198,7 +198,7 @@ impl TransferState {
                 }
                 self.store(&[id], StoreKind::UploadId, fx);
             }
-            _ => self.owe_late_orphan(upload_id, key, fx),
+            _ => self.owe_late_orphan(upload_id, key, None, fx),
         }
     }
 
@@ -208,11 +208,13 @@ impl TransferState {
     }
 
     /// The one write of the debt of a multipart upload no transfer owns.
-    pub(super) fn owe_late_orphan(&mut self, upload_id: String, key: String, fx: &mut Fx) {
-        let batch = self.commit_ops(vec![StoreOp::UploadOrphan { upload_id: upload_id.clone(), key: key.clone() }], fx);
+    pub(super) fn owe_late_orphan(&mut self, upload_id: String, key: String, answer: Option<u64>, fx: &mut Fx) {
+        let ops = std::iter::once(StoreOp::UploadOrphan { upload_id: upload_id.clone(), key: key.clone() }).chain(answer.map(|request_id| StoreOp::RemoveAnswer { request_id })).collect();
+        let batch = self.commit_ops(ops, fx);
         if let Some(pending) = batch.and_then(|batch| self.pending.get_mut(&batch)) {
             pending.kind = StoreKind::LateOrphan;
             pending.orphan = Some((upload_id, key));
+            pending.answer = answer;
         }
     }
 
@@ -300,7 +302,9 @@ impl TransferState {
             (Some(id), true, MintedRecord::Upload) => self.store(&[id], StoreKind::UploadId, fx),
             (Some(_), false, _) if !self.ended => { self.minted.remove(upload_id); }
             _ => {
-                if !self.record_in_flight(upload_id) {
+                if let (Some(answer), false) = (debt.answer, self.ended || self.closing) {
+                    self.owe_late_orphan(upload_id.to_string(), debt.key, Some(answer), fx);
+                } else if !self.record_in_flight(upload_id) {
                     self.write_control_orphan(upload_id.to_string(), debt.key, fx);
                 }
             }

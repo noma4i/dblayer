@@ -86,6 +86,7 @@ pub(crate) struct Restore {
     pub reserved: Option<u64>,
     /// The saved answers that no operation of the queue owns.
     pub orphan_answers: Vec<u64>,
+    pub transfer_answers: Vec<(u64, Option<String>)>,
     pub transfer_pending_orphan: bool,
     /// The `upload_id` of the abort pair Session restores: the saved pending whose owner is `Orphan`.
     pub held_orphan: Option<String>,
@@ -245,9 +246,11 @@ impl Store {
             rows
         });
         orphan_answers.retain(|id| !claimed.contains(id));
+        let (transfer_ids, orphan_answers): (Vec<u64>, Vec<u64>) = orphan_answers.into_iter().partition(|id| crate::owners::write::wire::is_transfer_request_id(*id));
+        let transfer_answers = transfer_ids.into_iter().map(|id| (id, match answers_by_id.get(&id) { Some(crate::store::session_state::StoredAnswer::Ok(body)) => Some(body.clone()), _ => None })).collect();
         let held_orphan = pending.as_ref().and_then(|held| match &held.owner { Some(crate::transport::RequestOwner::Orphan { upload_id }) => Some(upload_id.clone()), _ => None });
         let orphan_transfer_ops = orphan_transfer_ops.into_iter().map(|id| u64::try_from(id).map_err(|_| CoreError::Internal("invalid orphan operation id".into()))).collect::<Result<Vec<_>, _>>()?;
-        Ok(Restore { transfer_id_floor, orphan_transfer_ops, aliases, ended_temps, ops, transfers, transfer_outcomes, orphans, batches, reserved, orphan_answers, transfer_pending_orphan, held_orphan })
+        Ok(Restore { transfer_id_floor, orphan_transfer_ops, aliases, ended_temps, ops, transfers, transfer_outcomes, orphans, batches, reserved, orphan_answers, transfer_answers, transfer_pending_orphan, held_orphan })
     }
 
     fn stored_intents(&self, entries: Vec<super::plan::OutboxOperation>, pending: Option<crate::store::session_state::Pending>, mut answers: std::collections::BTreeMap<i64, (u64, crate::store::session_state::StoredAnswer)>, origins: &std::collections::BTreeMap<i64, OpSource>, invalid: &std::collections::BTreeSet<i64>, (cycles, causes): (&std::collections::BTreeMap<i64, i64>, &std::collections::BTreeMap<i64, crate::value::sync::FailureKind>), failed: &[super::restore::RestoreFailedRow]) -> Result<Vec<StoredOp>, CoreError> {

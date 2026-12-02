@@ -332,6 +332,7 @@ pub enum TransferInput {
     AcceptDirect { epoch: Epoch, item: Box<BatchItem>, target: CancelTarget, reply: ReplyId },
     Restored { uploads: Vec<StoredTransfer>, outcomes: TransferOutcomes, orphans: Vec<(String, String)>, batches: BTreeMap<u64, StoredGroup>, held_orphan: Option<String> },
     ReservedFloor { transfer_id: TransferId },
+    AnswersRestored { answers: Vec<(u64, Option<String>)> },
     /// The rows of the Store that got a server id: the keys of the transfers of those rows follow, the asked temporary id keeps finding them.
     AliasFacts { swaps: Vec<(String, String, String)> },
     AliasesRestored { aliases: BTreeMap<(String, String), String> },
@@ -807,6 +808,7 @@ pub(super) struct MintedDebt {
     pub attempts: u32,
     pub attempt_id: AttemptId,
     pub record: MintedRecord,
+    pub answer: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -821,6 +823,7 @@ pub(super) struct Pending {
     pub ids: Vec<TransferId>,
     pub kind: StoreKind,
     pub orphan: Option<(String, Key)>,
+    pub answer: Option<u64>,
     /// The columns each transfer shows once the batch commits.
     pub written: BTreeMap<TransferId, Columns>,
 }

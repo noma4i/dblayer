@@ -139,7 +139,7 @@ impl TransferState {
         let op = StoreOp::Intent { op_id, created_at: transfer.created_at.0, model: op.model.clone(), row_id: op.row_id.clone(), action: op.action.clone(), payload: op.body.clone(), effects: Default::default(), origin, attempts: 1, cycle_id: cycle_of(transfer, StoreKind::BatchIntent) };
         let batch_id = self.next_batch;
         self.next_batch += 1;
-        self.pending.insert(batch_id, Pending { ids: ids.to_vec(), kind: StoreKind::BatchIntent, orphan: None, written: Default::default() });
+        self.pending.insert(batch_id, Pending { ids: ids.to_vec(), kind: StoreKind::BatchIntent, orphan: None, answer: None, written: Default::default() });
         let batch = StoreBatch { author: BatchAuthor::Transfer, id: batch_id, stamp: crate::runtime::EpochStamp::Epoch(self.epoch), rows: Vec::new(), intents: 1, credential: None, ops: vec![op] };
         fx.push(Effect::Send(Outbound::new(self.peers.store, StoreInput::Commit(batch))));
     }

@@ -634,7 +634,7 @@ impl TransferState {
             }
         }
         let batch = self.send_batch(vec![StoreOp::UploadStaged { key }], fx);
-        self.pending.insert(batch, Pending { ids: vec![id], kind: StoreKind::StagedCleared, orphan: None, written: BTreeMap::new() });
+        self.pending.insert(batch, Pending { ids: vec![id], kind: StoreKind::StagedCleared, orphan: None, answer: None, written: BTreeMap::new() });
         match stage {
             TransferStage::PersistingCopy => self.copy_committed(now, &[id], fx),
             TransferStage::PersistingPrepared => self.prepared_ready(now, id, fx),

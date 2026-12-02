@@ -42,6 +42,8 @@ impl Tasks for TokioTasks {
     }
 }
 
+pub fn is_transfer_request_id(request_id: u64) -> bool { request_id & (1 << 62) != 0 }
+
 /// The request id of a request of Transfer: a function of its identity, so a repeat and a restart carry the same id (bit 62 keeps it apart from the counter ids).
 fn identity_request_id(identity: &[&[u8]]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;

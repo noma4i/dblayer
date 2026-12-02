@@ -80,7 +80,7 @@ impl TransferState {
         if self.pending.values().any(|pending| matches!(pending.kind, StoreKind::Shown | StoreKind::BatchShown) && pending.written.get(&id) == Some(&columns)) { return; }
         let op = Self::shown_op(transfer, shown);
         let batch = self.send_batch(vec![op], fx);
-        self.pending.insert(batch, Pending { ids: Vec::new(), kind: StoreKind::BatchShown, orphan: None, written: BTreeMap::from([(id, columns)]) });
+        self.pending.insert(batch, Pending { ids: Vec::new(), kind: StoreKind::BatchShown, orphan: None, answer: None, written: BTreeMap::from([(id, columns)]) });
     }
 
     /// The share of a member in hundredths for `shown`: half for the prepare step and half for the upload when the source was weighed with settings.
@@ -133,7 +133,7 @@ impl TransferState {
             if !waiting {
                 let op = Self::shown_op(transfer, shown.clone());
                 let batch = self.send_batch(vec![op], fx);
-                self.pending.insert(batch, Pending { ids: Vec::new(), kind: StoreKind::Shown, orphan: None, written: BTreeMap::from([(id, columns)]) });
+                self.pending.insert(batch, Pending { ids: Vec::new(), kind: StoreKind::Shown, orphan: None, answer: None, written: BTreeMap::from([(id, columns)]) });
             }
             if live { self.publish_shown(&key, shown, revision, fx); }
             return;
@@ -199,12 +199,33 @@ impl TransferState {
 
     /// `xfer_released_init_answer_owes_abort`: the answer of a released `Init` pair that created a multipart upload no transfer owns.
     fn init_answer_owes_abort(&mut self, body: &str, fx: &mut Fx) {
-        let Ok(answer) = serde_json::from_str::<serde_json::Value>(body) else { return };
-        if answer.get("errors").and_then(serde_json::Value::as_array).is_some_and(|errors| !errors.is_empty()) { return; }
-        let created = answer.get("data").and_then(|data| crate::owners::read::codec::root_value(data, &self.init_root)).and_then(super::upload_codec::init_created);
-        let Some((key, id)) = created else { return };
+        let Some((upload_id, key)) = self.unowned_init_upload(body) else { return };
+        self.owe_late_orphan(upload_id, key, None, fx);
+    }
+
+    fn unowned_init_upload(&self, body: &str) -> Option<(String, String)> {
+        let answer = serde_json::from_str::<serde_json::Value>(body).ok()?;
+        if answer.get("errors").and_then(serde_json::Value::as_array).is_some_and(|errors| !errors.is_empty()) { return None; }
+        let (key, id) = answer.get("data").and_then(|data| crate::owners::read::codec::root_value(data, &self.init_root)).and_then(super::upload_codec::init_created)?;
         let upload_id = super::upload_codec::multipart_id(&key, &id);
-        if !self.upload_owned(&upload_id) { self.owe_late_orphan(upload_id, key, fx); }
+        (!self.upload_owned(&upload_id)).then_some((upload_id, key))
+    }
+
+    fn answer_attached(&self, request_id: u64) -> bool {
+        self.pending.values().any(|pending| pending.answer == Some(request_id)) || self.minted.values().any(|debt| debt.answer == Some(request_id))
+    }
+
+    /// `Restoring` cleanup of a multipart initialization: an unclaimed saved step answer that created an unowned upload commits its abort debt with the answer removal, any other leaves with no debt.
+    pub(super) fn answers_restored(&mut self, answers: Vec<(u64, Option<String>)>, fx: &mut Fx) {
+        let mut removals = Vec::new();
+        for (request_id, body) in answers {
+            if self.answer_attached(request_id) { continue; }
+            match body.and_then(|body| self.unowned_init_upload(&body)) {
+                Some((upload_id, key)) => self.owe_late_orphan(upload_id, key, Some(request_id), fx),
+                None => removals.push(StoreOp::RemoveAnswer { request_id }),
+            }
+        }
+        self.commit_ops(removals, fx);
     }
 
     /// The pair of a restored step was answered by Session: the transfer may start its attempt.
@@ -436,7 +457,7 @@ impl TransferState {
         let written: BTreeMap<TransferId, Columns> = ids.iter().filter_map(|id| self.transfers.get(id).and_then(|transfer| columns.get(&transfer.key)).map(|columns| (*id, *columns))).collect();
         let id = self.next_batch;
         self.next_batch += 1;
-        self.pending.insert(id, Pending { ids: ids.to_vec(), kind, orphan: None, written });
+        self.pending.insert(id, Pending { ids: ids.to_vec(), kind, orphan: None, answer: None, written });
         let intents = if kind == StoreKind::SyncUpload { ids.len() as u64 } else { 0 };
         let batch = StoreBatch { author: BatchAuthor::Transfer, id, stamp: crate::runtime::EpochStamp::Epoch(self.epoch), rows: Vec::new(), intents, credential: None, ops };
         fx.push(Effect::Send(Outbound::new(self.peers.store, StoreInput::Commit(batch))));
@@ -485,7 +506,7 @@ impl TransferState {
         if let Some(debt) = self.minted.get_mut(&upload_id).filter(|debt| debt.record == MintedRecord::Upload) { debt.record = MintedRecord::Orphan; }
         let id = self.next_batch;
         self.next_batch += 1;
-        self.pending.insert(id, Pending { ids: Vec::new(), kind: StoreKind::ControlOrphan, orphan: Some((upload_id.clone(), key.clone())), written: BTreeMap::new() });
+        self.pending.insert(id, Pending { ids: Vec::new(), kind: StoreKind::ControlOrphan, orphan: Some((upload_id.clone(), key.clone())), answer: None, written: BTreeMap::new() });
         let batch = StoreBatch { author: BatchAuthor::Transfer, id, stamp: crate::runtime::EpochStamp::Control, rows: Vec::new(), intents: 0, credential: None, ops: vec![StoreOp::UploadOrphan { upload_id, key }] };
         fx.push(Effect::Send(Outbound::new(self.peers.store, StoreInput::Commit(batch))));
     }
@@ -499,7 +520,7 @@ impl TransferState {
             return None;
         }
         let id = self.send_batch(ops, fx);
-        self.pending.insert(id, Pending { ids: Vec::new(), kind: StoreKind::Removed, orphan: None, written: BTreeMap::new() });
+        self.pending.insert(id, Pending { ids: Vec::new(), kind: StoreKind::Removed, orphan: None, answer: None, written: BTreeMap::new() });
         Some(id)
     }
 
@@ -528,7 +549,7 @@ impl TransferState {
         };
         let id = self.next_batch;
         self.next_batch += 1;
-        self.pending.insert(id, Pending { ids: Vec::new(), kind: StoreKind::OrphanRemoved, orphan: Some((upload_id.clone(), key)), written: BTreeMap::new() });
+        self.pending.insert(id, Pending { ids: Vec::new(), kind: StoreKind::OrphanRemoved, orphan: Some((upload_id.clone(), key)), answer: None, written: BTreeMap::new() });
         let batch = StoreBatch { author: BatchAuthor::Transfer, id, stamp: crate::runtime::EpochStamp::Epoch(self.epoch), rows: Vec::new(), intents: 0, credential: None, ops: vec![StoreOp::RemoveOrphan { upload_id }] };
         fx.push(Effect::Send(Outbound::new(self.peers.store, StoreInput::Commit(batch))));
     }
@@ -643,7 +664,8 @@ impl TransferState {
         if retry {
             fx.push(Effect::Backoff { id: ScheduleId(RETRY_TIMER + attempt_id), policy: RetryPolicy::Upload, attempt: attempts.max(1), floor: std::time::Duration::ZERO, input: TransferInput::Tick { kind: TransferTick::Minted { upload_id: upload_id.clone(), attempt_id } } });
         }
-        self.minted.insert(upload_id, MintedDebt { transfer, key, attempts, attempt_id, record });
+        let answer = pending.answer.or_else(|| self.minted.get(&upload_id).and_then(|debt| debt.answer));
+        self.minted.insert(upload_id, MintedDebt { transfer, key, attempts, attempt_id, record, answer });
     }
 
     pub(super) fn schedule_retry(&mut self, id: TransferId, fx: &mut Fx) {
@@ -925,7 +947,7 @@ impl TransferState {
                     if let (StoreKind::ControlOrphan, Some((upload_id, key))) = (pending.kind, minted.clone()) {
                         let attempt_id = self.next_attempt;
                         self.next_attempt += 1;
-                        self.minted.insert(upload_id, MintedDebt { transfer: None, key, attempts: 1, attempt_id, record: MintedRecord::Orphan });
+                        self.minted.insert(upload_id, MintedDebt { transfer: None, key, attempts: 1, attempt_id, record: MintedRecord::Orphan, answer: pending.answer });
                     } else if let (false, Some((upload_id, key))) = (pending.kind == StoreKind::ControlOrphan, minted) {
                         self.write_control_orphan(upload_id, key, fx);
                     }
@@ -1057,6 +1079,8 @@ impl TransferState {
             TransferInput::AcceptDirect { epoch, item, target, reply } => { self.accept(now, epoch, vec![*item], Intake::Direct(target), reply, fx); }
             TransferInput::AcceptBatch { epoch, items, joint, reply } => { self.accept(now, epoch, items, Intake::Batch(*joint), reply, fx); }
             TransferInput::Restored { .. } | TransferInput::RestoreFailed { .. } | TransferInput::ReservedFloor { .. } => {}
+            TransferInput::AnswersRestored { answers } if !self.ended => self.answers_restored(answers, fx),
+            TransferInput::AnswersRestored { .. } => {}
             TransferInput::AliasFacts { swaps } => self.swap_keys(swaps),
             TransferInput::AliasesRestored { aliases } => self.aliases = super::alias_map::AliasMap::restored(aliases),
             TransferInput::AbortDone { upload_id, result } => self.abort_done(upload_id, result, fx),
