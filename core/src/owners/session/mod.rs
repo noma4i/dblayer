@@ -14,6 +14,7 @@ pub type SecretOpId = u64;
 pub const OUTBOX_AUTHOR: AuthorId = 1;
 pub const TRANSFER_AUTHOR: AuthorId = 2;
 pub const CALLS_AUTHOR: AuthorId = 3;
+pub const RELEASED_INIT_AUTHOR: AuthorId = 4;
 
 /// The owner of a `Mutate`: `encrypted_pending` keeps it, and a pending restored at open answers the author this owner names.
 pub type MutateOwner = crate::transport::RequestOwner;

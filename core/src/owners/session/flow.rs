@@ -185,8 +185,8 @@ impl SessionState {
     pub(super) fn drive_held_transfer(&mut self, fx: &mut Vec<SessionEffect>) {
         let SessionPhase::PendingHeld { pending, .. } = self.phase.clone() else { return };
         if !matches!(pending.owner, Some(MutateOwner::Transfer { .. } | MutateOwner::Orphan { .. })) || pending.reply.is_some() { return; }
-        self.restored_transfer = None;
-        self.start_calling_again(PendingCall { author: Some(TRANSFER_AUTHOR), ..pending }, fx);
+        let author = self.restored_transfer.take().filter(|restored| restored.request_id == pending.request_id).and_then(|restored| restored.author).unwrap_or(TRANSFER_AUTHOR);
+        self.start_calling_again(PendingCall { author: Some(author), ..pending }, fx);
     }
 
     /// A state that keeps the restored pair of a transfer and does not drive it answers the author with the outcome of its `Mutate` row, once: the pair stays saved.
@@ -198,7 +198,7 @@ impl SessionState {
             _ => return,
         };
         let Some(pending) = self.restored_transfer.take() else { return };
-        author_error_retained(fx, TRANSFER_AUTHOR, pending.request_id, ErrorClass::Permanent, error, true);
+        author_error_retained(fx, pending.author.unwrap_or(TRANSFER_AUTHOR), pending.request_id, ErrorClass::Permanent, error, true);
     }
 
     pub(super) fn resume_finish(&mut self, pending: &PendingCall, result: SessionAnswer, fx: &mut Vec<SessionEffect>) { self.resume_finish_retained(pending, result, false, fx); }

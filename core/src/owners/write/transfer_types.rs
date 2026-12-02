@@ -350,6 +350,8 @@ pub enum TransferInput {
     StagedPromoted { transfer_id: TransferId },
     /// The answer of the pair that Session re-sent for a restored step: the transfer starts its attempt, the executor serves the answer to the first request of the step.
     StepAnswer { request_id: u64, outcome: crate::owners::session::AuthorOutcome },
+    /// The late live answer of an Init request that Session released: the answer retires through the abort-debt cleanup, a retained pair or a drop does nothing.
+    ReleasedInitAnswer { request_id: u64, outcome: crate::owners::session::AuthorOutcome },
     StagedPromoteFailed { transfer_id: TransferId, detail: String },
     /// The answer of Outbox to `ReserveOp`.
     OpReserved { target: super::outbox::ReserveTarget, result: Result<OpId, Fault> },

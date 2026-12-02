@@ -270,6 +270,7 @@ impl Wiring {
             super::session::TRANSFER_AUTHOR => {
                 self.to_transfer(TransferInput::StepAnswer { request_id: req_id, outcome });
             }
+            super::session::RELEASED_INIT_AUTHOR => self.to_transfer(TransferInput::ReleasedInitAnswer { request_id: req_id, outcome }),
             WAITER_AUTHOR.. => {
                 self.mutations.settle(OutcomeId::from_raw(author), LifeReply::Mutated(outcome));
             }

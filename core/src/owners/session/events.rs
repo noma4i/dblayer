@@ -166,13 +166,13 @@ impl SessionState {
                 let early = std::mem::take(&mut self.released);
                 let released = matches!((&self.phase, &pending), (SessionPhase::PendingHeld { pending: held, .. }, Some(saved)) if held.request_id == saved.request_id && (early.contains(&saved.request_id) || saved.owner == Some(MutateOwner::Detached) && held.owner != saved.owner));
                 if let (SessionPhase::PendingHeld { pending: held, .. }, true) = (self.phase.clone(), released) {
-                    let author = held.owner.as_ref().and_then(author_of).filter(|author| *author == OUTBOX_AUTHOR);
+                    let author = if matches!(held.owner, Some(MutateOwner::Transfer { step: crate::owners::write::upload::UploadStage::Init, .. })) { Some(RELEASED_INIT_AUTHOR) } else { held.owner.as_ref().and_then(author_of).filter(|author| *author == OUTBOX_AUTHOR) };
                     self.start_calling(PendingCall { author, owner: Some(MutateOwner::Detached), ..held }, fx);
                 } else if let (Some(pending), true) = (pending, epoch == self.epoch && self.current(epoch)) {
                     match pending.owner {
                         None if pending.author.is_none() => self.restored_direct = Some(PendingCall { epoch, ..pending }),
                         Some(MutateOwner::Detached) => self.restored_detached = Some(PendingCall { epoch, ..pending }),
-                        Some(MutateOwner::Transfer { .. } | MutateOwner::Orphan { .. }) => self.restored_transfer = Some(PendingCall { epoch, author: Some(TRANSFER_AUTHOR), ..pending }),
+                        Some(MutateOwner::Transfer { .. } | MutateOwner::Orphan { .. }) => self.restored_transfer = Some(PendingCall { epoch, ..pending }),
                         _ => {}
                     }
                 }
@@ -235,8 +235,8 @@ impl SessionState {
 
     fn detach(pending: PendingCall) -> PendingCall {
         let keeps = matches!(pending.owner, Some(MutateOwner::Operation { .. } | MutateOwner::Unmatched { .. } | MutateOwner::Transfer { step: crate::owners::write::upload::UploadStage::Init, .. }))
-            || (pending.owner == Some(MutateOwner::Detached) && pending.author == Some(OUTBOX_AUTHOR));
-        let author = if matches!(pending.owner, Some(MutateOwner::Transfer { step: crate::owners::write::upload::UploadStage::Init, .. })) { Some(TRANSFER_AUTHOR) } else { pending.author.filter(|_| keeps) };
+            || (pending.owner == Some(MutateOwner::Detached) && matches!(pending.author, Some(OUTBOX_AUTHOR | RELEASED_INIT_AUTHOR)));
+        let author = if matches!(pending.owner, Some(MutateOwner::Transfer { step: crate::owners::write::upload::UploadStage::Init, .. })) { Some(RELEASED_INIT_AUTHOR) } else { pending.author.filter(|_| keeps) };
         PendingCall { author, owner: Some(MutateOwner::Detached), ..pending }
     }
 
@@ -725,7 +725,7 @@ impl SessionState {
             }
             SessionInput::Response { request_id, attempt_id, body, sequence, refusal, kind } if mine(request_id, attempt_id) => {
                 if let crate::transport::AnswerKind::Transient { reason } = &kind {
-                    if let Some(author) = pending.author {
+                    if let Some(author) = pending.author.filter(|author| *author != RELEASED_INIT_AUTHOR) {
                         fx.push(SessionEffect::Answer { author, req_id: pending.request_id, outcome: AuthorOutcome::Response { body, kind, pending_retained: false } });
                         self.phase = SessionPhase::PendingHeld { pending, told: true };
                     } else { self.retry_direct(pending, attempts, SessionError::Graphql { code: reason.clone(), body }, fx); }
@@ -771,7 +771,7 @@ impl SessionState {
             }
             SessionInput::HttpError { request_id, attempt_id, security: Some((code, detail)), .. } if mine(request_id, attempt_id) => self.land(pending, Err(SessionError::Security { code, detail }), None, None, false, fx),
             SessionInput::HttpError { request_id, attempt_id, temporary: true, status, body, .. } if mine(request_id, attempt_id) => {
-                if let Some(author) = pending.author {
+                if let Some(author) = pending.author.filter(|author| *author != RELEASED_INIT_AUTHOR) {
                     match body {
                         Some(body) => {
                             let outcome = match serde_json::from_str(&body) {
@@ -792,7 +792,7 @@ impl SessionState {
                 }
             }
             SessionInput::AnswerTooLarge { request_id, attempt_id, limit } if mine(request_id, attempt_id) => {
-                if let Some(author) = pending.author {
+                if let Some(author) = pending.author.filter(|author| *author != RELEASED_INIT_AUTHOR) {
                     author_error_retained(fx, author, pending.request_id, ErrorClass::Network, SessionError::ResponseTooLarge { limit }, true);
                     self.phase = SessionPhase::PendingHeld { pending, told: true };
                 } else if pending.class == OperationClass::Sessionless { self.land(pending, Err(SessionError::ResponseTooLarge { limit }), None, None, false, fx); }

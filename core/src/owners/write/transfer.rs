@@ -249,9 +249,6 @@ impl TransferState {
         let seeded = match &outcome { crate::owners::session::AuthorOutcome::Response { body, kind, .. } => Some((request_id, Ok((body.clone(), kind.clone())))), _ => None };
         let kept = match &outcome { crate::owners::session::AuthorOutcome::Error { class: crate::owners::contract::ErrorClass::Permanent, error, pending_retained: true } => Some(super::failure::of_session(error, crate::owners::contract::ErrorClass::Permanent)), _ => None };
         let held: Vec<TransferId> = self.transfers.values().filter(|transfer| transfer.pending_step == Some(request_id)).map(|transfer| transfer.transfer_id).collect();
-        if let (true, crate::owners::session::AuthorOutcome::Response { body, .. }) = (held.is_empty(), &outcome) {
-            self.answers_restored(vec![(request_id, Some(body.clone()))], fx);
-        }
         for id in held {
             let Some(transfer) = self.transfers.get_mut(&id) else { continue };
             transfer.pending_step = None;
@@ -259,6 +256,15 @@ impl TransferState {
             if let Some(error) = &kept { self.begin_failure(now, id, error.clone(), false, fx); }
         }
         self.start_in_order(now, fx);
+    }
+
+    pub(super) fn released_init_answered(&mut self, request_id: u64, outcome: crate::owners::session::AuthorOutcome, fx: &mut Fx) {
+        use crate::owners::session::AuthorOutcome;
+        match outcome {
+            AuthorOutcome::Response { body, pending_retained: false, .. } => self.answers_restored(vec![(request_id, Some(body))], fx),
+            AuthorOutcome::Error { pending_retained: false, .. } => self.answers_restored(vec![(request_id, None)], fx),
+            AuthorOutcome::Response { .. } | AuthorOutcome::Error { .. } | AuthorOutcome::Dropped => {}
+        }
     }
 
     pub(super) fn step_answered(&mut self, id: TransferId) {
@@ -1116,6 +1122,8 @@ impl TransferState {
             TransferInput::CopyFailed { transfer_id, attempt_id, error } => self.copy_failed(now, transfer_id, attempt_id, error, fx),
             TransferInput::StagedPromoted { transfer_id } => self.staged_promoted(now, transfer_id, fx),
             TransferInput::StepAnswer { request_id, outcome } => self.held_step_answered(now, request_id, outcome, fx),
+            TransferInput::ReleasedInitAnswer { request_id, outcome } if !self.ended => self.released_init_answered(request_id, outcome, fx),
+            TransferInput::ReleasedInitAnswer { .. } => {}
             TransferInput::StagedPromoteFailed { transfer_id, detail } => self.staged_promote_failed(now, transfer_id, detail, fx),
             TransferInput::OpReserved { target, result } => self.op_reserved(now, target, result, fx),
             TransferInput::ReplacementReserved { target, result } => {

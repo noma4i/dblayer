@@ -415,10 +415,10 @@ impl EffectRunner<SessionCalls> for SessionRunner {
 }
 
 fn author_kind(pending: &crate::owners::session::PendingCall) -> crate::transport::Author {
-    use crate::owners::session::{CALLS_AUTHOR, OUTBOX_AUTHOR, TRANSFER_AUTHOR};
+    use crate::owners::session::{CALLS_AUTHOR, OUTBOX_AUTHOR, RELEASED_INIT_AUTHOR, TRANSFER_AUTHOR};
     use crate::transport::{Author, RequestOwner};
     match (&pending.owner, pending.author) {
-        (Some(RequestOwner::Transfer { .. }), _) | (_, Some(TRANSFER_AUTHOR)) => Author::Transfer,
+        (Some(RequestOwner::Transfer { .. }), _) | (_, Some(TRANSFER_AUTHOR | RELEASED_INIT_AUTHOR)) => Author::Transfer,
         (Some(RequestOwner::Operation { .. } | RequestOwner::Unmatched { .. }), _) | (_, Some(OUTBOX_AUTHOR)) => Author::Outbox,
         (_, Some(CALLS_AUTHOR)) => Author::Calls,
         _ => Author::Session,
