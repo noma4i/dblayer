@@ -4,12 +4,11 @@
 
 ### Added
 
-- Throw `PreviousUploadRunning` when a direct upload meets a final mutation the server holds.
+- Throw `PreviousUploadRunning` while the previous final request can send or its outcome is unknown.
 
 ### Changed
 
-- Replace direct uploads during file steps with a known upload identity.
-- Replace direct uploads while their source is copied or prepared.
+- Replace same-action direct uploads during file preparation, transfer, retry, and recovery.
 
 ### Fixed
 

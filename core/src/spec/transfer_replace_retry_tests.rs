@@ -378,3 +378,61 @@ fn xfer_direct_replacement_owns_the_previous_file_retry_until_store_decides() {
         }
     }
 }
+
+#[test]
+fn xfer_direct_replacement_waits_for_the_minted_id_write() {
+    use crate::owners::write::transfer::{CancelTarget, TransferTick};
+    use crate::owners::write::upload::UploadStage;
+    use crate::owners::write::{upload_codec::StepsBody, wire::step_request_id};
+
+    for rejection in [None, Some(RejectReason::Storage("locked".into())), Some(RejectReason::Invalid("old row".into()))] {
+        let mut twin = Twin::new();
+        let old_reply = twin.reply();
+        let mut original = item(KEY, 3);
+        original.steps = Some(StepsBody {
+            multipart: true, name: "file.mp4".into(), mime: "video/mp4".into(),
+            signed_variable: "signedId".into(), item: "id".into(),
+        }.steps());
+        twin.post(TransferInput::Accept { epoch: EPOCH, item: Box::new(original), reply: old_reply });
+        let old = twin.state().open_id(KEY).unwrap();
+        twin.post(TransferInput::OpReserved { target: ReserveTarget::Transfer(old), result: Ok(OP_ID) });
+        twin.commit();
+        twin.copy_done(old);
+        twin.commit();
+        twin.commit();
+        let upload_id = crate::owners::write::upload_codec::multipart_id("blob-key", "blob-id");
+        let request_id = step_request_id(old, twin.t(old).cycle_id, UploadStage::Init, 1);
+        let attempt_id = twin.attempt(old);
+        let writing = twin.post(TransferInput::UploadMinted {
+            transfer_id: old, attempt_id, request_id, upload_id: upload_id.clone(), key: KEY.into(),
+        });
+        assert_eq!(writing.writes(), 1);
+
+        let reply = twin.reply();
+        let direct = twin.post(TransferInput::AcceptDirect {
+            epoch: EPOCH, item: Box::new(item(KEY, 1)), target: CancelTarget::Exact(KEY.into()), reply,
+        });
+        assert!(direct.outbox.is_empty() && direct.replies(reply).is_empty(), "{direct:?}");
+        if let Some(reason) = rejection {
+            let rejected = twin.reject(reason.clone());
+            assert!(rejected.outbox.is_empty() && rejected.replies(reply).is_empty(), "{rejected:?}");
+            if matches!(reason, RejectReason::Storage(_)) {
+                let retry = rejected.schedules.into_iter().find_map(|(_, input)| match input {
+                    TransferInput::Tick { kind: TransferTick::Minted { .. } } => Some(input),
+                    _ => None,
+                }).expect("the ID write retries");
+                let retrying = twin.post(retry);
+                assert_eq!(retrying.writes(), 1);
+                assert!(retrying.outbox.is_empty() && retrying.replies(reply).is_empty());
+            }
+        }
+
+        let durable = twin.commit();
+        assert!(durable.orphan_aborts().is_empty(), "the previous upload still owns its ID");
+        let [OutboxInput::ReserveReplacement { target, .. }] = durable.outbox.as_slice() else { panic!("{durable:?}") };
+        let replacement = twin.post(TransferInput::ReplacementReserved { target: *target, result: Ok((8, None)) });
+        assert_eq!(replacement.orphans_written(), vec![(upload_id.clone(), KEY.to_string())]);
+        assert!(replacement.orphan_aborts().is_empty());
+        assert_eq!(twin.commit().orphan_aborts(), vec![upload_id]);
+    }
+}
