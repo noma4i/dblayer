@@ -384,7 +384,7 @@ fn dlv_open_effects() {
 
 fn blob_named(name: &str, progress: u64) -> d::BlobStatus {
     let status: crate::owners::write::upload::UploadStatus = serde_json::from_value(serde_json::json!(name)).expect("a status name");
-    d::BlobStatus { status, stage: None, wait_reason: None, progress, error: None, local_url: None, sent_bytes: 0, total_bytes: 0, attempts: 0, batch_progress: None }
+    d::BlobStatus { status, progress, ..d::BlobStatus::of(&crate::owners::write::transfer::Shown::Gone) }
 }
 
 #[test]

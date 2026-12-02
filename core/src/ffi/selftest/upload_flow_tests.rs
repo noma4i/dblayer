@@ -55,15 +55,17 @@ fn local_url(rows: &Rows, id: &str, action: &str) -> Option<String> {
 
 fn puts(rig: &Rig) -> usize { rig.world.log().iter().filter(|entry| entry.operation == "PUT").count() }
 
+fn singleton_photo_model(models: &mut Value) {
+    let user = models.as_array_mut().unwrap().iter_mut().find(|model| model["key"] == "User").unwrap();
+    let mut action = crate::schema_fixtures::upload_declared("photo");
+    action.mutation = Some("ChatUpdatePhoto".into());
+    user["actions"].as_array_mut().unwrap().push(serde_json::to_value(action).unwrap());
+    user["upload_steps"] = serde_json::to_value(crate::owners::write::upload::UploadOperations::test_steps()).unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_singleton_upload_is_visible_on_its_current_row() {
-    let rig = Rig::signed_as(World::new("server", "A", true), false, |models| {
-        let user = models.as_array_mut().unwrap().iter_mut().find(|model| model["key"] == "User").unwrap();
-        let mut action = crate::schema_fixtures::upload_declared("photo");
-        action.mutation = Some("ChatUpdatePhoto".into());
-        user["actions"].as_array_mut().unwrap().push(serde_json::to_value(action).unwrap());
-        user["upload_steps"] = serde_json::to_value(crate::owners::write::upload::UploadOperations::test_steps()).unwrap();
-    }).await;
+    let rig = Rig::signed_as(World::new("server", "A", true), false, singleton_photo_model).await;
     let epoch = rig.database.session_epoch();
     let rows = Arc::new(Rows::default());
     let stream = rig.database.watch_query(r#"{"model":"User","relation":"profile","params":{}}"#, rows.clone());
@@ -79,6 +81,37 @@ async fn a_singleton_upload_is_visible_on_its_current_row() {
     assert_eq!(status(&rows, "user", "photo"), Some(WireUploadStatus::Queued));
     assert_eq!(puts(&rig), 0);
     rig.database.close_now();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_current_row_cancels_a_restored_singleton_upload() {
+    let world = World::new("server", "A", true);
+    let (directory, path) = source("photo.jpg", b"jpeg");
+    let database_path = directory.path().join("test.sqlite");
+    let (first, credentials) = Rig::signed_on_file(&database_path, world.clone(), singleton_photo_model).await;
+    let first_epoch = first.database.session_epoch();
+    bound(first.database.refresh(first_epoch, "User".into(), Some("profile".into()), "{}".into())).await.unwrap();
+    first.database.set_online(false).await.unwrap();
+    let send = |path: &str| request(path, json!({}));
+    bound(first.database.upload(first_epoch, "User".into(), crate::schema::SINGLETON.into(), "photo".into(), send(&path))).await.unwrap();
+    let secret = credentials.inner.value().unwrap();
+    bound(first.database.close_database()).await.unwrap();
+    drop(first);
+
+    world.fail_next("CreateBlob", Fault::Down);
+    let reopened = Rig::reopened_on_file(&database_path, &secret, world, singleton_photo_model).await;
+    let database = &reopened.database;
+    let epoch = database.session_epoch();
+    database.set_online(false).await.unwrap();
+    let row = bound(database.peek_row(epoch, "User".into(), "user".into())).await.unwrap().unwrap();
+    assert!(row.uploads.iter().any(|entry| entry.action == "photo"), "the current row shows the saved upload");
+    assert!(matches!(bound(database.cancel_upload(epoch, "User".into(), "other".into(), "photo".into())).await, Err(crate::ffi::DbError::NotFound { .. })));
+    assert!(bound(database.cancel_upload(epoch, "User".into(), row.id.clone(), "photo".into())).await.unwrap());
+    let after = bound(database.peek_row(epoch, "User".into(), row.id)).await.unwrap().unwrap();
+    assert!(after.uploads.is_empty(), "the committed cancellation removes the upload");
+    bound(database.upload(epoch, "User".into(), crate::schema::SINGLETON.into(), "photo".into(), send(&path))).await.unwrap();
+    assert_eq!(puts(&reopened), 0);
+    database.close_now();
 }
 
 #[tokio::test(flavor = "multi_thread")]
