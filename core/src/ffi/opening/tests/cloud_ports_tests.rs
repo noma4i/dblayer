@@ -75,6 +75,18 @@ async fn cloud_open_stops_its_generation_and_detaches_on_close() {
     use crate::schema::{FieldSpec, ModelSpec, Storage};
     use crate::value::ScalarKind;
 
+    async fn await_saved_note(db: &Database, id: &str) {
+        let changes = db.cloud_changes().unwrap();
+        crate::test_wait::within(async {
+            loop {
+                if db.cloud_record_status("notes".into(), id.into()).await.unwrap() == crate::ffi::CloudRecordStatus::Synchronized {
+                    break;
+                }
+                crate::test_wait::within(changes.next()).await.expect("cloud status ended before the save committed");
+            }
+        }).await;
+    }
+
     let model = ModelSpec { storage: Storage::Local, ..ModelSpec::new("notes", vec![FieldSpec::scalar("id", ScalarKind::Id), FieldSpec::scalar("text", ScalarKind::Str).optional()]) };
     let models = crate::ffi::specs(serde_json::to_string(&[model]).unwrap());
     let (calls, mut received) = tokio::sync::mpsc::unbounded_channel();
@@ -111,6 +123,7 @@ async fn cloud_open_stops_its_generation_and_detaches_on_close() {
     assert_eq!(seed.row_id, previous.id);
     assert_eq!(seed.fields[0].data.value, "saved before attaching");
     assert_eq!((seed.fields[0].data.stamp.millis, seed.fields[0].data.stamp.counter), (0, 0));
+    await_saved_note(&db, &previous.id).await;
 
     db.set_online(false).await.unwrap();
     assert_eq!(crate::test_wait::within(received.recv()).await, Some(PortCall::CancelStart(first.generation)));
@@ -139,6 +152,7 @@ async fn cloud_open_stops_its_generation_and_detaches_on_close() {
     let payload = crate::cloud::decode(&sent.key, &sent.payload).unwrap();
     assert_eq!(payload.row_id, edited.id);
     assert_eq!(payload.fields[0].data.value, "local edit");
+    await_saved_note(&db, &edited.id).await;
 
     signals.account(CloudAccount::Available { key: "another-account".into() });
     assert_eq!(crate::test_wait::within(received.recv()).await, Some(PortCall::Stop(second.generation)));
