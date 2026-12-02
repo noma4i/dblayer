@@ -8,6 +8,21 @@ import org.junit.Test
 
 class ResponseLimitTest {
     @Test
+    fun encryptedHttpCarriesOnlyASingleServerTime() = bounded {
+        MockWebServer().use { server ->
+            server.start()
+            val http = OkHttpTransport(client = OkHttpClient())
+            val request = HttpRequest(Author.BOOTSTRAP, 1uL, 1u, server.url("/config").toString(), "POST", emptyMap(), "{}", 10_000uL, 30_000uL, NetworkPurpose.STANDARD, 16uL, "", null)
+            for (fields in listOf(listOf("1800000000"), listOf("1800000000, 1800000001"), listOf("1800000000", "1800000001"), emptyList())) {
+                val response = MockResponse().setResponseCode(400)
+                fields.forEach { response.addHeader("X-Server-Time", it) }
+                server.enqueue(response)
+                assertEquals(RawOutcome.Response(400u, null, "", fields.singleOrNull()?.takeUnless { it.contains(',') }), http.send(request))
+            }
+        }
+    }
+
+    @Test
     fun boundary_put_response_limit_c9() = bounded {
         val file = java.io.File.createTempFile("response-limit", ".bin")
         try {

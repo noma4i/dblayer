@@ -435,6 +435,7 @@ Bootstrap creates a new request ID and response key for each backoff attempt. A 
 Numbered requests keep the same Pending requestId, response key, sequence, path, owner and body after an unconfirmed failure.
 Each attempt refreshes issuedAt after waiting for online and seals the request again.
 An encrypted read or Session request repeats once after a clock-skew refusal. The resend retains its identity and rechecks its original epoch or session admission before sending.
+DBlayer uses the learned time for later encrypted requests to the same origin, including after bootstrap opens the database. It keeps that time in memory until the process exits and refreshes it on a new clock-skew refusal.
 The mutation lock stays held across the current encrypted call.
 A confirmed temporary refusal atomically commits the confirmed sequence and stores the next Pending with a new requestId and response key.
 The next attempt uses that new sequence and the same operation body.

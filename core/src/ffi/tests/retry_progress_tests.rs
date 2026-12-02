@@ -42,7 +42,7 @@ async fn inv_observe_08_a_retry_progress_call_that_passed_the_cancel_check_does_
             let clock = super::TestClock::new(1_800_000_000_000);
             let call = tokio::spawn({
                 let (retries, clock) = (retries.clone(), clock.manual());
-                async move { super::encrypted::fetch_server_config_with(config, crate::transport::AppPlatform::Ios, "1.2".into(), None, Arc::new(Refusing), Some(retries), super::encrypted::Waits { connectivity: crate::transport::Connectivity::new(true), clock }).await }
+                async move { super::encrypted::fetch_server_config_with(config, crate::transport::AppPlatform::Ios, "1.2".into(), None, Arc::new(Refusing), Some(retries), super::encrypted::Waits { connectivity: crate::transport::Connectivity::new(true), clock, times: Arc::default() }).await }
             });
             crate::test_wait::within_named(8, "the first retry timer is armed", clock.await_armed(0)).await;
             let reader = retries.subscribe();

@@ -199,7 +199,7 @@ fn net_status_ignores_server_and_session() {
         let retries = super::RetryProgress::new();
         let call = tokio::spawn({
             let (retries, clock) = (retries.clone(), clock.manual());
-            async move { super::encrypted::fetch_server_config_with(config(), crate::transport::AppPlatform::Ios, "1.2".into(), None, Arc::new(Refusing), Some(retries), super::encrypted::Waits { connectivity: crate::transport::Connectivity::new(true), clock }).await }
+            async move { super::encrypted::fetch_server_config_with(config(), crate::transport::AppPlatform::Ios, "1.2".into(), None, Arc::new(Refusing), Some(retries), super::encrypted::Waits { connectivity: crate::transport::Connectivity::new(true), clock, times: Arc::default() }).await }
         });
         within_named(8, "the retry timer is armed", clock.await_armed(0)).await;
         unchanged("a write of the retry progress", &mut held);

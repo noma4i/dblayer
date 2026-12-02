@@ -30,7 +30,8 @@ async fn life_bootstrap_waits_online() {
     let calls = Arc::new(Calls(AtomicUsize::new(0)));
     let config = configuration();
     let events = crate::transport::retry::RetryCalls::default();
-    let mut call = Box::pin(super::bootstrap::fetch(&config, &super::bootstrap::AppRelease { platform: AppPlatform::Ios, version: "1.2", build: None }, calls.clone(), &clock, &events, &online));
+    let times = OriginTimes::default();
+    let mut call = Box::pin(super::bootstrap::fetch(&config, &super::bootstrap::AppRelease { platform: AppPlatform::Ios, version: "1.2", build: None }, calls.clone(), (&clock, &times), &events, &online));
     let result = call.as_mut().poll(&mut Context::from_waker(Waker::noop()));
     assert_eq!(calls.0.load(Ordering::SeqCst), 0);
     assert!(result.is_pending());
@@ -83,8 +84,8 @@ fn seal(value: &Value, key: &str) -> String {
 fn published_request_and_client_request_have_the_same_plaintext_and_digest() {
     let k = kat();
     assert_eq!(decrypt_request(text(&k["request"], "token")), text(&k["request"], "plaintext"));
-    let clock = ManualClock::new(Duration::from_secs(k["issued_at"].as_u64().unwrap()));
-    let plain = request_plain(&configuration(), AppPlatform::Ios, "3.8.0", Some("120"), &clock, text(&k, "request_id"), text(&k, "response_key")).unwrap();
+    let issued_at = k["issued_at"].as_i64().unwrap();
+    let plain = request_plain(&configuration(), AppPlatform::Ios, "3.8.0", Some("120"), issued_at, text(&k, "request_id"), text(&k, "response_key")).unwrap();
     assert_eq!(request_text(&plain), text(&k["request"], "plaintext"));
     assert_eq!(plain, serde_json::from_str::<Value>(text(&k["request"], "plaintext")).unwrap());
     assert_eq!(request_digest(&plain), text(&k, "request_digest"));
@@ -201,7 +202,7 @@ async fn fetch_needs_no_database_and_validates_before_http() {
 }
 
 async fn fetch_with(config: &EncryptedConfig, platform: AppPlatform, version: &str, build: Option<&str>, http: Arc<dyn HttpExchange>, clock: &dyn crate::runtime::Clock) -> Result<ServerConfig, TransportError> {
-    fetch(config, &super::bootstrap::AppRelease { platform, version, build }, http, clock, &crate::transport::retry::RetryCalls::default(), &crate::transport::Connectivity::new(true)).await
+    fetch(config, &super::bootstrap::AppRelease { platform, version, build }, http, (clock, &OriginTimes::default()), &crate::transport::retry::RetryCalls::default(), &crate::transport::Connectivity::new(true)).await
 }
 
 type Step = Box<dyn Fn(&Value) -> Result<HttpReply, TransportError> + Send + Sync>;
@@ -261,7 +262,8 @@ fn answered(edit: impl Fn(&mut Value) + Send + Sync + 'static) -> Step {
     })
 }
 fn good() -> Step { answered(|_| {}) }
-pub(crate) fn good_reply(token: &str) -> HttpReply { let plain: Value = serde_json::from_str(&decrypt_request(token)).unwrap(); good()(&plain).unwrap() }
+pub(crate) fn good_reply(token: &str) -> HttpReply { let plain: Value = serde_json::from_str(&decrypt_request(token)).unwrap(); reply_for_plain(&plain) }
+pub(crate) fn reply_for_plain(plain: &Value) -> HttpReply { good()(plain).unwrap() }
 fn status(status: u16) -> Step { Box::new(move |_| Ok(HttpReply { status, body: String::new(), server_time: None })) }
 fn failing(kind: crate::transport::RawFailureKind) -> Step {
     Box::new(move |_| Err(crate::transport::classify(&crate::transport::RawFailure::of_kind(kind, "x"), crate::transport::ExchangeKind::Post)))
@@ -272,7 +274,7 @@ async fn run(http: Arc<dyn HttpExchange>, progress: &crate::transport::retry::Re
 }
 
 async fn run_with(http: Arc<dyn HttpExchange>, progress: &crate::transport::retry::RetryCalls, config: &EncryptedConfig, clock: &dyn crate::runtime::Clock) -> Result<ServerConfig, TransportError> {
-    fetch(config, &super::bootstrap::AppRelease { platform: AppPlatform::Ios, version: "1.2", build: None }, http, clock, progress, &crate::transport::Connectivity::new(true)).await
+    fetch(config, &super::bootstrap::AppRelease { platform: AppPlatform::Ios, version: "1.2", build: None }, http, (clock, &OriginTimes::default()), progress, &crate::transport::Connectivity::new(true)).await
 }
 
 #[test]
@@ -352,7 +354,8 @@ fn life_bootstrap_corrects_marked_clock_skew_once() { crate::test_wait::paused(a
             }),
         ]);
         let release = super::bootstrap::AppRelease { platform: AppPlatform::Ios, version: "1.2", build: None };
-        let mut call = Box::pin(fetch(&config, &release, http.clone(), &clock, &http.progress, &connectivity));
+        let times = OriginTimes::default();
+        let mut call = Box::pin(fetch(&config, &release, http.clone(), (&clock, &times), &http.progress, &connectivity));
         if offline_seconds != 0 {
             assert!(call.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
             assert_eq!(http.calls.load(Ordering::SeqCst), 1);

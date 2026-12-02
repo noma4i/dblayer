@@ -278,7 +278,7 @@ async fn dropping_the_bootstrap_call_cancels_the_inflight_http_future() {
     let stopped = Arc::new(tokio::sync::Notify::new());
     let http = Arc::new(Waiting { started: tokio::sync::Notify::new(), stopped: stopped.clone() });
     let config = crate::transport::EncryptedConfig { origin: origin().into(), pin: pin().into(), server_key: public_key_der_b64().into(), ..crate::transport::encrypted::tests::protocol_tests::config() };
-    let mut call = Box::pin(super::encrypted::fetch_server_config_with(config, crate::transport::AppPlatform::Ios, "1.2".into(), None, http.clone(), None, super::encrypted::Waits { connectivity: crate::transport::Connectivity::new(true), clock: Arc::new(crate::runtime::ManualClock::default()) }));
+    let mut call = Box::pin(super::encrypted::fetch_server_config_with(config, crate::transport::AppPlatform::Ios, "1.2".into(), None, http.clone(), None, super::encrypted::Waits { connectivity: crate::transport::Connectivity::new(true), clock: Arc::new(crate::runtime::ManualClock::default()), times: Arc::default() }));
     crate::test_wait::timeout(std::time::Duration::from_secs(2), async {
         tokio::select! { _ = http.started.notified() => {}, result = &mut call => panic!("unexpected completion {:?}", result.map(|_| ())) }
     }).await.unwrap();
@@ -398,7 +398,7 @@ async fn bridge_prop_bootstrap_reader() {
     let clock = super::TestClock::new(1_800_000_000_000);
     let call = tokio::spawn({
         let (retries, clock) = (retries.clone(), clock.manual());
-        async move { super::encrypted::fetch_server_config_with(config, crate::transport::AppPlatform::Ios, "1.2".into(), None, http, Some(retries), super::encrypted::Waits { connectivity: crate::transport::Connectivity::new(true), clock }).await }
+        async move { super::encrypted::fetch_server_config_with(config, crate::transport::AppPlatform::Ios, "1.2".into(), None, http, Some(retries), super::encrypted::Waits { connectivity: crate::transport::Connectivity::new(true), clock, times: Arc::default() }).await }
     });
 
     crate::test_wait::within(clock.await_armed(0)).await;

@@ -9,8 +9,9 @@ private final class LimitProtocol: URLProtocol, @unchecked Sendable {
     let url = request.url!
     let parts = url.lastPathComponent.split(separator: "-")
     let length = Int(parts[0])!
-    let headers = parts[1] == "length" ? ["Content-Length": String(length)] : [:]
-    let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: headers)!
+    let time = parts[1] == "time" ? "1800000000" : parts[1] == "combined" ? "1800000000, 1800000001" : nil
+    let headers = time.map { ["X-Server-Time": $0] } ?? (parts[1] == "length" ? ["Content-Length": String(length)] : [:])
+    let response = HTTPURLResponse(url: url, statusCode: length == 0 ? 400 : 200, httpVersion: nil, headerFields: headers)!
     client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
     for _ in 0..<length { client?.urlProtocol(self, didLoad: Data([97])) }
     client?.urlProtocolDidFinishLoading(self)
@@ -26,6 +27,20 @@ private final class LimitProgress: ByteProgress, @unchecked Sendable {
 }
 
 struct ResponseLimitTests {
+  @Test
+  func encryptedHttpCarriesOnlyASingleServerTime() async {
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [LimitProtocol.self]
+    let session = URLSession(configuration: config)
+    defer { session.invalidateAndCancel() }
+    let http = UrlSessionTransport(session: session)
+    for mode in ["time", "combined", "absent"] {
+      let request = HttpRequest(author: .bootstrap, requestId: 1, attempt: 1, url: "https://example.test/0-\(mode)", method: "POST", headers: [:], body: "{}", connectMs: 10_000, requestMs: 30_000, purpose: .standard, responseLimit: 16, operation: "", sequence: nil)
+      let outcome = await http.send(request: request)
+      #expect(outcome == .response(status: 400, etag: nil, body: "", serverTime: mode == "time" ? "1800000000" : nil))
+    }
+  }
+
   @Test
   func boundary_put_response_limit_c9() async throws {
     let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
