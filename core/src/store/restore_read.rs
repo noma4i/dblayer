@@ -91,27 +91,29 @@ pub(crate) struct Restore {
     pub held_orphan: Option<String>,
 }
 
-/// The answer Session saved for the step this row would send next, found by the id the step carries.
-fn saved_answer_of(row: &crate::owners::write::transfer::StoredTransfer, answers: &std::collections::BTreeMap<u64, crate::store::session_state::StoredAnswer>, held_step: Option<u64>) -> Option<(u64, crate::store::session_state::StoredAnswer)> {
+/// The steps a row may send next, each with the id its request carries.
+fn next_step_ids(row: &crate::owners::write::transfer::StoredTransfer) -> Vec<(crate::owners::write::upload::UploadStage, u64)> {
     use crate::owners::write::upload::UploadStage;
-    let source = row.source.as_ref()?;
-    if row.restore_failed.is_some() || row.failed.is_some() || row.completed || row.aborted || row.copying { return None; }
+    let Some(source) = row.source.as_ref() else { return Vec::new() };
+    if row.restore_failed.is_some() || row.failed.is_some() || row.completed || row.aborted || row.copying { return Vec::new(); }
     let part = row.confirmed_parts + 1;
-    let steps: Vec<(UploadStage, u32)> = if row.confirmed_parts >= source.parts { vec![(UploadStage::Complete, 0)] } else { vec![(UploadStage::Create, part), (UploadStage::Init, part), (UploadStage::Presign, part)] };
-    steps.into_iter().find_map(|(step, part)| {
-        let id = crate::owners::write::wire::step_request_id(row.transfer_id, row.cycle_id.max(1), step, part);
-        answers.get(&id).filter(|_| held_step.is_none_or(|held| held == id)).map(|answer| (id, answer.clone()))
-    })
+    let steps: &[(UploadStage, u32)] = if row.confirmed_parts >= source.parts { &[(UploadStage::Complete, 0)] } else { &[(UploadStage::Create, part), (UploadStage::Init, part), (UploadStage::Presign, part)] };
+    steps.iter().map(|&(step, part)| (step, crate::owners::write::wire::step_request_id(row.transfer_id, row.cycle_id.max(1), step, part))).collect()
 }
 
-fn transfer_asking_again<'a>(rows: &'a [crate::owners::write::transfer::StoredTransfer], owner: &crate::transport::RequestOwner) -> Option<&'a crate::owners::write::transfer::StoredTransfer> {
+/// The answer Session saved for the step this row would send next, found by the id the step carries.
+fn saved_answer_of(row: &crate::owners::write::transfer::StoredTransfer, answers: &std::collections::BTreeMap<u64, crate::store::session_state::StoredAnswer>, held_step: Option<u64>) -> Option<(u64, crate::store::session_state::StoredAnswer)> {
+    next_step_ids(row).into_iter().find_map(|(_, id)| answers.get(&id).filter(|_| held_step.is_none_or(|held| held == id)).map(|answer| (id, answer.clone())))
+}
+
+fn transfer_asking_again<'a>(rows: &'a [crate::owners::write::transfer::StoredTransfer], owner: &crate::transport::RequestOwner, req_id: u64) -> Option<&'a crate::owners::write::transfer::StoredTransfer> {
     use crate::owners::write::upload::UploadStage;
     let crate::transport::RequestOwner::Transfer { item_id, step, .. } = owner else { return None };
     rows.iter().find(|row| {
-        let open = row.restore_failed.is_none() && row.failed.is_none() && !row.completed && !row.aborted && !row.copying;
+        if !next_step_ids(row).contains(&(*step, req_id)) { return false; }
         match step {
-            UploadStage::Create | UploadStage::Init | UploadStage::Presign => open && row.source.as_ref().is_some_and(|source| row.confirmed_parts < source.parts) && row.steps.as_ref().is_some_and(|steps| serde_json::from_str::<crate::owners::write::upload_codec::StepsBody>(&steps.body).is_ok_and(|body| body.item == *item_id)),
-            UploadStage::Complete => open && row.source.as_ref().is_some_and(|source| row.confirmed_parts >= source.parts) && row.key == *item_id,
+            UploadStage::Create | UploadStage::Init | UploadStage::Presign => row.steps.as_ref().is_some_and(|steps| serde_json::from_str::<crate::owners::write::upload_codec::StepsBody>(&steps.body).is_ok_and(|body| body.item == *item_id)),
+            UploadStage::Complete => row.key == *item_id,
             UploadStage::Prepare | UploadStage::Put | UploadStage::Part | UploadStage::Abort | UploadStage::Mutation => false,
         }
     })
@@ -224,12 +226,12 @@ impl Store {
         }).collect::<Result<Vec<_>, CoreError>>()?.into_iter().flatten().collect();
         let mut orphan_answers: Vec<u64> = orphan_answers.into_iter().map(|id| u64::try_from(id).map_err(|_| CoreError::Internal("invalid saved answer id".into()))).collect::<Result<_, _>>()?;
         let transfer_pending_orphan = match (&pending, &transfers) {
-            (Some(held), Ok(rows)) => held.owner.as_ref().is_some_and(|owner| matches!(owner, crate::transport::RequestOwner::Transfer { .. }) && transfer_asking_again(rows, owner).is_none()),
+            (Some(held), Ok(rows)) => held.owner.as_ref().is_some_and(|owner| matches!(owner, crate::transport::RequestOwner::Transfer { .. }) && transfer_asking_again(rows, owner, held.req_id).is_none()),
             _ => false,
         };
         let mut claimed = Vec::new();
         let transfers = transfers.map(|mut rows| {
-            let asking = pending.as_ref().and_then(|held| held.owner.as_ref().and_then(|owner| transfer_asking_again(&rows, owner)).map(|row| (row.transfer_id, held.req_id)));
+            let asking = pending.as_ref().and_then(|held| held.owner.as_ref().and_then(|owner| transfer_asking_again(&rows, owner, held.req_id)).map(|row| (row.transfer_id, held.req_id)));
             for row in &mut rows {
                 let held_step = asking.filter(|(id, _)| *id == row.transfer_id).map(|(_, req_id)| req_id);
                 if let Some((id, answer)) = saved_answer_of(row, &answers_by_id, held_step) {
