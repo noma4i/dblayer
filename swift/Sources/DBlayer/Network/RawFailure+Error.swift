@@ -28,8 +28,8 @@ struct UrlSessionHttp: Sendable {
     urlRequest.httpBody = Data(request.body.utf8)
     do {
       let (data, response) = try await BoundedExchange(limit: request.responseLimit, trace: trace ? TraceCall(request) : nil).run(in: session) { $0.dataTask(with: urlRequest) }
-      let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-      return .response(status: UInt16(clamping: status), etag: nil, body: String(decoding: data, as: UTF8.self))
+      let http = response as? HTTPURLResponse
+      return .response(status: UInt16(clamping: http?.statusCode ?? 0), etag: nil, body: String(decoding: data, as: UTF8.self), serverTime: http?.value(forHTTPHeaderField: "X-Server-Time").flatMap { $0.contains(",") ? nil : $0 })
     } catch {
       return .failed(error)
     }

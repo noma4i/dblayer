@@ -86,12 +86,12 @@ impl RawFailure {
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum RawOutcome {
-    Response { status: u16, etag: Option<String>, body: String },
+    Response { status: u16, etag: Option<String>, body: String, #[uniffi(default = None)] server_time: Option<String> },
     Failed { failure: RawFailure },
 }
 
 impl RawOutcome {
-    pub fn response(status: u16, body: impl Into<String>) -> Self { Self::Response { status, etag: None, body: body.into() } }
+    pub fn response(status: u16, body: impl Into<String>) -> Self { Self::Response { status, etag: None, body: body.into(), server_time: None } }
     #[cfg(test)]
     pub fn failed(kind: RawFailureKind, message: impl Into<String>) -> Self { Self::Failed { failure: RawFailure::of_kind(kind, message) } }
 }

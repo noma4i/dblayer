@@ -28,6 +28,7 @@ use {jwe::{open_response, seal_request, RequestPlain, ResponsePlain}, key::Serve
 pub struct HttpReply {
     pub status: u16,
     pub body: String,
+    pub server_time: Option<String>,
 }
 
 #[async_trait]

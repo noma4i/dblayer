@@ -39,7 +39,7 @@ impl core::HttpExchange for ForeignHttp {
         let app_headers = crate::lock::effect(|| self.port.app_headers());
         let request = core::encrypted_call(&self.origin, path, body, (purpose, wire), app_headers)?;
         match super::transport::rotated(super::transport::bounded(&*self.clock, crate::lock::effect(|| self.port.send(request))).await, || crate::lock::effect(|| self.port.rotate_connections())) {
-            core::RawOutcome::Response { status, body, .. } => Ok(core::HttpReply { status, body }),
+            core::RawOutcome::Response { status, body, server_time, .. } => Ok(core::HttpReply { status, body, server_time }),
             core::RawOutcome::Failed { failure } => Err(core::classify(&failure, core::ExchangeKind::Post)),
         }
     }

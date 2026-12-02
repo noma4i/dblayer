@@ -89,7 +89,7 @@ impl<T: FakeTransport> Transport for T {
 
     async fn put(&self, target: super::PutTarget, file: core::PutFile, identity: core::TransferIdentity, progress: Arc<ByteProgress>) -> RawOutcome {
         match FakeTransport::put(self, target.url, target.headers, file, identity, progress).await {
-            Ok(reply) => RawOutcome::Response { status: reply.status, etag: reply.etag, body: String::new() },
+            Ok(reply) => RawOutcome::Response { status: reply.status, etag: reply.etag, body: String::new(), server_time: None },
             Err(error) => failed(error),
         }
     }

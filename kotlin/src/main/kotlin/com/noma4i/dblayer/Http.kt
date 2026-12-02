@@ -58,7 +58,15 @@ internal suspend fun OkHttpClient.run(request: HttpRequest): RawOutcome {
     }
     return try {
         val routed = if (request.purpose == NetworkPurpose.TRANSFER) UploadNetwork.route(this) else this
-        routed.timed(request.connectMs, request.requestMs).newCall(http).exchange { RawOutcome.Response(it.code.toUShort(), null, it.text(request.responseLimit)) }
+        routed.timed(request.connectMs, request.requestMs).newCall(http).exchange { response ->
+            val serverTime = response.headers.values("X-Server-Time").singleOrNull()?.takeUnless { it.contains(',') }
+            RawOutcome.Response(
+                status = response.code.toUShort(),
+                etag = null,
+                body = response.text(request.responseLimit),
+                serverTime = serverTime,
+            )
+        }
     } catch (error: IOException) {
         RawOutcome.Failed(rawFailure(error))
     }
