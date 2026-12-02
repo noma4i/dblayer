@@ -610,6 +610,7 @@ impl TransferState {
 
     pub(super) fn epoch_ended(&mut self, cause: crate::runtime::Cause, fx: &mut Fx) {
         self.ended = true;
+        for replacement in self.replacements.values_mut() { replacement.held.clear(); }
         let end = crate::ffi::EndCause::of(cause);
         for (reply_id, _) in std::mem::take(&mut self.selecting) { reply(fx, reply_id, TransferAnswer::Err(Fault::Ended(end.clone()))); }
         let unanswered: Vec<(String, String)> = self.pending.values().filter(|pending| matches!(pending.kind, StoreKind::UploadId | StoreKind::LateOrphan)).filter_map(|pending| self.debt_of(pending).map(|(upload_id, key, _)| (upload_id, key))).collect();
@@ -631,18 +632,14 @@ impl TransferState {
 
     pub(super) fn close(&mut self, fx: &mut Fx) {
         self.closing = true;
+        for replacement in self.replacements.values_mut() { replacement.held.clear(); }
         for (reply_id, _) in std::mem::take(&mut self.selecting) { reply(fx, reply_id, TransferAnswer::Err(Fault::Ended(crate::ffi::EndCause::Closed))); }
         for id in self.open_ids() {
-            match self.stage_of(id) {
+            match self.transfers.get(&id).map(Self::lead_stage) {
                 Some(TransferStage::Accepting) => {
                     if let Some(transfer) = self.transfers.get_mut(&id) {
                         transfer.closing = true;
                     }
-                }
-                Some(TransferStage::Copying | TransferStage::CopyReady) => {
-                    run(fx, TransferEffect::CopyCancel { transfer_id: id });
-                    run(fx, TransferEffect::DeleteFile { path: file_id(id) });
-                    self.interrupt(id, crate::ffi::EndCause::Closed, fx);
                 }
                 _ => self.interrupt(id, crate::ffi::EndCause::Closed, fx),
             }

@@ -175,6 +175,43 @@ impl TransferState {
         matches!(transfer.stage, TransferStage::Uploading | TransferStage::Completing) && transfer.in_flight && known && Self::unclaimed(transfer)
     }
 
+    /// A direct upload also gives way to a transfer before its first file step: the source, the copy, the preparation or the measure of the result.
+    fn first_step(stage: TransferStage) -> bool { matches!(stage, TransferStage::AwaitingSource | TransferStage::Copying | TransferStage::Preparing | TransferStage::Measuring) }
+
+    /// A result of the work of the old transfer while its replacement is pending waits with the replacement until the Store decides: it cannot advance the old transfer, and the preparation slot stays held.
+    pub(super) fn hold_result(&mut self, input: TransferInput) -> Option<TransferInput> {
+        if self.closing || self.ended { return Some(input); }
+        let (id, attempt, clear) = match &input {
+            TransferInput::CopyDone { transfer_id, attempt_id, .. } | TransferInput::CopyFailed { transfer_id, attempt_id, .. } | TransferInput::PrepareProgress { transfer_id, attempt_id, .. } | TransferInput::Prepared { transfer_id, attempt_id, .. } => (*transfer_id, Some(*attempt_id), None),
+            TransferInput::PrepareCleared { transfer_id, clear_id } => (*transfer_id, None, Some(*clear_id)),
+            TransferInput::TaskFailed { id } => match task_of(*id) { Some((TaskKind::Copy | TaskKind::Prepare, transfer_id)) => (transfer_id, None, None), _ => return Some(input) },
+            _ => return Some(input),
+        };
+        let current = self.transfers.get(&id).is_some_and(|transfer| attempt.is_none_or(|attempt_id| attempt_id == transfer.attempt_id) && clear.is_none_or(|clear_id| transfer.clearing == Some(clear_id)));
+        let new = self.replacements.iter().find(|(_, replacement)| replacement.old == id && replacement.phase == ReplacementPhase::Queued && Self::first_step(replacement.expected)).map(|(new, _)| *new);
+        let Some(new) = new.filter(|_| current) else { return Some(input) };
+        let Some(replacement) = self.replacements.get_mut(&new) else { return Some(input) };
+        if let (TransferInput::PrepareProgress { attempt_id, percent, .. }, Some(TransferInput::PrepareProgress { attempt_id: same, percent: kept, .. })) = (&input, replacement.held.last_mut()) {
+            if same == attempt_id { *kept = (*kept).max(*percent); return None; }
+        }
+        replacement.held.push(input);
+        None
+    }
+
+    /// The replacement committed: the work of the first file step stops through the cancel paths, an upload call that has no receipt yet gets its answer.
+    pub(super) fn stop_first_step(&mut self, id: TransferId, fx: &mut Fx) {
+        let Some(stage) = self.transfers.get(&id).map(Self::lead_stage) else { return };
+        match stage {
+            TransferStage::Copying => run(fx, TransferEffect::CopyCancel { transfer_id: id }),
+            TransferStage::Preparing | TransferStage::Measuring => {
+                self.stop_prepare(id, fx);
+                self.free_prepare_slot(fx);
+            }
+            _ => {}
+        }
+        if let Some(rep) = self.transfers.get_mut(&id).and_then(|transfer| transfer.accept_reply.take()) { reply(fx, rep, TransferAnswer::Err(Fault::Ended(crate::ffi::EndCause::Discarded))); }
+    }
+
     fn multipart_of(transfer: &Transfer) -> Option<bool> { transfer.steps.as_ref().and_then(|steps| serde_json::from_str::<super::upload_codec::StepsBody>(&steps.body).ok()).map(|body| body.multipart) }
 
     /// The `upload_id` is in the Store: no minted debt and no write of it in flight.
@@ -232,7 +269,7 @@ impl TransferState {
             }
             _ => items.iter().map(|item| self.open_id(&item.key)).collect(),
         };
-        if old.iter().flatten().any(|id| self.transfers.get(id).is_none_or(|transfer| transfer.stage != TransferStage::Failed && !(direct.is_some() && (Self::queued(transfer) || self.stepping(transfer) || Self::final_mutation(transfer))))) {
+        if old.iter().flatten().any(|id| self.transfers.get(id).is_none_or(|transfer| transfer.stage != TransferStage::Failed && !(direct.is_some() && (Self::queued(transfer) || self.stepping(transfer) || Self::first_step(transfer.stage) && Self::unclaimed(transfer) || Self::final_mutation(transfer))))) {
             return reply(fx, rep, TransferAnswer::Err(Fault::InFlight));
         }
         let ids: Vec<TransferId> = items.into_iter().map(|item| {
@@ -245,7 +282,7 @@ impl TransferState {
                 if stepping { self.pause_step(old, fx); }
                 let expected = self.stage_of(old).unwrap_or(TransferStage::Failed);
                 let phase = if direct.is_some() && (expected == TransferStage::Failed || self.transfers.get(&old).is_some_and(Self::final_mutation)) { ReplacementPhase::Awaiting } else { ReplacementPhase::Queued };
-                self.replacements.insert(id, Replacement { old, operation: None, phase, expected, release, paused: stepping });
+                self.replacements.insert(id, Replacement { old, operation: None, phase, expected, release, paused: stepping, held: Vec::new() });
                 if phase == ReplacementPhase::Awaiting { continue; }
                 if stepping { self.stage_removal(old, Removal::Discarded); } else { self.remove_with(old, Removal::Discarded, fx); }
                 if let Some(transfer) = self.transfers.get_mut(&old) { transfer.prior = Some(expected); }
@@ -331,13 +368,15 @@ impl TransferState {
                 let resumes = !matches!(fault, Fault::NoSession | Fault::Ended(_));
                 let group_reply = group.and_then(|group| self.groups.get_mut(&group).and_then(|group| group.reply.take()));
                 let own = ids.first().and_then(|id| self.transfers.get_mut(id)).and_then(|transfer| transfer.accept_reply.take());
+                let mut held = Vec::new();
                 for member in ids {
-                    self.restore_replaced(member, fx);
+                    held.extend(self.restore_replaced(member, fx).map(|(_, held)| held).unwrap_or_default());
                     self.drop_transfer(member, fx);
                 }
                 if let Some(rep) = own.or(group_reply) {
                     reply(fx, rep, TransferAnswer::Err(fault));
                 }
+                if resumes { self.replay_results(now, held, fx); }
                 if resumes { self.start_in_order(now, fx); }
             }
         }
@@ -383,8 +422,8 @@ impl TransferState {
     }
 
     /// `Accepting x Rejected`: no receipt, nothing is accepted.
-    pub(super) fn accepting_rejected(&mut self, now: Time, ids: &[TransferId], reason: RejectReason, fx: &mut Fx) {
-        let resumes = !self.closing && !matches!(reason, RejectReason::Closed | RejectReason::NoSession);
+    pub(super) fn accepting_rejected(&mut self, now: Time, ids: &[TransferId], (reason, starts): (RejectReason, bool), fx: &mut Fx) {
+        let resumes = starts && !self.closing && !matches!(reason, RejectReason::Closed | RejectReason::NoSession);
         let fault = if self.closing { Fault::Ended(crate::ffi::EndCause::Closed) } else { Fault::of_reject(reason) };
         for &id in ids {
             let Some(transfer) = self.transfers.get_mut(&id) else { continue };

@@ -11,9 +11,14 @@ use crate::runtime::{Effect, Time};
 use crate::value::sync::PrepareReason;
 
 impl TransferState {
+    /// The stage whose work a transfer still runs: a transfer that a replacement holds in `Removing` keeps the stage it had.
+    pub(super) fn lead_stage(transfer: &Transfer) -> TransferStage {
+        if transfer.stage == TransferStage::Removing { transfer.prior.unwrap_or(TransferStage::Removing) } else { transfer.stage }
+    }
+
     /// The slot is held from the run to the commit of the result.
     fn prepare_busy(&self) -> bool {
-        self.scan().any(|transfer| matches!(transfer.stage, TransferStage::Measuring | TransferStage::PersistingPrepared) || (transfer.stage == TransferStage::Preparing && transfer.prep.as_ref().is_some_and(|prep| prep.phase != PreparePhase::Queued)))
+        self.scan().any(|transfer| matches!(Self::lead_stage(transfer), TransferStage::Measuring | TransferStage::PersistingPrepared) || (Self::lead_stage(transfer) == TransferStage::Preparing && transfer.prep.as_ref().is_some_and(|prep| prep.phase != PreparePhase::Queued)))
     }
 
     pub(super) fn free_prepare_slot(&mut self, fx: &mut Fx) {
@@ -55,7 +60,7 @@ impl TransferState {
     /// The step stops: the platform and the measure of the attempt are cancelled, the files of the attempt go.
     pub(super) fn stop_prepare(&mut self, id: TransferId, fx: &mut Fx) {
         let Some(transfer) = self.transfers.get(&id) else { return };
-        match (transfer.stage, transfer.prep.as_ref().map(|prep| prep.phase)) {
+        match (Self::lead_stage(transfer), transfer.prep.as_ref().map(|prep| prep.phase)) {
             (TransferStage::Preparing, Some(PreparePhase::Run)) => run(fx, TransferEffect::PrepareCancel { transfer_id: id, attempt_id: transfer.attempt_id }),
             (TransferStage::Measuring, _) => run(fx, TransferEffect::CopyCancel { transfer_id: id }),
             (TransferStage::Preparing, _) => {}

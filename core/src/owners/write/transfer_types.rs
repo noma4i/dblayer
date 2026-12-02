@@ -642,6 +642,8 @@ pub(super) struct Replacement {
     pub release: Option<u64>,
     /// The old step was paused by this replacement: a rollback shows it queued again.
     pub paused: bool,
+    /// The results of the first file step of the old transfer that arrived while the replacement was pending, in input order.
+    pub held: Vec<TransferInput>,
 }
 
 #[derive(Clone, Debug)]

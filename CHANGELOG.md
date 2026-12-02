@@ -9,6 +9,7 @@
 ### Changed
 
 - Replace direct uploads during file steps with a known upload identity.
+- Replace direct uploads while their source is copied or prepared.
 
 ### Fixed
 

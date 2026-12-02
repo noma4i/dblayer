@@ -251,8 +251,8 @@ impl TransferState {
     }
 
     /// The replacement of `new` does not happen: the replaced transfer returns to the stage it had before (`Ready` or `Failed`) and Outbox ends the replacement.
-    pub(super) fn restore_replaced(&mut self, new: TransferId, fx: &mut Fx) -> Option<TransferId> {
-        let Replacement { old, phase, paused, .. } = self.replacements.remove(&new)?;
+    pub(super) fn restore_replaced(&mut self, new: TransferId, fx: &mut Fx) -> Option<(TransferId, Vec<TransferInput>)> {
+        let Replacement { old, phase, paused, held, .. } = self.replacements.remove(&new)?;
         let waiting = self.transfers.get_mut(&new).map(|transfer| std::mem::take(&mut transfer.commands)).unwrap_or_default();
         let resumed = paused && phase != ReplacementPhase::Awaiting && !self.closing && !self.ended;
         if let Some(transfer) = self.transfers.get_mut(&old) {
@@ -265,6 +265,7 @@ impl TransferState {
                 self.removal_pending.insert(old);
             }
             if resumed { self.show_queued(old, fx); }
+            if self.stage_of(old) == Some(TransferStage::Preparing) { self.free_prepare_slot(fx); }
         } else {
             for command in waiting {
                 let (Waiting::Removal(rep, _) | Waiting::Retry(_, rep) | Waiting::Commit(_, _, rep) | Waiting::Asked { rep, .. }) = command;
@@ -272,7 +273,13 @@ impl TransferState {
             }
         }
         fx.push(Effect::Send(Outbound::new(self.peers.outbox, OutboxInput::FinishReplacement { target: ReserveTarget::Transfer(new), committed: false })));
-        Some(old)
+        Some((old, held))
+    }
+
+    /// The results of the first file step of a transfer that a replacement held run in input order after the replacement ended, none in an ended epoch.
+    pub(super) fn replay_results(&mut self, now: Time, held: Vec<TransferInput>, fx: &mut Fx) {
+        if self.closing || self.ended { return; }
+        for input in held { self.handle(now, input, fx); }
     }
 
     /// One Store batch for `ids`: a row of `sync_upload` per transfer, or its removal.
@@ -721,10 +728,9 @@ impl TransferState {
         replies.append(&mut transfer.discard_waiters);
         let in_flight = std::mem::replace(&mut transfer.in_flight, false) && transfer.stage != TransferStage::PersistingAttempt;
         let grouped = transfer.batch_id.and_then(|group| self.groups.get_mut(&group).and_then(|group| group.reply.take()));
-        if transfer.supply_back.is_some() && (transfer.stage == TransferStage::PersistingCopy || (!self.closing && transfer.stage == TransferStage::Copying)) {
-            if !self.closing && transfer.stage == TransferStage::Copying { run(fx, TransferEffect::CopyCancel { transfer_id: id }); }
-            run(fx, TransferEffect::DeleteFile { path: file_id(id) });
-        }
+        let copying = matches!(Self::lead_stage(transfer), TransferStage::Copying | TransferStage::CopyReady);
+        if copying { run(fx, TransferEffect::CopyCancel { transfer_id: id }); }
+        if copying || (transfer.supply_back.is_some() && transfer.stage == TransferStage::PersistingCopy) { run(fx, TransferEffect::DeleteFile { path: file_id(id) }); }
         for reply_id in replies.into_iter().chain(grouped) {
             reply(fx, reply_id, TransferAnswer::Err(fault.clone()));
         }
@@ -760,6 +766,7 @@ impl TransferState {
             for id in &pending.ids {
                 if let Some(Replacement { old, release, .. }) = self.replacements.remove(id) {
                     if let Some(transfer) = self.transfers.get_mut(&old) { transfer.outcomes.insert(transfer.cycle_id, OutboxOutcome::Discarded); }
+                    self.stop_first_step(old, fx);
                     self.removing_committed(now, &[old], fx);
                     if let Some(request_id) = release { run(fx, TransferEffect::ReleaseStep { request_id }); }
                     fx.push(Effect::Send(Outbound::new(self.peers.outbox, OutboxInput::FinishReplacement { target: ReserveTarget::Transfer(*id), committed: true })));
@@ -860,6 +867,15 @@ impl TransferState {
     }
 
     fn rejected(&mut self, now: Time, rejected: crate::owners::contract::Rejected, fx: &mut Fx) {
+        let mut replays = Vec::new();
+        self.rejected_batch(now, rejected, &mut replays, fx);
+        if replays.is_empty() { return; }
+        self.replay_results(now, replays, fx);
+        if !self.closing && !self.ended { self.start_in_order(now, fx); }
+    }
+
+    /// `replays` takes the held results of the replacements this rejection rolls back: they run once the rejection is answered, its new transfer is gone and the ordinary start order has not run.
+    fn rejected_batch(&mut self, now: Time, rejected: crate::owners::contract::Rejected, replays: &mut Vec<TransferInput>, fx: &mut Fx) {
         if let Some(id) = self.forget_batches.remove(&rejected.batch) {
             reply(fx, id, TransferAnswer::Err(Fault::Rejected(rejected.reason)));
             return self.release_forget(now, fx);
@@ -883,11 +899,13 @@ impl TransferState {
         }
         if pending.kind == StoreKind::SyncUpload {
             for id in &pending.ids {
-                if let Some(old) = self.restore_replaced(*id, fx) {
+                if let Some((old, held)) = self.restore_replaced(*id, fx) {
                     run(fx, TransferEffect::DeleteFile { path: file_id(*id) });
                     if ends {
                         if let Some(transfer) = self.transfers.get_mut(&old) { transfer.outcomes.remove(&transfer.cycle_id); }
                         self.interrupt(old, super::outbox_types::end_cause(&rejected.reason), fx);
+                    } else {
+                        replays.extend(held);
                     }
                 }
             }
@@ -987,7 +1005,7 @@ impl TransferState {
             (RejectReason::Invalid(_), _) | (RejectReason::NoSession | RejectReason::Closed | RejectReason::Storage(_), _) => {}
         }
         match (stage, storage) {
-            (Some(TransferStage::Accepting), _) => self.accepting_rejected(now, &pending.ids, rejected.reason, fx),
+            (Some(TransferStage::Accepting), _) => self.accepting_rejected(now, &pending.ids, (rejected.reason, replays.is_empty()), fx),
             (Some(TransferStage::Removing), _) => self.removing_rejected(now, pending.kind, &pending.ids, rejected.reason, fx),
             (Some(TransferStage::PersistingRetry), Some(_)) => self.retry_rejected(pending.ids[0], rejected.reason, fx),
             (Some(TransferStage::PersistingBatchIntent), Some(_)) => self.storage_retry_batch(pending.kind, &pending.ids, fx),
@@ -1026,6 +1044,7 @@ impl TransferState {
         if let (Some(error), TransferInput::Accept { reply: id, .. } | TransferInput::AcceptDirect { reply: id, .. } | TransferInput::AcceptBatch { reply: id, .. } | TransferInput::Cancel { reply: id, .. } | TransferInput::SupplySource { reply: id, .. } | TransferInput::Commit { reply: id, .. } | TransferInput::StagedDimensions { reply: id, .. } | TransferInput::SourceFailed { reply: id, .. } | TransferInput::Discard { reply: id, .. } | TransferInput::Retry { reply: id, .. } | TransferInput::SelectRow { reply: id, .. }) = (&self.queue_error, &input) {
             return reply(fx, *id, TransferAnswer::Err(Fault::Rejected(RejectReason::Storage(error.clone()))));
         }
+        let Some(input) = self.hold_result(input) else { return };
         match input {
             TransferInput::CloudRowsErased { rows } => {
                 let ids: Vec<_> = self.transfers.values().filter(|transfer| !transfer.submitted && !matches!(transfer.stage, TransferStage::PersistingFailure | TransferStage::Removing | TransferStage::Failed | TransferStage::Done) && rows.contains(&(transfer.mutation.model.clone(), transfer.mutation.row_id.clone()))).map(|transfer| transfer.transfer_id).collect();
