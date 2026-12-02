@@ -173,6 +173,7 @@ async fn a_direct_upload_is_refused_while_the_previous_final_mutation_is_with_th
     let database = &rig.database;
     let epoch = database.session_epoch();
     let (_directory, path) = source("photo.jpg", b"photo");
+    let (_replacement_directory, replacement_path) = source("next.jpg", b"next photo");
     let upload = || database.upload(epoch, "Chat".into(), "c1".into(), "update_photo".into(), request(&path, json!({"id": "c1"})));
     let final_mutation = rig.world.hold_next("ChatUpdatePhoto");
     let first = bound(upload()).await.unwrap();
@@ -180,11 +181,20 @@ async fn a_direct_upload_is_refused_while_the_previous_final_mutation_is_with_th
 
     let second = bound(upload()).await;
     assert!(matches!(second, Err(crate::ffi::DbError::PreviousUploadRunning { .. })), "{second:?}");
+    let queue = database.subscribe_values(epoch, ReadRequest::Operations);
+    let has_photo = |value: &crate::ffi::ReadValue| matches!(value, crate::ffi::ReadValue::Operations { items, .. } if items.iter().any(|item| item.model == "Chat" && item.row_id == "c1" && item.action == "update_photo"));
+    status_until(&queue, "the previous upload in the queue", has_photo).await;
     final_mutation.release();
+    let empty = status_until(&queue, "the previous upload leaving the queue", |value| matches!(value, crate::ffi::ReadValue::Operations { .. }) && !has_photo(value)).await;
+    let replacement = bound(database.upload(epoch, "Chat".into(), "c1".into(), "update_photo".into(), request(&replacement_path, json!({"id": "c1"})))).await;
+    let replacement = replacement.unwrap_or_else(|error| panic!("replacement refused after {empty:?}: {error:?}"));
+    bound(database.confirmed(replacement, false)).await.unwrap();
     bound(database.confirmed(first, false)).await.unwrap();
-    bound(crate::ffi::settled(database)).await.unwrap();
-    assert_eq!(rig.world.count("ChatUpdatePhoto"), 1);
-    assert_eq!(puts(&rig), 1);
+    let signed_ids: Vec<Value> = rig.world.log().into_iter().filter(|entry| entry.operation == "ChatUpdatePhoto").map(|entry| serde_json::from_str::<Value>(&entry.body).unwrap()["variables"]["signedId"].clone()).collect();
+    assert_eq!(signed_ids.len(), 2);
+    assert!(signed_ids.iter().all(Value::is_string));
+    assert_ne!(signed_ids[0], signed_ids[1]);
+    assert_eq!(puts(&rig), 2);
     database.close_now();
 }
 

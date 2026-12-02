@@ -154,6 +154,8 @@ An upload belongs to a declared upload action of the model (`operation :upload_c
 
 A direct upload can replace a terminal failure or a previous final mutation that the library can still withdraw. A final request whose pending write can commit or whose transport outcome is unresolved stays with the previous upload. This also applies when the upload is marked failed. The new call throws `PreviousUploadRunning` and leaves the queue and the previous receipt intact.
 
+After the previous upload's final answer commits, a new direct upload for the same action waits for the library to release the key if needed. It can start as soon as `operations()` omits the previous upload. The previous receipt remains valid, even if the app starts again without holding it.
+
 The model needs no `file` field for it, and the row may not exist yet. The transfer steps are operations you registered by name. Declare them once in `DB.open` (Swift) or `DBlayer.open` (Kotlin) with a transport or endpoint, and register the content mutation next to them; every upload and batch uses that declaration. A file takes `createBlob` below the multipart threshold and the multipart steps above it. Multipart `roots` optionally names response paths for `initiate`, `presign`, and `complete`. `rootPath` names the response field a step answers under, and nil keeps the first field of its document. Without a declaration an upload is refused before any file is read or request sent, and `open` fails when a declared name is not registered.
 
 The steps of the upload are declared once in the `.dbl` files and travel with the models:

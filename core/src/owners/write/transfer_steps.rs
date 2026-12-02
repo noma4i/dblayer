@@ -404,6 +404,7 @@ impl TransferState {
         let next_single = (!matches!(outcome, OutboxOutcome::Ended(_)) && !(failed_waiting && !matches!(outcome, OutboxOutcome::Confirmed { .. } | OutboxOutcome::Discarded))).then(|| self.group_entry(id)).flatten().filter(|group| self.phase_of(*group) == Some(BatchPhase::Singles));
         match outcome {
             OutboxOutcome::Confirmed { revision, result, row_id } => {
+                for replacement in self.replacements.values_mut().filter(|replacement| replacement.old == id && replacement.direct.is_some()) { replacement.confirmed = true; }
                 if let Some(transfer) = self.transfers.get_mut(&id) {
                     for (waiter, _) in std::mem::take(&mut transfer.cancel_replies) { reply(fx, waiter, TransferAnswer::Cancelled(false)); }
                     for waiter in std::mem::take(&mut transfer.discard_waiters) {

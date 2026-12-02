@@ -466,9 +466,6 @@ impl TransferState {
                     self.orphans.insert(upload_id, transfer.key.clone());
                 }
             }
-            if matches!(removal, Removal::Confirmed { .. }) {
-                for replacement in self.replacements.values_mut().filter(|replacement| replacement.old == id) { replacement.confirmed = true; }
-            }
             match removal.clone() {
                 Removal::Cancel | Removal::Discarded => self.settle(id, OutboxOutcome::Discarded, fx),
                 Removal::Confirmed { revision, result, row_id } => self.settle(id, OutboxOutcome::Confirmed { revision, result, row_id }, fx),

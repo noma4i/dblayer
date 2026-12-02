@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Admit same-action uploads after the previous final answer commits.
+
 ## 6.53.0 - 2026-12-02
 
 ### Added
