@@ -14,11 +14,13 @@ use crate::ffi::{ReadFetch, ReadRequest};
 use crate::test_wait::settled;
 use crate::owners::write::upload::UploadFile;
 
+fn chat_photo_models(models: &mut Value) {
+    add_chat(models);
+    add_uploads(models);
+}
+
 async fn rig() -> Rig {
-    let rig = Rig::signed_as(World::new("server", "A", true), false, events(|models| {
-        add_chat(models);
-        add_uploads(models);
-    })).await;
+    let rig = Rig::signed_as(World::new("server", "A", true), false, events(chat_photo_models)).await;
     rig.land("Chat", chat_row("c1", 0)).await;
     rig
 }
@@ -188,11 +190,20 @@ async fn a_direct_upload_is_refused_while_the_previous_final_mutation_is_with_th
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_direct_upload_replaces_an_active_file_step_before_the_final_mutation() {
-    for step in ["CreateBlob", "PUT"] {
-        let rig = rig().await;
+    for step in ["CreateBlob", "PUT", "InitMultipart"] {
+        let (old_directory, old_path) = source("old.jpg", b"old image");
+        let database_path = old_directory.path().join("test.sqlite");
+        let (rig, secret) = if step == "InitMultipart" {
+            std::fs::OpenOptions::new().write(true).open(&old_path).unwrap()
+                .set_len(11 * crate::owners::write::upload::MEBIBYTE).unwrap();
+            let (rig, credentials) = Rig::signed_on_file(&database_path, World::new("server", "A", true), events(chat_photo_models)).await;
+            rig.land("Chat", chat_row("c1", 0)).await;
+            (rig, Some(credentials.inner.value().unwrap()))
+        } else {
+            (rig().await, None)
+        };
         let database = &rig.database;
         let epoch = database.session_epoch();
-        let (_old_directory, old_path) = source("old.jpg", b"old image");
         let (_new_directory, new_path) = source("new.jpg", b"new image");
         let upload = |path: &str| database.upload(epoch, "Chat".into(), "c1".into(), "update_photo".into(), request(path, json!({"id": "c1"})));
         let active_step = rig.world.hold_next(step);
@@ -203,9 +214,25 @@ async fn a_direct_upload_replaces_an_active_file_step_before_the_final_mutation(
         active_step.release();
         assert!(matches!(bound(database.confirmed(first, false)).await, Err(crate::ffi::DbError::Interrupted { .. })));
         bound(database.confirmed(second, false)).await.unwrap();
+        if step == "InitMultipart" {
+            settled(&rig, "the replaced multipart is aborted", || rig.world.count("AbortMultipart") == 1).await;
+            assert_eq!(rig.world.count("PresignParts"), 0);
+            assert_eq!(puts(&rig), 1);
+        }
         bound(crate::ffi::settled(database)).await.unwrap();
         assert_eq!(rig.world.count("ChatUpdatePhoto"), 1, "{step}: only the replacement sends its final mutation");
-        database.close_now();
+        if let Some(secret) = secret {
+            let world = rig.world.clone();
+            bound(database.close_database()).await.unwrap();
+            drop(rig);
+            let reopened = Rig::reopened_on_file(&database_path, &secret, world, events(chat_photo_models)).await;
+            bound(crate::ffi::settled(&reopened.database)).await.unwrap();
+            assert_eq!(reopened.world.count("AbortMultipart"), 1, "restart does not repeat cleanup");
+            assert_eq!(reopened.world.count("ChatUpdatePhoto"), 1, "restart does not repeat the mutation");
+            reopened.database.close_now();
+        } else {
+            database.close_now();
+        }
     }
 }
 

@@ -195,7 +195,9 @@ fn xfer_key_path_chars() {
 
 fn minted(twin: &mut Twin, id: TransferId, upload_id: &str) -> Out {
     let attempt_id = twin.state().transfers.get(&id).map_or(0, |transfer| transfer.attempt_id);
-    twin.post(TransferInput::UploadMinted { transfer_id: id, attempt_id, upload_id: upload_id.into(), key: KEY.into() })
+    let cycle = twin.state().transfers.get(&id).map_or(1, |transfer| transfer.cycle_id);
+    let request_id = crate::owners::write::wire::step_request_id(id, cycle, crate::owners::write::upload::UploadStage::Init, 1);
+    twin.post(TransferInput::UploadMinted { transfer_id: id, attempt_id, request_id, upload_id: upload_id.into(), key: KEY.into() })
 }
 
 #[test]
@@ -234,6 +236,8 @@ fn xfer_upload_minted_late() {
     after.commit();
     let out = minted(&mut after, id, "u2");
     assert_eq!(out.orphans_written(), vec![("u2".to_string(), KEY.to_string())], "after the removal the orphan is written too");
+    let request_id = crate::owners::write::wire::step_request_id(id, 1, crate::owners::write::upload::UploadStage::Init, 1);
+    assert!(out.batches[0].ops.contains(&crate::owners::store::StoreOp::RemoveAnswer { request_id }), "the orphan transaction retires the exact Init answer");
     assert_eq!(after.commit().orphan_aborts(), vec!["u2".to_string()]);
 }
 
@@ -596,19 +600,25 @@ fn failed_then_retried() -> (Twin, u64) {
     (twin, request_id)
 }
 
-/// xfer_released_init_answer_owes_abort: the answer of a released `Init` pair that created a multipart upload no transfer owns writes its debt like a late `UploadMinted`, then the abort goes; an answer without the upload, with errors, or for an upload that has an owner writes nothing.
+/// A released Init answer is retired with any new abort debt, before the abort can run.
 #[test]
 fn xfer_released_init_answer_owes_abort() {
+    use crate::owners::store::StoreOp;
     let owed = crate::owners::write::upload_codec::multipart_id("k", "u1");
+    let retire_only = |out: &Out, request_id: u64| {
+        assert_eq!(out.batches.len(), 1);
+        assert_eq!(out.batches[0].ops, vec![StoreOp::RemoveAnswer { request_id }]);
+        assert!(out.orphan_aborts().is_empty());
+    };
     let (mut twin, request_id) = removed_with_init_in_flight(true);
     let out = init_answer(&mut twin, INIT, request_id);
     assert_eq!((out.orphans_written(), out.writes(), out.orphan_aborts().len()), (vec![(owed.clone(), "k".to_string())], 1, 0), "the debt is written, no abort before Committed");
     assert_eq!(twin.commit().orphan_aborts(), vec![owed.clone()], "the abort goes once the debt is written");
-    assert!(Twin::quiet(&init_answer(&mut twin, INIT, request_id)), "the same answer twice owes once");
+    retire_only(&init_answer(&mut twin, INIT, request_id), request_id);
 
-    for (name, body) in [("no upload id", r#"{"data":{"initMultipart":{"key":"k"}}}"#), ("errors", r#"{"errors":[{"message":"no"}],"data":null}"#), ("another root", r#"{"data":{"other":{"key":"k","uploadId":"u1"}}}"#), ("not json", "{")] {
+    for (_name, body) in [("no upload id", r#"{"data":{"initMultipart":{"key":"k"}}}"#), ("errors", r#"{"errors":[{"message":"no"}],"data":null}"#), ("another root", r#"{"data":{"other":{"key":"k","uploadId":"u1"}}}"#), ("not json", "{")] {
         let (mut twin, request_id) = removed_with_init_in_flight(true);
-        assert!(Twin::quiet(&init_answer(&mut twin, body, request_id)), "{name}: nothing is owed");
+        retire_only(&init_answer(&mut twin, body, request_id), request_id);
     }
     let (mut twin, request_id) = removed_with_init_in_flight(true);
     let dropped = twin.post(TransferInput::StepAnswer { request_id, outcome: crate::owners::session::AuthorOutcome::Dropped });
@@ -617,7 +627,7 @@ fn xfer_released_init_answer_owes_abort() {
     let (mut owner, request_id) = failed_then_retried();
     let live = owner.state().open_id(KEY).expect("the retried transfer");
     minted(&mut owner, live, &owed);
-    assert!(Twin::quiet(&init_answer(&mut owner, INIT, request_id)), "the upload of a live transfer has its owner, an answer of an older cycle owes nothing for it");
+    retire_only(&init_answer(&mut owner, INIT, request_id), request_id);
     let (mut other, request_id) = failed_then_retried();
     let out = init_answer(&mut other, INIT, request_id);
     assert_eq!(out.orphans_written(), vec![(owed, "k".to_string())], "an answer of an older cycle of a live transfer, for an upload nobody owns, is a debt");
