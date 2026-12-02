@@ -76,3 +76,35 @@ async fn xfer_init_answer_after_restart_aborts_the_multipart_once() {
     assert_eq!((stand.script.count("AbortMultipart"), stand.script.count("InitMultipart"), owed(&path)), (1, 2, 0), "the held call and the replay of the saved pair are the only Init calls");
     again.close_now();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_unclaimed_init_answer_does_not_abort_on_open() {
+    use crate::owners::write::{upload::UploadStage, wire::step_request_id};
+
+    let stand = Stand::new();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("db.sqlite");
+    let prior = stand.open(Some(&path), &[CREATE_MOMENT]).await;
+    bound(prior.close_database()).await.unwrap();
+    let request_id = i64::try_from(step_request_id(42, 1, UploadStage::Init, 1)).unwrap();
+    let previous = rusqlite::Connection::open(&path).unwrap();
+    previous.execute_batch(
+        "DROP TABLE upload_init_release; UPDATE manifest SET value = 'previous-format' WHERE key = 'format_version'",
+    ).unwrap();
+    previous.execute(
+        "INSERT INTO encrypted_answer (request_id, outcome, detail) VALUES (?1, 'ok', ?2)",
+        rusqlite::params![request_id, INIT],
+    ).unwrap();
+    drop(previous);
+    stand.script.data("AbortMultipart", ABORTED);
+
+    let opened = stand.open(Some(&path), &[CREATE_MOMENT]).await;
+    bound(crate::ffi::settled(&opened)).await.unwrap();
+    assert_eq!(stand.script.count("AbortMultipart"), 0);
+    assert_eq!(owed(&path), 0);
+    let has_answer: bool = rusqlite::Connection::open(&path).unwrap().query_row(
+        "SELECT EXISTS(SELECT 1 FROM encrypted_answer WHERE request_id = ?1)", [request_id], |row| row.get(0),
+    ).unwrap();
+    assert!(!has_answer, "ordinary answer retirement clears the unmarked response");
+    opened.close_now();
+}
