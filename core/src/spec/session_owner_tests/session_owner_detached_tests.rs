@@ -24,14 +24,23 @@ fn sess_landing_detached_committed() {
     let mut ended = landing_detached(true);
     assert_eq!(ended.feed(committed()), vec![RefEffect::ServerEnded { epoch: EPOCH }], "a revoked answer ends the session and nothing else");
     assert!(ended.replies.is_empty());
-    for (author, owner) in [(OUTBOX_AUTHOR, super::session_owner_release_tests::outbox_owner()), (TRANSFER_AUTHOR, super::session_owner_release_tests::transfer_init_owner())] {
+    for (author, terminal_author, owner) in [
+        (OUTBOX_AUTHOR, OUTBOX_AUTHOR, super::session_owner_release_tests::outbox_owner()),
+        (TRANSFER_AUTHOR, crate::owners::session::RELEASED_INIT_AUTHOR, super::session_owner_release_tests::transfer_init_owner()),
+    ] {
         let mut kept = Twin::new();
         kept.feed_all([super::session_owner_release_tests::owned_mutate(author, owner, 11), committed()]);
         assert_eq!(kept.feed(Input::Release { req_id: 11 }), vec![answer(author, 11, Outcome::Dropped)], "author {author}: Dropped answers the Release");
+        if terminal_author == crate::owners::session::RELEASED_INIT_AUTHOR {
+            let temporary = kept.http_error(true, false);
+            assert_eq!(kept.feed(temporary), vec![RefEffect::ScheduleTick]);
+            let retry = kept.feed(Input::Tick);
+            assert!(matches!(&retry[..], [RefEffect::HttpRequest { pending, .. }] if pending.request_id == 11 && pending.author == Some(terminal_author)));
+        }
         let input = kept.response(1);
         let landing = kept.feed(input);
         assert!(matches!(&landing[..], [RefEffect::CommitLanding { answer: Some((11, Ok(_))), sequence: Some(1), .. }]), "author {author}: the Answer is stored with the landing: {landing:?}");
-        assert_eq!(kept.feed(committed()), vec![answer(author, 11, Outcome::Response("{}".into(), false))], "author {author} kept by Release hears the outcome after Committed, the pair is resolved");
+        assert_eq!(kept.feed(committed()), vec![answer(terminal_author, 11, Outcome::Response("{}".into(), false))], "author {author} kept by Release hears the outcome after Committed, the pair is resolved");
         assert!(kept.replies.is_empty());
     }
     let mut generic = Twin::new();

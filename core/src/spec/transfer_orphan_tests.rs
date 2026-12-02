@@ -570,7 +570,17 @@ fn xfer_orphan_remove_rejected() {
 
 fn init_answer(twin: &mut Twin, body: &str, request_id: u64) -> Out {
     let outcome = crate::owners::session::AuthorOutcome::Response { body: body.into(), kind: crate::transport::AnswerKind::Answered { sequence: None }, pending_retained: false };
-    twin.post(TransferInput::StepAnswer { request_id, outcome })
+    twin.post(TransferInput::ReleasedInitAnswer { request_id, outcome })
+}
+
+fn init_error(request_id: u64, pending_retained: bool) -> TransferInput {
+    use crate::owners::session::{AuthorOutcome, SessionError};
+    let outcome = AuthorOutcome::Error {
+        class: crate::owners::contract::ErrorClass::Permanent,
+        error: SessionError::Http { status: 422 },
+        pending_retained,
+    };
+    TransferInput::ReleasedInitAnswer { request_id, outcome }
 }
 
 const INIT: &str = r#"{"data":{"initMultipart":{"key":"k","uploadId":"u1"}}}"#;
@@ -621,7 +631,14 @@ fn xfer_released_init_answer_owes_abort() {
         retire_only(&init_answer(&mut twin, body, request_id), request_id);
     }
     let (mut twin, request_id) = removed_with_init_in_flight(true);
-    let dropped = twin.post(TransferInput::StepAnswer { request_id, outcome: crate::owners::session::AuthorOutcome::Dropped });
+    for pending_retained in [false, true] {
+        let (mut twin, request_id) = removed_with_init_in_flight(true);
+        let error = init_error(request_id, pending_retained);
+        let out = twin.post(error);
+        if pending_retained { assert!(Twin::quiet(&out)); }
+        else { retire_only(&out, request_id); }
+    }
+    let dropped = twin.post(TransferInput::ReleasedInitAnswer { request_id, outcome: crate::owners::session::AuthorOutcome::Dropped });
     assert!(Twin::quiet(&dropped), "a dropped pair owes nothing");
 
     let (mut owner, request_id) = failed_then_retried();

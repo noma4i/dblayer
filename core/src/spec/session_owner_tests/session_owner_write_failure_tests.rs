@@ -86,12 +86,15 @@ fn sess_landing_invalid() {
     assert!(detached.feed(rejected(Reason::Invalid)).is_empty(), "a Detached pair has no author to hear the outcome");
     assert_blocked_invalid(&mut detached, "Detached");
 
-    for (author, owner) in [(OUTBOX_AUTHOR, super::session_owner_release_tests::outbox_owner()), (TRANSFER_AUTHOR, super::session_owner_release_tests::transfer_init_owner())] {
+    for (author, terminal_author, owner) in [
+        (OUTBOX_AUTHOR, OUTBOX_AUTHOR, super::session_owner_release_tests::outbox_owner()),
+        (TRANSFER_AUTHOR, crate::owners::session::RELEASED_INIT_AUTHOR, super::session_owner_release_tests::transfer_init_owner()),
+    ] {
         let mut kept = Twin::new();
         kept.feed_all([super::session_owner_release_tests::owned_mutate(author, owner, 11), committed(), Input::Release { req_id: 11 }]);
         let input = kept.response(1);
         kept.feed(input);
-        assert_eq!(kept.feed(rejected(Reason::Invalid)), vec![answer(author, 11, Outcome::Response("{}".into(), true))], "author {author} kept by Release hears the outcome as sess_landing_detached_committed with the pair retained");
+        assert_eq!(kept.feed(rejected(Reason::Invalid)), vec![answer(terminal_author, 11, Outcome::Response("{}".into(), true))], "author {author} kept by Release hears the outcome as sess_landing_detached_committed with the pair retained");
         assert_blocked_invalid(&mut kept, "Detached with the author kept");
     }
 }
