@@ -112,6 +112,38 @@ fn put_upload(store: &crate::store::Store, row_id: &str, seq: i64, batch: Option
     ).unwrap();
 }
 
+#[test]
+fn store_restores_a_pending_file_step_only_to_its_exact_transfer() {
+    use crate::owners::write::{upload::UploadStage, upload_codec::StepsBody, wire::step_request_id};
+    use crate::store::session_state::{start, store_pending, Pending};
+    use crate::transport::{NetworkPurpose, RequestOwner};
+
+    for stage in [UploadStage::Create, UploadStage::Init, UploadStage::Presign, UploadStage::Complete] {
+        let complete = stage == UploadStage::Complete;
+        let part = if complete { 0 } else { 1 };
+        for (transfer, cycle) in [(2, 1), (1, 1), (2, 2)] {
+            let (store, _) = booted_store();
+            put_upload(&store, "r", 2, None, None);
+            let steps = StepsBody { multipart: stage != UploadStage::Create, name: "file.jpg".into(), mime: "image/jpeg".into(), signed_variable: "signedId".into(), item: "r".into() }.steps();
+            let req_id = step_request_id(transfer, cycle, stage, part);
+            {
+                let inner = store.lock();
+                inner.connection.execute("UPDATE sync_upload SET source = '/source', steps_path = ?1, steps_body = ?2, sent = ?3 WHERE transfer_id = 2", rusqlite::params![steps.path, steps.body, u32::from(complete)]).unwrap();
+                start(&inner.connection, "d").unwrap();
+                store_pending(&inner.connection, &Pending {
+                    credential_digest: "d".into(), request_id: "r".into(), response_key: "key".into(), sequence: 7,
+                    path: "/p".into(), body: "{}".into(), document: None, purpose: NetworkPurpose::Transfer, req_id,
+                    owner: Some(RequestOwner::Transfer { operation_id: 0, item_id: if complete { "messages:r:upload" } else { "r" }.into(), step: stage }),
+                }).unwrap();
+            }
+            let restored = store.read_restore().unwrap();
+            let current = restored.transfers.unwrap().into_iter().find(|row| row.transfer_id == 2).unwrap();
+            let matches = transfer == 2 && cycle == 1;
+            assert_eq!((current.pending_step, restored.transfer_pending_orphan), (matches.then_some(req_id), !matches), "{stage:?}, transfer {transfer}, cycle {cycle}");
+        }
+    }
+}
+
 fn restored_failure(store: &crate::store::Store, row_id: &str) -> Option<String> {
     let restore = store.read_restore().unwrap();
     restore.transfers.unwrap().into_iter().find(|row| row.key == format!("messages:{row_id}:upload")).unwrap().restore_failed
