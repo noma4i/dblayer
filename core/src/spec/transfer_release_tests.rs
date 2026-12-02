@@ -52,6 +52,38 @@ fn xfer_release_pending_step() {
     assert_eq!(all(&[&ready, &answered, &started, &failed, &discarded]), Vec::<u64>::new(), "a replayed and answered step releases nothing");
 }
 
+#[test]
+fn xfer_replaces_an_active_file_step_and_releases_only_after_commit() {
+    use crate::owners::contract::RejectReason;
+    use crate::owners::write::outbox::{OutboxInput, ReserveTarget};
+    use crate::owners::write::transfer::{CancelTarget, TransferEffect};
+    use crate::owners::write::{upload::UploadStage, wire::step_request_id};
+
+    for durable in [false, true] {
+        let mut twin = Twin::new();
+        let old = twin.uploading(KEY, 1);
+        let attempt = twin.attempt(old);
+        let request_id = step_request_id(old, twin.t(old).cycle_id, UploadStage::Create, 1);
+        let reply = twin.reply();
+        let accepted = twin.post(TransferInput::AcceptDirect {
+            epoch: EPOCH, item: Box::new(item(KEY, 1)), target: CancelTarget::Exact(KEY.into()), reply,
+        });
+        let [OutboxInput::ReserveReplacement { target: ReserveTarget::Transfer(new), .. }] = accepted.outbox.as_slice() else { panic!("{accepted:?}") };
+        assert!(accepted.runs.iter().any(|effect| matches!(effect, TransferEffect::CancelStep { transfer_id } if *transfer_id == old)));
+        assert!(accepted.releases().is_empty() && accepted.shown.is_empty());
+        let reserved = twin.post(TransferInput::ReplacementReserved { target: ReserveTarget::Transfer(*new), result: Ok((*new, None)) });
+        assert!(reserved.releases().is_empty());
+        assert!(twin.post(TransferInput::StepOk { transfer_id: old, attempt_id: attempt, part: Some(1), upload_id: None, etag: None }).batches.is_empty());
+        if durable {
+            assert_eq!(twin.commit().releases(), vec![request_id]);
+        } else {
+            assert!(twin.reject(RejectReason::Storage("locked".into())).releases().is_empty());
+            let resumed = twin.commit();
+            assert!(matches!(resumed.steps().as_slice(), [(Some(1), restarted)] if *restarted != attempt));
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 enum Setup { RestoreReady, Online, Interest }
 

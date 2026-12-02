@@ -187,6 +187,29 @@ async fn a_direct_upload_is_refused_while_the_previous_final_mutation_is_with_th
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_direct_upload_replaces_an_active_file_step_before_the_final_mutation() {
+    for step in ["CreateBlob", "PUT"] {
+        let rig = rig().await;
+        let database = &rig.database;
+        let epoch = database.session_epoch();
+        let (_old_directory, old_path) = source("old.jpg", b"old image");
+        let (_new_directory, new_path) = source("new.jpg", b"new image");
+        let upload = |path: &str| database.upload(epoch, "Chat".into(), "c1".into(), "update_photo".into(), request(path, json!({"id": "c1"})));
+        let active_step = rig.world.hold_next(step);
+        let first = bound(upload(&old_path)).await.unwrap();
+        active_step.entered().await;
+
+        let second = bound(upload(&new_path)).await.expect("replace the active file step");
+        active_step.release();
+        assert!(matches!(bound(database.confirmed(first, false)).await, Err(crate::ffi::DbError::Interrupted { .. })));
+        bound(database.confirmed(second, false)).await.unwrap();
+        bound(crate::ffi::settled(database)).await.unwrap();
+        assert_eq!(rig.world.count("ChatUpdatePhoto"), 1, "{step}: only the replacement sends its final mutation");
+        database.close_now();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn confirmed_after_discard_same_as_explicit_discard() {
     let mut observed = Vec::new();
     for automatic in [false, true] {
