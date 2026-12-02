@@ -129,6 +129,43 @@ async fn the_current_row_cancels_a_restored_singleton_upload() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_direct_upload_replaces_a_queued_upload_for_the_same_target() {
+    for singleton in [false, true] {
+        let (rig, model, type_id, row_id, action, variables) = if singleton {
+            let rig = Rig::signed_as(World::new("server", "A", true), false, singleton_photo_model).await;
+            let epoch = rig.database.session_epoch();
+            bound(rig.database.refresh(epoch, "User".into(), Some("profile".into()), "{}".into())).await.unwrap();
+            (rig, "User", crate::schema::SINGLETON, "user", "photo", json!({}))
+        } else {
+            (rig().await, "Chat", "c1", "c1", "update_photo", json!({"id": "c1"}))
+        };
+        let database = &rig.database;
+        let epoch = database.session_epoch();
+        database.set_online(false).await.unwrap();
+        let (_old_directory, old_path) = source("old.jpg", b"old image");
+        let (_new_directory, new_path) = source("new.jpg", b"new image");
+        let first = bound(database.upload(epoch, model.into(), type_id.into(), action.into(), request(&old_path, variables.clone()))).await.unwrap();
+
+        let second = bound(database.upload(epoch, model.into(), row_id.into(), action.into(), request(&new_path, variables))).await.expect("replace a queued upload");
+        assert!(matches!(bound(database.confirmed(first, false)).await, Err(crate::ffi::DbError::Interrupted { .. })));
+        let queue = database.subscribe_values(epoch, ReadRequest::Operations);
+        let Some(crate::ffi::ReadValue::Operations { items, .. }) = bound(queue.pull_next()).await else {
+            panic!("the operation queue did not publish its snapshot");
+        };
+        let rows: Vec<_> = items.iter().filter(|item| item.action == action && item.upload.is_some()).map(|item| item.row_id.as_str()).collect();
+        assert_eq!(rows, [row_id]);
+        if singleton {
+            let type_cancel = bound(database.cancel_upload(epoch, model.into(), type_id.into(), action.into())).await;
+            assert!(matches!(type_cancel, Err(crate::ffi::DbError::NotFound { .. })));
+        }
+        bound(database.discard(epoch, model.into(), row_id.into(), Some(action.into()))).await.unwrap();
+        assert!(matches!(bound(database.confirmed(second, false)).await, Err(crate::ffi::DbError::Interrupted { .. })));
+        assert_eq!(puts(&rig), 0);
+        database.close_now();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn confirmed_after_discard_same_as_explicit_discard() {
     let mut observed = Vec::new();
     for automatic in [false, true] {
