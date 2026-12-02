@@ -262,8 +262,8 @@ class AccountScope private constructor(val epoch: ULong, internal val database: 
 
     fun changes(): Flow<ChangeItem> = database.openValueStream(epoch, ReadRequest.Changes).changeItems()
 
-    /** The status of the transfer of `uploads[action]` of a row. */
-    fun uploadStatus(row: DBModel, action: String): ValueStream = database.openValueStream(epoch, ReadRequest.Blob(row.modelName, row.id, action))
+    /** The status of the upload `uploads[action]` shows on a row. */
+    fun uploadStatus(row: DBModel, action: String): ValueStream = database.openValueStream(epoch, ReadRequest.RowUpload(row.modelName, row.id, action))
 
     /** The status of the transfer of a staged upload, before and after its [StagedUpload.commit]. */
     fun uploadStatus(staged: StagedUpload<*>): ValueStream = database.openValueStream(epoch, ReadRequest.Blob(staged.modelName, staged.id, staged.action))

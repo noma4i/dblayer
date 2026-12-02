@@ -238,6 +238,29 @@ impl Store {
         })
     }
 
+    /// The upload of a row of a model with a singleton relation and the transfer key it is read from, in one snapshot: the type key when the row is the current member and holds a transfer, else the row key when it holds one, else the type key of the next upload.
+    pub(crate) fn read_row_upload(&self, model: &str, id: &RowId, action: &str, floor: i64, from: (i64, u64), view: &crate::owners::read::deliveries::View) -> Result<(crate::owners::read::deliveries::ReadVersion, String, Option<crate::owners::write::upload::UploadInfo>), CoreError> {
+        self.spec(model)?;
+        self.read_models(&[model], |reader| {
+            let version = self.view_version(reader, view, from)?;
+            let seen = version.revision;
+            if seen < floor {
+                return Err(CoreError::Internal(format!("the snapshot is at revision {seen}, older than {floor}")));
+            }
+            let own = self.transfer_info(reader, (model, id.as_str()), action)?;
+            let typed = match reader.singleton_member(model)?.as_deref() == Some(id.as_str()) {
+                true => Some(self.transfer_info(reader, (model, crate::schema::SINGLETON), action)?),
+                false => None,
+            };
+            let (row, upload) = match (typed, own) {
+                (Some(Some(info)), _) => (crate::schema::SINGLETON, Some(info)),
+                (Some(None), None) => (crate::schema::SINGLETON, None),
+                (_, own) => (id.as_str(), own),
+            };
+            Ok((version, super::upload_rows::transfer_key(model, row, action), upload))
+        })
+    }
+
     /// Reads `query` in one snapshot that is not older than `floor`; gives the revision of the snapshot and the temporary ids swapped for server ids after `after` up to it.
     pub(crate) fn read_view(&self, query: &Query, count: bool, floor: i64, after: i64, window: Option<&crate::owners::read::windows::WindowKey>, held: Option<HeldVersion>, view: &crate::owners::read::deliveries::View, from: (i64, u64)) -> Result<ViewSnapshot, CoreError> {
         #[cfg(test)]

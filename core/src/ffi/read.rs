@@ -94,6 +94,8 @@ pub enum ReadRequest {
     Requests,
     /// The status of the transfer of `uploads[action]` of a row.
     Blob { model: String, id: String, action: String },
+    /// The status of the upload shown on a row: a model with a singleton relation reads the transfer of its type upload on the current member.
+    RowUpload { model: String, id: String, action: String },
     /// The queue of operations of the database.
     Operations,
     Changes,
@@ -412,7 +414,7 @@ impl Database {
             }
             ReadRequest::Changes | ReadRequest::CableCloses | ReadRequest::Requests => Ok(View { kind: match request { ReadRequest::CableCloses => Kind::CableCloses, ReadRequest::Requests => Kind::Requests, _ => Kind::Changes }, model: String::new(), tables: Vec::new(), local: true, remote: false, live: false, scoped: Default::default(), reload: false, window: WindowKey { model: String::new(), name: String::new() }, subject: String::new(), node: None, wants: Vec::new(), deferred_rows: Vec::new(), query: None }),
             ReadRequest::Operations => Ok(View { kind: Kind::Operations, model: String::new(), tables: std::iter::once(crate::store::operation::QUEUE_TABLE.to_string()).collect(), local: true, remote: false, live: false, scoped: Default::default(), reload: false, window: WindowKey { model: String::new(), name: String::new() }, subject: String::new(), node: None, wants: Vec::new(), deferred_rows: Vec::new(), query: None }),
-            ReadRequest::Blob { model, id, action } => Ok(View { kind: Kind::Blob, model: model.clone(), tables: vec![crate::store::ddl::table_name(model)], local: true, remote: false, live: false, scoped: Default::default(), reload: false, window: WindowKey { model: String::new(), name: String::new() }, subject: crate::store::transfer_key(model, id, action), node: None, wants: Vec::new(), deferred_rows: Vec::new(), query: None }),
+            ReadRequest::Blob { model, id, action } | ReadRequest::RowUpload { model, id, action } => Ok(View { kind: if matches!(request, ReadRequest::RowUpload { .. }) && self.db.spec(model)?.singleton_relation().is_some() { Kind::RowUpload } else { Kind::Blob }, model: model.clone(), tables: vec![crate::store::ddl::table_name(model)], local: true, remote: false, live: false, scoped: Default::default(), reload: false, window: WindowKey { model: String::new(), name: String::new() }, subject: crate::store::transfer_key(model, id, action), node: None, wants: Vec::new(), deferred_rows: Vec::new(), query: None }),
         }
     }
 

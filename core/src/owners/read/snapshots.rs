@@ -50,6 +50,12 @@ impl Snapshots for DbSnapshots {
             items.sort_by_key(|item| item.seq);
             return Ok((version, ReadData::Operations(items)));
         }
+        if view.kind == Kind::RowUpload {
+            let (model, id, action) = crate::store::split_transfer_key(&view.subject).ok_or_else(|| format!("{} is no transfer key", view.subject))?;
+            let id = crate::identity::RowId::new(id).map_err(|error| error.to_string())?;
+            let (version, key, upload) = self.db.read_row_upload(model, &id, action, revision, from, view).map_err(|error| error.to_string())?;
+            return Ok((version, ReadData::RowUpload { key, upload: upload.as_ref().map(crate::ffi::wire::upload) }));
+        }
         if view.kind == Kind::Blob {
             let (model, id, action) = crate::store::split_transfer_key(&view.subject).ok_or_else(|| format!("{} is no transfer key", view.subject))?;
             let id = crate::identity::RowId::new(id).map_err(|error| error.to_string())?;
@@ -59,7 +65,7 @@ impl Snapshots for DbSnapshots {
         let (query, count) = match view.kind {
             Kind::List | Kind::Count => (view.query.as_deref().cloned().ok_or_else(|| "a list or count view has no query".to_string())?, view.kind == Kind::Count),
             Kind::Entity { .. } => (crate::store::query::Query::new(&view.model).filtered(crate::store::query::Where::equal("id", serde_json::json!(view.subject))), false),
-            Kind::Events | Kind::CableCloses | Kind::Requests | Kind::Changes | Kind::Blob | Kind::Operations => return Err("a stream of this kind reads no rows".to_string()),
+            Kind::Events | Kind::CableCloses | Kind::Requests | Kind::Changes | Kind::Blob | Kind::RowUpload | Kind::Operations => return Err("a stream of this kind reads no rows".to_string()),
         };
         let held = match mode {
             ReadMode::Snapshot { .. } => None,

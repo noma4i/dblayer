@@ -9,7 +9,7 @@ impl Delivery {
         self.read_id += 1;
         self.read_revision = revision;
         self.read_inflight = true;
-        self.upload_inflight = self.view.kind == Kind::Blob;
+        self.upload_inflight = self.view.kind.is_upload();
         Emit::Run(StreamEffect::Read { read_id: self.read_id, revision, after: self.acknowledged.unwrap_or(0), view: self.view.clone(), mode })
     }
 
@@ -27,7 +27,7 @@ impl Delivery {
             ReadData::Rows { rows, replaced, total } => Some(Whole::Rows { rows, replaced, total }),
             ReadData::Count(count) => Some(Whole::Count(count)),
             ReadData::Operations(items) => Some(Whole::Operations(items)),
-            ReadData::Upload(_) => None,
+            ReadData::Upload(_) | ReadData::RowUpload { .. } => None,
             ReadData::Owed(..) => None,
             ReadData::Changes { keys, rows, replaced, total } => {
                 let changed: HashMap<&str, &StreamRow> = rows.iter().map(|row| (row.id.as_str(), row)).collect();
@@ -182,7 +182,7 @@ impl Delivery {
         }
         Some(match self.view.kind {
             Kind::Events => Emit::WantMinus,
-            Kind::Blob => Emit::Run(StreamEffect::StatusInterest { plus: false, key: self.view.subject.clone() }),
+            Kind::Blob | Kind::RowUpload => Emit::Run(StreamEffect::StatusInterest { plus: false, key: self.upload_key.take()? }),
             Kind::Requests => Emit::RequestsMinus,
             _ => Emit::InterestMinus,
         })
@@ -200,7 +200,7 @@ impl Delivery {
     }
 
     pub(super) fn committed(&mut self, committed: &Committed, fx: &mut Vec<Emit>) {
-        if self.view.kind == Kind::Blob {
+        if self.view.kind.is_upload() {
             if self.sink_open() { fx.push(self.new_read(committed.revision)); }
             return;
         }
@@ -216,8 +216,12 @@ impl Delivery {
     pub(super) fn read_done(&mut self, read_id: u64, version: ReadVersion, data: ReadData, fx: &mut Vec<Emit>) {
         if !self.sink_open() { return; }
         if read_id == self.read_id { self.read_inflight = false; }
-        if read_id == self.read_id && self.view.kind == Kind::Blob {
-            if let ReadData::Upload(row) = data { self.upload_read(Ok(row), version.revision, fx); }
+        if read_id == self.read_id && self.view.kind.is_upload() {
+            match data {
+                ReadData::Upload(row) => self.upload_read(Ok(row), version.revision, fx),
+                ReadData::RowUpload { key, upload } => { self.select_upload_key(key, fx); self.upload_read(Ok(upload), version.revision, fx); }
+                _ => {}
+            }
             return;
         }
         if read_id != self.read_id || !self.view.kind.reads_rows() {

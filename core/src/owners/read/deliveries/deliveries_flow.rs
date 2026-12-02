@@ -50,7 +50,7 @@ impl Delivery {
     pub(super) fn read_failed(&mut self, read_id: u64, revision: i64, error: String, fx: &mut Vec<Emit>) {
         if !self.sink_open() { return; }
         if read_id == self.read_id { self.read_inflight = false; }
-        if read_id == self.read_id && self.view.kind == Kind::Blob {
+        if read_id == self.read_id && self.view.kind.is_upload() {
             self.upload_read(Err(error), revision, fx);
             return;
         }
@@ -226,13 +226,22 @@ impl Delivery {
     }
 
     pub(super) fn status(&mut self, blob: BlobStatus, revision: i64, fx: &mut Vec<Emit>) {
-        if self.view.kind != Kind::Blob || !self.sink_open() {
+        if !self.view.kind.is_upload() || !self.sink_open() || (self.view.kind == Kind::RowUpload && blob.key != self.upload_key) {
             return;
         }
         let changed_reason = self.upload_row.as_ref().and_then(|row| row.as_ref().ok()).is_none_or(|row| row.as_ref().map_or(&None, |upload| &upload.wait_reason) != &blob.wait_reason);
         self.transfer = Some(blob);
         self.status_revision = self.status_revision.max(revision);
         if changed_reason { fx.push(self.new_read(self.read_revision)); } else if !self.upload_inflight { self.show_status(fx); }
+    }
+
+    /// The snapshot of a singleton row selected `key`: a key change drops the interest and the status of the old key, joins the new key and waits for its status.
+    pub(super) fn select_upload_key(&mut self, key: String, fx: &mut Vec<Emit>) {
+        if self.upload_key.as_ref() == Some(&key) { return; }
+        if let Some(old) = self.upload_key.replace(key.clone()) { fx.push(Emit::Run(StreamEffect::StatusInterest { plus: false, key: old })); }
+        self.transfer = None;
+        self.interested = true;
+        fx.push(Emit::Run(StreamEffect::StatusInterest { plus: true, key }));
     }
 
     pub(super) fn upload_read(&mut self, row: UploadRowRead, revision: i64, fx: &mut Vec<Emit>) {
@@ -244,12 +253,15 @@ impl Delivery {
 
     /// The value of a `Blob` stream: the state of the transfer with the copy URL of its row, pushed when it differs from the last one.
     fn show_status(&mut self, fx: &mut Vec<Emit>) {
-        let (Some(transfer), Some(row)) = (&self.transfer, &self.upload_row) else { return };
-        let blob = match row {
-            Ok(Some(upload)) => BlobStatus { wait_reason: upload.wait_reason.clone(), local_url: upload.local_url.clone(), ..transfer.clone() },
-            Ok(None) => BlobStatus { wait_reason: None, ..transfer.clone() },
-            Err(error) => BlobStatus::of(&crate::owners::write::transfer::Shown::Failed { error: error.clone() }),
+        let Some(row) = &self.upload_row else { return };
+        let blob = match (row, &self.transfer) {
+            (Err(_), None) if self.upload_key.is_some() => return,
+            (Err(error), _) => BlobStatus::of(&crate::owners::write::transfer::Shown::Failed { error: error.clone() }),
+            (_, None) => return,
+            (Ok(Some(upload)), Some(transfer)) => BlobStatus { wait_reason: upload.wait_reason.clone(), local_url: upload.local_url.clone(), ..transfer.clone() },
+            (Ok(None), Some(transfer)) => BlobStatus { wait_reason: None, ..transfer.clone() },
         };
+        let blob = BlobStatus { key: None, ..blob };
         let blob = if matches!(blob.status, crate::owners::write::upload::UploadStatus::Done | crate::owners::write::upload::UploadStatus::Failed) && self.blob.is_some() { BlobStatus { progress: self.blob.as_ref().map_or(0, |last| last.progress), ..blob } } else { blob };
         if !self.sink_open() || self.blob.as_ref() == Some(&blob) {
             return;

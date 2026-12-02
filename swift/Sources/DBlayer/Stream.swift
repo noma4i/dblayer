@@ -377,9 +377,9 @@ public struct AccountScope: Sendable {
     ChangeStream(stream: database.openValueStream(epoch: epoch, request: .changes))
   }
 
-  /// The status of the transfer of `uploads[action]` of a row.
+  /// The status of the upload `uploads[action]` shows on a row.
   public func uploadStatus<Model: DBModel>(_ row: Model, action: String) -> UploadStatusStream {
-    UploadStatusStream(stream: database.openValueStream(epoch: epoch, request: .blob(model: Model.modelName, id: row.id, action: action)))
+    UploadStatusStream(stream: database.openValueStream(epoch: epoch, request: .rowUpload(model: Model.modelName, id: row.id, action: action)))
   }
 
   /// The status of the transfer of a staged upload, before and after its `commit`.

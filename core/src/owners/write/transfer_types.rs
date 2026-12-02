@@ -34,7 +34,7 @@ pub use crate::owners::session::AttemptId;
 pub type CycleId = u64;
 pub use crate::owners::read::deliveries::StreamId;
 /// The sink of a `Blob` stream: the stream and what its key shows.
-pub type StatusSink = std::sync::Arc<dyn Fn(StreamId, Shown, Figures, i64) + Send + Sync>;
+pub type StatusSink = std::sync::Arc<dyn Fn(StreamId, Shown, (Key, Figures), i64) + Send + Sync>;
 
 #[derive(Clone, Copy, Debug)]
 pub struct TransferPeers {

@@ -48,10 +48,13 @@ pub enum Kind {
     Requests,
     Changes,
     Blob,
+    /// The upload status of a row of a model with a singleton relation: the stream selects the transfer key per snapshot.
+    RowUpload,
 }
 
 impl Kind {
     fn reads_rows(self) -> bool { matches!(self, Kind::List | Kind::Entity { .. } | Kind::Count | Kind::Operations) }
+    fn is_upload(self) -> bool { matches!(self, Kind::Blob | Kind::RowUpload) }
 }
 
 /// A row in debt of a read: (model, row, read).
@@ -71,6 +74,8 @@ pub enum ReadData {
     Owed(Box<ReadData>, BTreeSet<Debt>),
     Operations(Vec<crate::ffi::OperationInfo>),
     Upload(Option<crate::ffi::WireUpload>),
+    /// The upload of a singleton row with the transfer key the snapshot selected.
+    RowUpload { key: String, upload: Option<crate::ffi::WireUpload> },
     Overflow,
 }
 
@@ -182,9 +187,13 @@ pub struct BlobStatus {
     pub total_bytes: u64,
     pub attempts: u32,
     pub batch_progress: Option<u64>,
+    /// The transfer key the status came from; the stream of a singleton row accepts only the key it selected.
+    pub key: Option<String>,
 }
 
 impl BlobStatus {
+    pub fn keyed(self, key: String) -> Self { Self { key: Some(key), ..self } }
+
     pub fn with(self, figures: &crate::owners::write::transfer::Figures) -> Self {
         Self { sent_bytes: figures.sent_bytes, total_bytes: figures.total_bytes, attempts: figures.attempts, batch_progress: figures.batch_share.map(u64::from), ..self }
     }
@@ -198,7 +207,7 @@ impl BlobStatus {
             Shown::Failed { error } => (0, Some(error.clone())),
         };
         let (status, stage) = shown.status().unwrap_or((crate::owners::write::upload::UploadStatus::Done, None));
-        Self { status, stage, wait_reason: shown.wait_reason().and_then(|reason| crate::store::operation::enum_text(&reason)), progress, error, local_url: None, sent_bytes: 0, total_bytes: 0, attempts: 0, batch_progress: None }
+        Self { status, stage, wait_reason: shown.wait_reason().and_then(|reason| crate::store::operation::enum_text(&reason)), progress, error, local_url: None, sent_bytes: 0, total_bytes: 0, attempts: 0, batch_progress: None, key: None }
     }
 }
 
@@ -391,6 +400,8 @@ struct Delivery {
     transfer: Option<BlobStatus>,
     /// What the row of the transfer showed at the last read of a `Blob` stream.
     upload_row: Option<UploadRowRead>,
+    /// The transfer key the stream holds the status interest of.
+    upload_key: Option<String>,
     status_revision: i64,
     /// A read of the row of a `Blob` stream is in flight: a status that arrives meanwhile waits for it, so a value never mixes revisions.
     upload_inflight: bool,
@@ -415,7 +426,7 @@ struct Delivery {
 fn entity_row(view: &View) -> Option<(String, &str)> {
     match view.kind {
         Kind::Entity { .. } => Some((crate::store::ddl::table_name(&view.model), view.subject.as_str())),
-        Kind::Blob => crate::store::split_transfer_key(&view.subject).map(|(model, id, _)| (crate::store::ddl::table_name(model), id)),
+        Kind::Blob | Kind::RowUpload => crate::store::split_transfer_key(&view.subject).map(|(model, id, _)| (crate::store::ddl::table_name(model), id)),
         _ => None,
     }
 }
@@ -491,7 +502,7 @@ impl DeliveriesState {
         if self.streams.get(&stream).is_some_and(|machine| machine.view.kind == Kind::Changes && machine.stage == DeliveryStage::Live) {
             self.watchers.insert(stream);
         }
-        let Some(machine) = self.streams.get(&stream).filter(|machine| (machine.view.kind.reads_rows() || machine.view.kind == Kind::Blob) && matches!(machine.stage, DeliveryStage::Opening | DeliveryStage::Live)) else { return };
+        let Some(machine) = self.streams.get(&stream).filter(|machine| (machine.view.kind.reads_rows() || machine.view.kind.is_upload()) && matches!(machine.stage, DeliveryStage::Opening | DeliveryStage::Live)) else { return };
         let keys: Vec<(String, String)> = machine.deferred.iter().flat_map(|deferred| deferred.temps.iter().map(|(model, temp)| (temp.clone(), crate::store::ddl::table_name(model)))).collect();
         for key in &keys {
             self.by_temp.entry(key.clone()).or_default().insert(stream);
@@ -640,7 +651,7 @@ impl StateOwner for Deliveries {
                 let mut view = view;
                 view.deferred_rows = deferred.as_ref().filter(|_| view.kind.reads_rows()).map_or_else(Vec::new, |deferred| deferred.temps.iter().map(|(model, id)| (crate::store::ddl::table_name(model), id.clone())).collect());
                 let mut fx = Vec::new();
-                let machine = if epoch != state.epoch || (!identity && !view.local && !matches!(view.kind, Kind::Blob)) {
+                let machine = if epoch != state.epoch || (!identity && !view.local && !view.kind.is_upload()) {
                     Delivery::ended(view, epoch, EndCause::SessionEnded)
                 } else if !valid {
                     Delivery::ended(view, epoch, EndCause::Invalid { detail: "the stream request is invalid".into() })

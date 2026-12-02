@@ -34,6 +34,7 @@ impl Delivery {
             blob: None,
             transfer: None,
             upload_row: None,
+            upload_key: None,
             status_revision: 0,
             upload_inflight: false,
             journal: VecDeque::new(),
@@ -73,8 +74,10 @@ impl Delivery {
             }
             Kind::Blob => {
                 fx.push(Emit::Run(StreamEffect::StatusInterest { plus: true, key: machine.view.subject.clone() }));
+                machine.upload_key = Some(machine.view.subject.clone());
                 machine.interested = true;
             }
+            Kind::RowUpload => fx.push(machine.new_read(revision)),
             Kind::List | Kind::Count | Kind::Operations | Kind::Entity { .. } => {
                 fx.push(machine.new_read(revision));
                 machine.watch(fx);
