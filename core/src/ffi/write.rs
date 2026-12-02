@@ -30,6 +30,7 @@ pub(super) fn refused(fault: Fault, what: &str) -> DbError {
         Fault::NotFound => DbError::NotFound { detail: format!("{what}: there is no such operation") },
         Fault::NotFoundAt(index) => DbError::NotFound { detail: format!("{what}: the row of the item {index} does not exist") },
         Fault::InFlight => DbError::InFlight { detail: format!("{what}: the operation is in flight") },
+        Fault::PreviousUploadRunning => DbError::PreviousUploadRunning { detail: format!("{what}: the previous upload of the target is sending its final mutation") },
         Fault::Ended(cause) => super::cause_error(&cause),
         Fault::RestoreFailed => DbError::Invalid { detail: format!("{what}: the stored operation cannot be read, discard it") },
         Fault::StateLost => DbError::Session { code: crate::transport::SessionCode::StateLost, detail: "the pending request of the session was lost".into() },

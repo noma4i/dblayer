@@ -249,14 +249,21 @@ impl TransferState {
 
     /// The replacement of `new` does not happen: the replaced transfer returns to the stage it had before (`Ready` or `Failed`) and Outbox ends the replacement.
     pub(super) fn restore_replaced(&mut self, new: TransferId, fx: &mut Fx) -> Option<TransferId> {
-        let (old, _) = self.replacements.remove(&new)?;
+        let Replacement { old, phase, .. } = self.replacements.remove(&new)?;
         let waiting = self.transfers.get_mut(&new).map(|transfer| std::mem::take(&mut transfer.commands)).unwrap_or_default();
         if let Some(transfer) = self.transfers.get_mut(&old) {
-            transfer.stage = transfer.prior.take().unwrap_or(TransferStage::Failed);
-            transfer.removal = None;
+            if phase != ReplacementPhase::Awaiting {
+                transfer.stage = transfer.prior.take().unwrap_or(TransferStage::Failed);
+                transfer.removal = None;
+            }
             if !waiting.is_empty() {
                 transfer.commands.extend(waiting);
                 self.removal_pending.insert(old);
+            }
+        } else {
+            for command in waiting {
+                let (Waiting::Removal(rep, _) | Waiting::Retry(_, rep) | Waiting::Commit(_, _, rep) | Waiting::Asked { rep, .. }) = command;
+                reply(fx, rep, TransferAnswer::Err(Fault::NotFound));
             }
         }
         fx.push(Effect::Send(Outbound::new(self.peers.outbox, OutboxInput::FinishReplacement { target: ReserveTarget::Transfer(new), committed: false })));
@@ -272,7 +279,7 @@ impl TransferState {
         let numbers: Vec<StoreOp> = leaving.into_iter().flat_map(|id| self.renumber_after(id)).collect();
         let mut prefix = Vec::new();
         if kind == StoreKind::SyncUpload {
-            let replacements: Vec<_> = ids.iter().filter_map(|id| self.replacements.get(id).cloned()).collect();
+            let replacements: Vec<_> = ids.iter().filter_map(|id| self.replacements.get(id).map(|replacement| (replacement.old, replacement.operation.clone()))).collect();
             for (old, operation) in replacements {
                 let Some(transfer) = self.transfers.get(&old) else { continue };
                 if transfer.stage != TransferStage::Removing || transfer.prior.is_none() { continue; }
@@ -746,7 +753,7 @@ impl TransferState {
         }
         if pending.kind == StoreKind::SyncUpload {
             for id in &pending.ids {
-                if let Some((old, _)) = self.replacements.remove(id) {
+                if let Some(Replacement { old, .. }) = self.replacements.remove(id) {
                     if let Some(transfer) = self.transfers.get_mut(&old) { transfer.outcomes.insert(transfer.cycle_id, OutboxOutcome::Discarded); }
                     self.removing_committed(now, &[old], fx);
                     fx.push(Effect::Send(Outbound::new(self.peers.outbox, OutboxInput::FinishReplacement { target: ReserveTarget::Transfer(*id), committed: true })));
@@ -1045,8 +1052,12 @@ impl TransferState {
             TransferInput::StagedPromoteFailed { transfer_id, detail } => self.staged_promote_failed(now, transfer_id, detail, fx),
             TransferInput::OpReserved { target, result } => self.op_reserved(now, target, result, fx),
             TransferInput::ReplacementReserved { target, result } => {
+                let result = match target {
+                    ReserveTarget::Transfer(id) => match self.active_reservation_answered(id, result, fx) { Some(result) => result, None => return },
+                    _ => result,
+                };
                 let (result, operation) = match result { Ok((id, operation)) => (Ok(id), operation), Err(fault) => (Err(fault), None) };
-                if let ReserveTarget::Transfer(id) = target { if let Some(entry) = self.replacements.get_mut(&id) { entry.1 = operation; } }
+                if let ReserveTarget::Transfer(id) = target { if let Some(entry) = self.replacements.get_mut(&id) { entry.operation = operation; } }
                 self.op_reserved(now, target, result, fx);
             }
             TransferInput::StepOk { transfer_id, attempt_id, part, upload_id, etag } => self.step_ok(now, transfer_id, attempt_id, part, upload_id, etag, fx),

@@ -58,6 +58,7 @@ pub(super) fn error_kind(error: &DbError) -> &'static str {
         DbError::Dropped { .. } => "dropped",
         DbError::Unauthorized { .. } => "unauthorized",
         DbError::InFlight { .. } => "in_flight",
+        DbError::PreviousUploadRunning { .. } => "previous_upload_running",
         DbError::Runtime { .. } => "runtime",
         DbError::Internal { .. } => "internal",
         DbError::Copy { .. } => "copy",

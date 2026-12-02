@@ -172,6 +172,11 @@ impl TransferState {
             && transfer.batch_id.is_none() && !transfer.held && !transfer.on_row && transfer.previous.is_none() && transfer.supply_back.is_none() && transfer.removal.is_none() && transfer.commands.is_empty()
     }
 
+    /// A single transfer in the final mutation that no batch, staged handle, removal or command holds: a direct upload may reserve its request.
+    fn final_mutation(transfer: &Transfer) -> bool {
+        transfer.stage == TransferStage::Mutating && transfer.batch_id.is_none() && !transfer.held && !transfer.on_row && transfer.commit_reply.is_none() && transfer.previous.is_none() && transfer.supply_back.is_none() && transfer.removal.is_none() && transfer.commands.is_empty()
+    }
+
     /// `Accept`, `AcceptDirect` and `AcceptBatch`: every element is checked before the transaction, the rows of all N elements go in one batch.
     pub(super) fn accept(&mut self, now: Time, epoch: Epoch, items: Vec<BatchItem>, entry: Intake, rep: ReplyId, fx: &mut Fx) {
         let (joint, direct) = match entry { Intake::Send => (None, None), Intake::Direct(target) => (None, Some(target)), Intake::Batch(joint) => (Some(joint), None) };
@@ -200,7 +205,7 @@ impl TransferState {
             }
             _ => items.iter().map(|item| self.open_id(&item.key)).collect(),
         };
-        if old.iter().flatten().any(|id| self.transfers.get(id).is_none_or(|transfer| transfer.stage != TransferStage::Failed && !(direct.is_some() && Self::queued(transfer)))) {
+        if old.iter().flatten().any(|id| self.transfers.get(id).is_none_or(|transfer| transfer.stage != TransferStage::Failed && !(direct.is_some() && (Self::queued(transfer) || Self::final_mutation(transfer))))) {
             return reply(fx, rep, TransferAnswer::Err(Fault::InFlight));
         }
         let ids: Vec<TransferId> = items.into_iter().map(|item| {
@@ -208,8 +213,10 @@ impl TransferState {
         }).collect();
         for (&id, old) in ids.iter().zip(old) {
             if let Some(old) = old {
+                let phase = if self.transfers.get(&old).is_some_and(Self::final_mutation) { ReplacementPhase::Awaiting } else { ReplacementPhase::Queued };
+                self.replacements.insert(id, Replacement { old, operation: None, phase });
+                if phase == ReplacementPhase::Awaiting { continue; }
                 let stage = self.stage_of(old).unwrap_or(TransferStage::Failed);
-                self.replacements.insert(id, (old, None));
                 self.remove_with(old, Removal::Discarded, fx);
                 if let Some(transfer) = self.transfers.get_mut(&old) { transfer.prior = Some(stage); }
             }
@@ -226,14 +233,45 @@ impl TransferState {
         }
         for &id in &ids {
             let target = ReserveTarget::Transfer(id);
-            let input = match self.replacements.get(&id).and_then(|(old, _)| self.transfers.get(old)) {
-                Some(transfer) => OutboxInput::ReserveReplacement { epoch: self.epoch, target, transfer_id: transfer.transfer_id, cycle_id: transfer.cycle_id },
+            let input = match self.replacements.get(&id).and_then(|replacement| self.transfers.get(&replacement.old).map(|transfer| (transfer, replacement.phase))) {
+                Some((transfer, ReplacementPhase::Awaiting)) => OutboxInput::ReserveActiveReplacement { epoch: self.epoch, target, transfer_id: transfer.transfer_id, cycle_id: transfer.cycle_id },
+                Some((transfer, _)) => OutboxInput::ReserveReplacement { epoch: self.epoch, target, transfer_id: transfer.transfer_id, cycle_id: transfer.cycle_id },
                 None => OutboxInput::ReserveOp { epoch: self.epoch, target },
             };
             fx.push(Effect::Send(Outbound::new(self.peers.outbox, input)));
         }
         if let Some(group) = group {
             fx.push(Effect::Send(Outbound::new(self.peers.outbox, OutboxInput::ReserveOp { epoch: self.epoch, target: ReserveTarget::Group(group) })));
+        }
+    }
+
+    /// The answer of Outbox for a replacement that waits for a grant: `None` ignores it, `Some` goes on to the reservation of the new transfer. A grant moves the old transfer from `Mutating` to `Removing` only while the same new transfer is `Reserving` and the old one is still `Mutating`, any other grant goes back to Outbox. A stale grant of a new transfer that still waits is refused through the shared rejection cleanup, which returns the grant to Outbox.
+    pub(super) fn active_reservation_answered(&mut self, new: TransferId, result: Result<(super::outbox::OpId, Option<super::outbox::ReplacementOperation>), Fault>, fx: &mut Fx) -> Option<Result<(super::outbox::OpId, Option<super::outbox::ReplacementOperation>), Fault>> {
+        let Some(replacement) = self.replacements.get(&new).cloned() else { return Some(result) };
+        match replacement.phase {
+            ReplacementPhase::Queued => return Some(result),
+            ReplacementPhase::Granted => return None,
+            ReplacementPhase::Awaiting => {}
+        }
+        let admitting = self.stage_of(new) == Some(TransferStage::Reserving);
+        match result {
+            Ok(granted) if admitting && self.stage_of(replacement.old) == Some(TransferStage::Mutating) => {
+                self.remove_with(replacement.old, Removal::Discarded, fx);
+                if let Some(transfer) = self.transfers.get_mut(&replacement.old) { transfer.prior = Some(TransferStage::Mutating); }
+                if let Some(entry) = self.replacements.get_mut(&new) { entry.phase = ReplacementPhase::Granted; }
+                Some(Ok(granted))
+            }
+            Ok(_) if admitting => Some(Err(Fault::InFlight)),
+            Ok(_) => {
+                self.replacements.remove(&new);
+                fx.push(Effect::Send(Outbound::new(self.peers.outbox, OutboxInput::FinishReplacement { target: ReserveTarget::Transfer(new), committed: false })));
+                None
+            }
+            Err(fault) if admitting => Some(Err(fault)),
+            Err(_) => {
+                self.replacements.remove(&new);
+                None
+            }
         }
     }
 

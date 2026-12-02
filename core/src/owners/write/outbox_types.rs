@@ -163,6 +163,8 @@ pub enum Fault {
     /// The row of the batch element at this index does not exist.
     NotFoundAt(usize),
     InFlight,
+    /// A direct upload met a final mutation that the server holds: the previous upload keeps its request.
+    PreviousUploadRunning,
     Ended(crate::ffi::EndCause),
     /// The intent was dropped by the layout move: only `discard` ends it.
     RestoreFailed,

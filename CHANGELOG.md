@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- Throw `PreviousUploadRunning` when a direct upload meets a final mutation the server holds.
+
 ### Fixed
 
 - Remove main-thread preference reads when Android uploads start.

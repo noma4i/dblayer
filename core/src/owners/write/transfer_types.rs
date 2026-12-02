@@ -628,6 +628,17 @@ pub enum RetryAnswer {
     Refused(Fault),
 }
 
+/// How far a replacement is: `Queued` moved the old transfer to `Removing` at admission, `Awaiting` keeps a transfer in `Mutating` until Outbox grants its request, `Granted` moved it to `Removing` after that grant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ReplacementPhase { Queued, Awaiting, Granted }
+
+#[derive(Clone, Debug)]
+pub(super) struct Replacement {
+    pub old: TransferId,
+    pub operation: Option<super::outbox::ReplacementOperation>,
+    pub phase: ReplacementPhase,
+}
+
 #[derive(Clone, Debug)]
 #[cfg_attr(test, derive(PartialEq))]
 pub struct Transfer {
@@ -818,7 +829,7 @@ pub struct TransferState {
     pub(super) forget_busy: bool,
     pub(super) forget_batches: BTreeMap<BatchId, ReplyId>,
     pub(super) forget_held: Vec<TransferInput>,
-    pub(super) replacements: BTreeMap<TransferId, (TransferId, Option<super::outbox::ReplacementOperation>)>,
+    pub(super) replacements: BTreeMap<TransferId, Replacement>,
     /// Per key, the value each Blob stream got last with its revision, and the generation of its binding: a stream gets a value only when it differs.
     pub(super) subscribers: BTreeMap<Key, BTreeMap<StreamId, ((Shown, i64), u64)>>,
     /// The value row readers and Blob streams got last for a key, with the revision of the batch that wrote it: what a joining reader gets. A key without one shows `Gone`.
@@ -964,7 +975,7 @@ impl TransferState {
     }
 
     /// The open transfer of `key`: a `Done` transfer keeps only its outcomes.
-    pub fn open_id(&self, key: &str) -> Option<TransferId> { self.scan().filter(|transfer| transfer.key == key && transfer.stage != TransferStage::Done && !self.replacements.values().any(|(old, _)| *old == transfer.transfer_id)).min_by_key(|transfer| transfer.stage == TransferStage::Failed).map(|transfer| transfer.transfer_id) }
+    pub fn open_id(&self, key: &str) -> Option<TransferId> { self.scan().filter(|transfer| transfer.key == key && transfer.stage != TransferStage::Done && !self.replacements.values().any(|replacement| replacement.old == transfer.transfer_id)).min_by_key(|transfer| transfer.stage == TransferStage::Failed).map(|transfer| transfer.transfer_id) }
 
     pub(super) fn attempt(&mut self) -> AttemptId {
         self.next_attempt += 1;

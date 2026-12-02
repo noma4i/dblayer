@@ -61,7 +61,7 @@ impl OutboxState {
     /// The outcome of an attempt that did not answer: its cause replaces the kept one in memory and, when it differs from the row, in a Store batch before the wait of the Backoff.
     pub(super) fn transport_failed(&mut self, now: u64, op_id: OpId, temporary: bool, cause: Option<crate::value::sync::FailureKind>, fx: &mut Effects<Outbox>) {
         if self.removed.contains(&op_id) { return; }
-        self.protect_request(op_id, fx);
+        self.protect_request(op_id, Fault::PreviousUploadRunning, fx);
         if self.stage_of(op_id) != Some(Stage::Sending) {
             return;
         }
@@ -309,7 +309,7 @@ impl OutboxState {
                     continue;
                 }
             }
-            self.protect_request(op_id, fx);
+            self.protect_request(op_id, Fault::InFlight, fx);
             self.removed.insert(op_id);
             self.waiting.remove(&op_id);
             self.remove_row_operation(op_id, fx);
@@ -517,7 +517,9 @@ impl OutboxState {
     fn active_restore(&self, op_id: OpId) -> Result<Restore, Fault> {
         let Some(operation) = self.ops.get(&op_id) else { return Err(Fault::NotFound) };
         let held = self.replacements.values().any(|old| *old == Some(op_id)) || self.active.values().any(|active| active.op_id == op_id) || self.waiting.contains_key(&op_id) || self.deferred.contains(&op_id) || self.removed.contains(&op_id);
-        if held || matches!(operation.op.origin, OpSource::TransferGroup { .. }) || operation.pending_owned || operation.waiting_retry || operation.path_bounced { return Err(Fault::InFlight); }
+        if held || matches!(operation.op.origin, OpSource::TransferGroup { .. }) { return Err(Fault::InFlight); }
+        if operation.pending_owned { return Err(Fault::PreviousUploadRunning); }
+        if operation.waiting_retry || operation.path_bounced { return Err(Fault::InFlight); }
         match operation.stage {
             Stage::Queued if !operation.sent && !operation.pair_in_flight => Ok(Restore::Queued),
             Stage::Sending if operation.sent && operation.pair_in_flight => Ok(Restore::Sent),
@@ -562,14 +564,14 @@ impl OutboxState {
         let live = self.ops.get(&op_id).is_some_and(|operation| operation.stage == Stage::Sending && operation.pair_in_flight);
         if withdrawn && live { return self.reservation_proven(new_id, ReserveTarget::Transfer(new_id), fx); }
         self.active.remove(&new_id);
-        self.replaced(fx, ReserveTarget::Transfer(new_id), Err(Fault::InFlight));
+        self.replaced(fx, ReserveTarget::Transfer(new_id), Err(if withdrawn { Fault::InFlight } else { Fault::PreviousUploadRunning }));
     }
 
-    /// An ordinary result of the request came before the answer of Session: the pair exists, the old request stays with its author.
-    pub(super) fn protect_request(&mut self, op_id: OpId, fx: &mut Effects<Outbox>) {
+    /// An event of the request came before the answer of Session: the old request stays with its author and the reservation is refused with `fault`.
+    pub(super) fn protect_request(&mut self, op_id: OpId, fault: Fault, fx: &mut Effects<Outbox>) {
         let Some(new_id) = self.active.iter().find(|(_, active)| active.op_id == op_id && !active.proven).map(|(id, _)| *id) else { return };
         self.active.remove(&new_id);
-        self.replaced(fx, ReserveTarget::Transfer(new_id), Err(Fault::InFlight));
+        self.replaced(fx, ReserveTarget::Transfer(new_id), Err(fault));
     }
 
     pub(super) fn end_withdrawals(&mut self, cause: crate::ffi::EndCause, fx: &mut Effects<Outbox>) {
@@ -635,7 +637,7 @@ impl OutboxState {
         use crate::owners::session::AuthorOutcome;
         let Some(op_id) = self.ops.values().find(|operation| operation.request_id == req_id && (operation.stage == Stage::Sending || (operation.stage == Stage::Failed && operation.pending_owned))).map(|operation| operation.op_id) else { return };
         if self.removed.contains(&op_id) { return; }
-        self.protect_request(op_id, fx);
+        self.protect_request(op_id, Fault::PreviousUploadRunning, fx);
         if self.stage_of(op_id) == Some(Stage::Failed) { return self.failed_pair_answered(now, op_id, outcome, fx); }
         if let Some(operation) = self.ops.get_mut(&op_id) {
             operation.pair_in_flight = false;

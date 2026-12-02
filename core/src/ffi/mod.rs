@@ -144,6 +144,8 @@ pub enum DbError {
     /// No database was opened yet.
     #[error("not open: {detail}")]
     NotOpen { detail: String },
+    #[error("previous upload running: {detail}")]
+    PreviousUploadRunning { detail: String },
 }
 
 /// The error of a wait that ends with its epoch, stream or command: the only mapping of an end cause (D-263).
