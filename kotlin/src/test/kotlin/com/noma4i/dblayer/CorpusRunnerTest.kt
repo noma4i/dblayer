@@ -72,6 +72,7 @@ private fun kindOf(error: DbException): String = when (error) {
     is DbException.Dropped -> "dropped"
     is DbException.Unauthorized -> "unauthorized"
     is DbException.InFlight -> "in_flight"
+    is DbException.PreviousUploadRunning -> "previous_upload_running"
     is DbException.Runtime -> "runtime"
     is DbException.Internal -> "internal"
     is DbException.Copy -> "copy"
