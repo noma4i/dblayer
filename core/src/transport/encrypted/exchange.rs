@@ -81,6 +81,7 @@ pub struct Exchange {
     key: ServerKey,
     http: Arc<dyn HttpExchange>,
     clock: Arc<dyn Clock>,
+    time: Arc<super::origin_time::OriginTime>,
 }
 
 pub(crate) fn digest_of(credential: &str) -> String {
@@ -160,14 +161,22 @@ impl Exchange {
     pub(crate) fn rotate_connections(&self) { self.http.rotate_connections(); }
 
     pub fn new(config: &EncryptedConfig, http: Arc<dyn HttpExchange>, clock: Arc<dyn Clock>) -> Result<Self, TransportError> {
+        Self::with_times(config, http, clock, &super::OriginTimes::default())
+    }
+
+    /// The exchange that learns and reuses server time in `times`.
+    pub(crate) fn with_times(config: &EncryptedConfig, http: Arc<dyn HttpExchange>, clock: Arc<dyn Clock>, times: &super::OriginTimes) -> Result<Self, TransportError> {
         config.validate()?;
         let audience = config.origin.trim_end_matches('/').to_string();
         if !super::origin::allowed(&audience) {
             return Err(TransportError::Decode(format!("the origin must be https, or http on a development host, without a path: {}", config.origin)));
         }
         let key = ServerKey::parse(&config.server_key, &config.pin).map_err(|error| TransportError::Decode(error.to_string()))?;
-        Ok(Self { config: config.clone(), audience, key, http, clock })
+        let time = times.of(&audience);
+        Ok(Self { config: config.clone(), audience, key, http, clock, time })
     }
+
+    pub(crate) fn time(&self) -> &Arc<super::origin_time::OriginTime> { &self.time }
 
     pub(crate) fn config(&self) -> &EncryptedConfig { &self.config }
 
@@ -182,7 +191,7 @@ impl Exchange {
         let session = credential.map(|credential| RequestSession { credential: credential.into(), sequence });
         let issued_at = match correction {
             Some(sample) => sample.issued_at().ok_or_else(|| TransportError::Http { status: 400, body: String::new() })?,
-            None => self.clock.now().as_secs() as i64,
+            None => self.time.issued_at(self.clock.as_ref()),
         };
         let token = self.request_token(session, request_id, response_key, path, body, issued_at)?;
         let wire = wire.labelled(body["operationName"].as_str().unwrap_or_default(), sequence.and_then(|sequence| u64::try_from(sequence).ok()));
@@ -219,7 +228,8 @@ impl Exchange {
     async fn post(&self, path: &str, token: String, request_id: &str, response_key: &str, (purpose, wire): (crate::transport::NetworkPurpose, crate::transport::WireIds), may_correct: bool) -> Result<Sent, TransportError> {
         crate::lock::assert_no_library_lock("HttpExchange::post");
         let reply = self.http.post(path, token, purpose, wire).await?;
-        if let Some(sample) = reply.clock_correction(self.clock.as_ref()).filter(|_| may_correct) {
+        let sample = self.time.observe(&reply, self.clock.as_ref());
+        if let Some(sample) = sample.filter(|_| may_correct) {
             return Ok(Sent::Marked(sample));
         }
         if reply.status != 200 {

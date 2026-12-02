@@ -168,12 +168,12 @@ pub struct Config { pub path: Option<String> }
 pub struct SubscriptionCensus { pub observed_queries: u64, pub subscriptions: u64, pub retained_observers: u64, pub refused_events: u64 }
 
 #[derive(uniffi::Object)]
-pub struct TestClock { clock: Arc<ManualClock> }
+pub struct TestClock { clock: Arc<ManualClock>, times: Arc<crate::transport::OriginTimes> }
 
 #[uniffi::export]
 impl TestClock {
     #[uniffi::constructor]
-    pub fn new(start_millis: u64) -> Arc<Self> { Arc::new(Self { clock: Arc::new(ManualClock::new(Duration::from_millis(start_millis))) }) }
+    pub fn new(start_millis: u64) -> Arc<Self> { Arc::new(Self { clock: Arc::new(ManualClock::new(Duration::from_millis(start_millis))), times: Arc::default() }) }
     pub fn advance(&self, millis: u64) { self.clock.advance(Duration::from_millis(millis)) }
     pub fn armed(&self) -> u64 { self.clock.armed_total() }
     pub async fn await_armed(&self, after: u64) {
@@ -184,6 +184,7 @@ impl TestClock {
 
 impl TestClock {
     pub(super) fn manual(&self) -> Arc<ManualClock> { self.clock.clone() }
+    pub(super) fn times(&self) -> Arc<crate::transport::OriginTimes> { self.times.clone() }
 }
 
 #[derive(Clone, uniffi::Object)]
@@ -252,14 +253,14 @@ impl Database {
     }
 
     pub async fn open(config: Config, models_json: String, ports: super::OpenPorts) -> Result<Arc<Self>, DbError> {
-        Self::open_at(config, models_json, ports, Arc::new(SystemClock)).await
+        Self::open_at(config, models_json, ports, (Arc::new(SystemClock), crate::transport::OriginTimes::shared())).await
     }
 
     pub async fn open_with_clock(config: Config, models_json: String, ports: super::OpenPorts, clock: Arc<TestClock>) -> Result<Arc<Self>, DbError> {
-        Self::open_at(config, models_json, ports, clock.clock.clone()).await
+        Self::open_at(config, models_json, ports, (clock.clock.clone(), clock.times())).await
     }
 
-    async fn open_at(config: Config, models_json: String, ports: super::OpenPorts, clock: Arc<dyn Clock>) -> Result<Arc<Self>, DbError> {
+    async fn open_at(config: Config, models_json: String, ports: super::OpenPorts, (clock, times): (Arc<dyn Clock>, Arc<crate::transport::OriginTimes>)) -> Result<Arc<Self>, DbError> {
         let super::OpenPorts { transport, encrypted, credentials, http, endpoint, preparer, partial_operations, cloud, .. } = ports;
         let database = blocking(move || {
             let database = match encrypted {
@@ -269,7 +270,7 @@ impl Database {
                     let transport = transport.ok_or_else(|| DbError::Invalid { detail: "encrypted requires transport".into() })?;
                     let _entered = executor()?.enter();
                     Self::start_prepared(config, models_json, (clock, preparer.clone()), cloud, |db, clock| {
-                        super::encrypted::wire(db, clock, encrypted, http, credentials, transport)
+                        super::encrypted::wire(db, (clock, &times), encrypted, http, credentials, transport)
                     })?
                 }
                 None => {

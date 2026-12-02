@@ -61,14 +61,14 @@ impl core::CredentialSlot for ForeignCredentials {
 
 pub(super) fn wire(
     db: &Arc<Store>,
-    clock: &Arc<dyn crate::runtime::Clock>,
+    (clock, times): (&Arc<dyn crate::runtime::Clock>, &core::OriginTimes),
     encrypted: EncryptedConfig,
     http: Arc<dyn EncryptedHttp>,
     credentials: Arc<dyn CredentialStore>,
     transport: Arc<dyn Transport>,
 ) -> Result<Wiring, DbError> {
-    let seal = crate::owners::session_seal::SealConfig::new(&encrypted, clock.clone()).map_err(|error| DbError::Invalid { detail: format!("{error:?}") })?;
-    let exchange = Arc::new(Exchange::new(&encrypted, Arc::new(ForeignHttp { port: http, origin: encrypted.origin.clone(), clock: clock.clone() }), clock.clone()).map_err(|error| DbError::Invalid { detail: error.to_string() })?);
+    let exchange = Arc::new(Exchange::with_times(&encrypted, Arc::new(ForeignHttp { port: http, origin: encrypted.origin.clone(), clock: clock.clone() }), clock.clone(), times).map_err(|error| DbError::Invalid { detail: error.to_string() })?);
+    let seal = crate::owners::session_seal::SealConfig::new(&encrypted, clock.clone(), exchange.time().clone()).map_err(|error| DbError::Invalid { detail: format!("{error:?}") })?;
     let secret = Arc::new(crate::transport::encrypted::credential::Secret::new(Arc::new(ForeignCredentials(credentials))));
     let rest: Arc<dyn core::Upstream> = Arc::new(ForeignTransport::beside_session(transport, clock.clone()));
     let encrypted_transport = Arc::new(EncryptedTransport::new(exchange.clone(), secret.clone(), db.clone(), rest));
@@ -169,7 +169,7 @@ pub(crate) fn session_failure(error: crate::owners::session::SessionError) -> Db
 /// The server config before the database exists: `observers` report the network state to the fetch and stop when it ends.
 #[uniffi::export]
 pub async fn fetch_server_config(encrypted: EncryptedConfig, platform: core::AppPlatform, version: String, build: Option<String>, http: Arc<dyn EncryptedHttp>, retries: Option<Arc<RetryProgress>>, observers: Option<Arc<dyn super::PlatformObserver>>) -> Result<ServerConfig, DbError> {
-    super::database::on_core(super::database::Scope::root(), fetch_observed(encrypted, platform, version, build, FetchPorts { http, retries, observers }, Arc::new(crate::runtime::SystemClock))).await?
+    super::database::on_core(super::database::Scope::root(), fetch_observed(encrypted, platform, version, build, FetchPorts { http, retries, observers }, (Arc::new(crate::runtime::SystemClock), core::OriginTimes::shared()))).await?
 }
 
 #[derive(uniffi::Record)]
@@ -181,10 +181,10 @@ pub struct FetchPorts {
 
 #[uniffi::export]
 pub async fn fetch_server_config_with_clock(encrypted: EncryptedConfig, platform: core::AppPlatform, version: String, build: Option<String>, ports: FetchPorts, clock: Arc<super::TestClock>) -> Result<ServerConfig, DbError> {
-    super::database::on_core(super::database::Scope::root(), fetch_observed(encrypted, platform, version, build, ports, clock.manual())).await?
+    super::database::on_core(super::database::Scope::root(), fetch_observed(encrypted, platform, version, build, ports, (clock.manual(), clock.times()))).await?
 }
 
-async fn fetch_observed(encrypted: EncryptedConfig, platform: core::AppPlatform, version: String, build: Option<String>, ports: FetchPorts, clock: Arc<dyn crate::runtime::Clock>) -> Result<ServerConfig, DbError> {
+async fn fetch_observed(encrypted: EncryptedConfig, platform: core::AppPlatform, version: String, build: Option<String>, ports: FetchPorts, (clock, times): (Arc<dyn crate::runtime::Clock>, Arc<core::OriginTimes>)) -> Result<ServerConfig, DbError> {
     struct StopOnDrop(Option<Arc<dyn super::PlatformObserver>>);
     impl Drop for StopOnDrop {
         fn drop(&mut self) { if let Some(observers) = self.0.take() { crate::lock::effect(|| observers.stop()); } }
@@ -197,12 +197,12 @@ async fn fetch_observed(encrypted: EncryptedConfig, platform: core::AppPlatform,
         let sink = super::OnlineSink::of_connectivity(connectivity.clone());
         super::database::start_observer(observers, sink)?.await.map_err(super::database::joined)?;
     }
-    fetch_server_config_with(encrypted, platform, version, build, http, retries, Waits { connectivity, clock }).await
+    fetch_server_config_with(encrypted, platform, version, build, http, retries, Waits { connectivity, clock, times }).await
 }
 
-pub(super) struct Waits { pub connectivity: Arc<core::Connectivity>, pub clock: Arc<dyn crate::runtime::Clock> }
+pub(super) struct Waits { pub connectivity: Arc<core::Connectivity>, pub clock: Arc<dyn crate::runtime::Clock>, pub times: Arc<core::OriginTimes> }
 
 pub(super) async fn fetch_server_config_with(encrypted: EncryptedConfig, platform: core::AppPlatform, version: String, build: Option<String>, http: Arc<dyn EncryptedHttp>, retries: Option<Arc<RetryProgress>>, waits: Waits) -> Result<ServerConfig, DbError> {
     let progress = retries.map(|retries| retries.inner.clone()).unwrap_or_else(|| core::retry::retry_progress().clone());
-    core::encrypted::bootstrap::fetch(&encrypted, &core::encrypted::bootstrap::AppRelease { platform, version: &version, build: build.as_deref() }, Arc::new(ForeignHttp { port: http, origin: encrypted.origin.clone(), clock: waits.clock.clone() }), &*waits.clock, &progress, &waits.connectivity).await.map_err(DbError::from)
+    core::encrypted::bootstrap::fetch(&encrypted, &core::encrypted::bootstrap::AppRelease { platform, version: &version, build: build.as_deref() }, Arc::new(ForeignHttp { port: http, origin: encrypted.origin.clone(), clock: waits.clock.clone() }), (&*waits.clock, &waits.times), &progress, &waits.connectivity).await.map_err(DbError::from)
 }

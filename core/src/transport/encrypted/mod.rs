@@ -14,8 +14,10 @@ mod graphql;
 pub(crate) mod jwe;
 pub(crate) mod key;
 mod origin;
+pub(crate) mod origin_time;
 
 pub(crate) use exchange::{SendOnce, Sent};
+pub(crate) use origin_time::OriginTimes;
 pub(crate) use exchange::checked_path;
 pub use exchange::{Answer, EncryptedConfig, EncryptedEndpoints, EncryptedOperationClass, EncryptedSessionOperation, Exchange};
 pub use config::{AppPlatform, ConfigCode, Country, SecurityCode, ServerConfig};
@@ -35,7 +37,7 @@ pub struct HttpReply {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ClockSample {
     server_seconds: i64,
-    mark: crate::runtime::MonotonicMark,
+    pub(super) mark: crate::runtime::MonotonicMark,
 }
 
 impl ClockSample {

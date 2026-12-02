@@ -26,7 +26,7 @@ pub(super) fn request_text(plain: &Value) -> String {
     format!("{{\"audience\":{},\"kid\":{},\"method\":{},\"path\":{},\"requestId\":{},\"issuedAt\":{},\"responseKey\":{},\"body\":{}}}", plain["audience"], plain["kid"], plain["method"], plain["path"], plain["requestId"], plain["issuedAt"], plain["responseKey"], body_text(plain))
 }
 
-pub(super) fn request_plain(config: &EncryptedConfig, platform: AppPlatform, version: &str, build: Option<&str>, clock: &dyn Clock, request_id: &str, response_key: &str) -> Result<Value, TransportError> {
+pub(super) fn request_plain(config: &EncryptedConfig, platform: AppPlatform, version: &str, build: Option<&str>, issued_at: i64, request_id: &str, response_key: &str) -> Result<Value, TransportError> {
     let segments: Vec<_> = version.split('.').collect();
     if !(2..=3).contains(&segments.len()) || segments.iter().any(|segment| segment.is_empty() || !segment.bytes().all(|byte| byte.is_ascii_digit())) {
         return Err(invalid("version must have 2 or 3 numeric segments"));
@@ -34,7 +34,7 @@ pub(super) fn request_plain(config: &EncryptedConfig, platform: AppPlatform, ver
     if build.is_some_and(|build| build.chars().count() > 32) { return Err(invalid("build exceeds 32 characters")); }
     let mut body = json!({ "platform": platform, "version": version });
     if let Some(build) = build { body["build"] = build.into(); }
-    Ok(json!({ "audience": config.origin.trim_end_matches('/'), "kid": config.pin, "method": "POST", "path": config.endpoints.bootstrap, "requestId": request_id, "issuedAt": clock.now().as_secs(), "responseKey": response_key, "body": body }))
+    Ok(json!({ "audience": config.origin.trim_end_matches('/'), "kid": config.pin, "method": "POST", "path": config.endpoints.bootstrap, "requestId": request_id, "issuedAt": issued_at, "responseKey": response_key, "body": body }))
 }
 
 pub(super) fn request_digest(plain: &Value) -> String {
@@ -63,23 +63,24 @@ pub(crate) struct AppRelease<'a> {
     pub build: Option<&'a str>,
 }
 
-pub(crate) async fn fetch(config: &EncryptedConfig, release: &AppRelease<'_>, http: Arc<dyn HttpExchange>, clock: &dyn Clock, progress: &RetryCalls, online: &crate::transport::Connectivity) -> Result<ServerConfig, TransportError> {
+pub(crate) async fn fetch(config: &EncryptedConfig, release: &AppRelease<'_>, http: Arc<dyn HttpExchange>, (clock, times): (&dyn Clock, &super::OriginTimes), progress: &RetryCalls, online: &crate::transport::Connectivity) -> Result<ServerConfig, TransportError> {
     config.validate()?;
     let audience = config.origin.trim_end_matches('/');
     if !super::origin::allowed(audience) { return Err(invalid("the origin must be https or a development host without a path")); }
     let key = ServerKey::parse(&config.server_key, &config.pin).map_err(|error| TransportError::Security { code: SecurityCode::ServerKeyMismatch, detail: error.to_string() })?;
+    let time = times.of(audience);
     let mut retry = Retrying::new(clock, progress, online, crate::runtime::RetryPolicy::Bootstrap);
     loop {
         online.online().await;
         let request_id = uuid::Uuid::new_v4().to_string();
         let response_key = zeroize::Zeroizing::new(random_token());
-        let mut plain = request_plain(config, release.platform, release.version, release.build, clock, &request_id, &response_key)?;
+        let mut plain = request_plain(config, release.platform, release.version, release.build, time.issued_at(clock), &request_id, &response_key)?;
         let digest = request_digest(&plain);
         let token = seal_plain(&key, request_text(&plain).as_bytes()).map_err(authentication)?;
         crate::lock::assert_no_library_lock("HttpExchange::post");
         let wire = crate::transport::WireIds::bootstrap();
         let mut reply = http.post(&config.endpoints.bootstrap, token, crate::transport::NetworkPurpose::Standard, wire.clone()).await;
-        if let Some(sample) = reply.as_ref().ok().and_then(|reply| reply.clock_correction(clock)) {
+        if let Some(sample) = reply.as_ref().ok().and_then(|reply| time.observe(reply, clock)) {
             online.online().await;
             if let Some(issued_at) = sample.issued_at() {
                 plain["issuedAt"] = issued_at.into();
@@ -87,6 +88,7 @@ pub(crate) async fn fetch(config: &EncryptedConfig, release: &AppRelease<'_>, ht
                 crate::lock::assert_no_library_lock("HttpExchange::post");
                 let resend = crate::transport::WireIds::new(wire.author, wire.request_id, crate::transport::WireIds::next_attempt());
                 reply = http.post(&config.endpoints.bootstrap, token, crate::transport::NetworkPurpose::Standard, resend).await;
+                if let Ok(resent) = &reply { time.observe(resent, clock); }
             }
         }
         let result = match reply {
