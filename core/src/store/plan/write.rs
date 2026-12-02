@@ -165,7 +165,7 @@ impl Store {
             let id = &resolved;
             let own = RowRef::new(ModelKey::new(model), id.clone());
             let current = reader.point(model, id.as_str())?.ok_or_else(|| CoreError::NotFound { model: model.to_string(), id: id.to_string() })?;
-            let view = super::view::ReaderView { reader, specs: &|name| self.spec(name).ok(), db: Some(self) };
+            let view = super::view::ReaderView { reader, db: Some(self) };
             let merged = crate::owners::write::outbox_plan::optimistic_row(spec, &view, (&current, &patch), crate::owners::write::outbox_plan::Fields { keyed: &keyed, flagged: &flagged }, &args, (model, id.as_str())).map_err(|error| CoreError::Internal(error.0))?;
             let mut effects = IntentEffects::default();
             if let Some(removal) = declared.as_ref().and_then(|declared| declared.removes_row.as_ref()) {
@@ -243,7 +243,7 @@ impl Store {
         }
         let (mut scope_ops, mut joins) = (Vec::new(), Vec::new());
         for effect in &declared.scope_effects {
-            plan_scope_effect(reader, &|name| self.spec(name).ok(), self.spec(&effect.model)?, effect, (own, args), &mut joins, &mut scope_ops)?;
+            plan_scope_effect(reader, self.spec(&effect.model)?, effect, (own, args), &mut joins, &mut scope_ops)?;
         }
         let order_of = |model: &str, list: &str, row: &str| scope_ops.iter().find_map(|operation| match operation {
             ScopeOp::Append { scope, row: appended, order_key } if scope.model.as_str() == model && scope.key.as_str() == list && appended.as_str() == row => Some(order_key.clone()),

@@ -10,11 +10,10 @@ use crate::identity::RowId;
 use crate::store::query::{compile_count, compile_keys, fetch_count, fetch_keys, Order, Query};
 use crate::schema::Sort;
 use crate::owners::write::upload::TransferFile;
-use crate::store::sync_state::read_sync;
 
 use super::db_error::CoreError;
 use super::record::{Record, Row};
-use super::{Reader, Store, StoreError};
+use super::{Reader, Store};
 
 pub(crate) type RowKey = (String, i64);
 
@@ -61,12 +60,8 @@ impl Store {
 
     pub(crate) fn touching(&self, view: &crate::owners::read::deliveries::View, from: (i64, u64), upto: (i64, u64)) -> crate::owners::read::deliveries::Touching { self.context.changed.touching(view, from, upto) }
     pub(crate) fn load(&self, reader: &Reader<'_>, model: &str, ids: &[String]) -> Result<HashMap<String, Row>, CoreError> {
-        self.load_with_sync(reader, model, ids).map(|(rows, _)| rows)
-    }
-
-    fn load_with_sync(&self, reader: &Reader<'_>, model: &str, ids: &[String]) -> Result<(HashMap<String, Row>, HashMap<String, crate::value::sync::SyncInfo>), CoreError> {
         let stored = reader.stored_rows(model, ids)?;
-        let mut syncs = read_sync(reader.connection(), model, ids).map_err(StoreError::from)?;
+        let mut syncs = reader.sync_of(model, ids)?;
         let spec = self.spec(model)?;
         let linked = !super::plan::nested_ref::link_targets(spec).is_empty();
         let mut built = HashMap::with_capacity(stored.len());
@@ -77,7 +72,14 @@ impl Store {
             built.insert(id, Arc::new(Record { id: record.id, revision: record.revision, data, sync }));
         }
         if linked { self.resolve_nested_refs(reader, spec, &mut built)?; }
-        Ok((built, syncs))
+        Ok(built)
+    }
+
+    /// The uploads of exact transfer keys, as stored: no singleton projection.
+    fn exact_uploads(&self, reader: &Reader<'_>, model: &str, ids: &[String]) -> Result<HashMap<String, crate::value::sync::SyncInfo>, CoreError> {
+        let mut syncs = crate::store::sync_state::read_sync(reader.connection(), model, ids).map_err(super::StoreError::from)?;
+        for sync in syncs.values_mut() { self.finish_uploads(sync); }
+        Ok(syncs)
     }
 
     /// `uploads[action]` of a row: the file URL of the copy while the transfer holds one.
@@ -198,12 +200,7 @@ impl Store {
             for (model, row_id, _, _, _) in &keys { grouped.entry(model.clone()).or_default().push(row_id.clone()); }
             let mut shown = HashMap::new();
             for (model, ids) in grouped {
-                let (rows, mut syncs) = self.load_with_sync(reader, &model, &ids)?;
-                for (id, row) in rows { shown.insert((model.clone(), id), row.sync.uploads.clone()); }
-                for (id, mut sync) in syncs.drain() {
-                    self.finish_uploads(&mut sync);
-                    shown.insert((model.clone(), id), sync.uploads);
-                }
+                for (id, sync) in self.exact_uploads(reader, &model, &ids)? { shown.insert((model.clone(), id), sync.uploads); }
             }
             let mut transfers = Vec::new();
             for (model, row_id, action, transfer_id, reserved) in keys {
@@ -225,12 +222,7 @@ impl Store {
 
     /// The value of `uploads[action]` of a transfer: the row shows it when it exists, the key alone gives it when the row does not.
     fn transfer_info(&self, reader: &Reader<'_>, (model, row_id): (&str, &str), action: &str) -> Result<Option<crate::owners::write::upload::UploadInfo>, CoreError> {
-        let ids = [row_id.to_string()];
-        let (mut rows, mut syncs) = self.load_with_sync(reader, model, &ids)?;
-        if let Some(row) = rows.remove(row_id) { return Ok(row.sync.uploads.get(action).cloned()); }
-        let Some(mut sync) = syncs.remove(row_id) else { return Ok(None) };
-        self.finish_uploads(&mut sync);
-        Ok(sync.uploads.remove(action))
+        Ok(self.exact_uploads(reader, model, &[row_id.to_string()])?.remove(row_id).and_then(|mut sync| sync.uploads.remove(action)))
     }
 
     /// The value of `uploads[action]` of a transfer by its key, whether or not the row exists.

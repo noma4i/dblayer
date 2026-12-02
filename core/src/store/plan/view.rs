@@ -4,13 +4,11 @@ use serde_json::{Map, Value};
 
 use crate::identity::{ModelKey, RowId, RowRef};
 use crate::owners::write::outbox_plan::{PlanError, PlanView};
-use crate::schema::ModelSpec;
 use crate::store::{Reader, Store};
 
 
 pub(crate) struct ReaderView<'a, 'r> {
     pub reader: &'a Reader<'r>,
-    pub specs: &'a dyn Fn(&str) -> Option<&'a ModelSpec>,
     /// Needed for the rows that go with a removed row; the rebuild of open effects has none.
     pub db: Option<&'a Store>,
 }
@@ -25,10 +23,7 @@ impl PlanView for ReaderView<'_, '_> {
     fn last_key(&self, model: &str, list: &str) -> Result<Option<String>, PlanError> { self.reader.scope_last_key(model, list).map_err(fault) }
 
     fn singleton(&self, model: &str) -> Result<Option<String>, PlanError> {
-        let spec = (self.specs)(model).ok_or_else(|| PlanError(format!("unknown model {model}")))?;
-        let Some(relation) = spec.singleton_relation() else { return Ok(None) };
-        let key = spec.selection_key(&relation.name, &Map::new()).map_err(fault)?;
-        Ok(self.reader.scope_members(model, key.as_str()).map_err(fault)?.into_iter().next().map(|(id, _)| id))
+        self.reader.singleton_member(model).map_err(fault)
     }
 
     fn removed_with(&self, model: &str, id: &str) -> Result<Vec<(String, String)>, PlanError> {

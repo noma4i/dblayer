@@ -77,9 +77,9 @@ pub(super) fn local_scope_ops(reader: &Reader<'_>, spec: &ModelSpec, id: &RowId,
     Ok(operations)
 }
 
-pub(super) fn plan_scope_effect<'a>(reader: &'a Reader<'_>, specs: &'a dyn Fn(&str) -> Option<&'a ModelSpec>, target: &ModelSpec, effect: &crate::schema::ScopeEffect, call: (&RowRef, &Map<String, Value>), rows: &mut Vec<PriorRow>, scope_ops: &mut Vec<ScopeOp>) -> Result<(), CoreError> {
+pub(super) fn plan_scope_effect(reader: &Reader<'_>, target: &ModelSpec, effect: &crate::schema::ScopeEffect, call: (&RowRef, &Map<String, Value>), rows: &mut Vec<PriorRow>, scope_ops: &mut Vec<ScopeOp>) -> Result<(), CoreError> {
     use crate::owners::write::outbox_plan::{scope_changes, ListChange};
-    let view = super::view::ReaderView { reader, specs, db: None };
+    let view = super::view::ReaderView { reader, db: None };
     let owned = reader.revision_seq()? + 1;
     for change in scope_changes(&view, target, effect, call.0.id.as_str(), call.1).map_err(|error| CoreError::Internal(error.0))? {
         match change {

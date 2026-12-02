@@ -118,6 +118,11 @@ fn read_uploads(connection: &Connection, model: &str, ids: &[String]) -> rusqlit
 }
 
 pub fn read_sync(connection: &Connection, model: &str, ids: &[String]) -> rusqlite::Result<HashMap<String, SyncInfo>> {
+    read_sync_projected(connection, model, ids, None)
+}
+
+/// `member` is the current row of the model's singleton relation: the uploads of the type key take its place over its own, per action.
+pub fn read_sync_projected(connection: &Connection, model: &str, ids: &[String], member: Option<&str>) -> rusqlite::Result<HashMap<String, SyncInfo>> {
     let mut found = HashMap::new();
     if !ids.is_empty() {
         let encoded = serde_json::to_string(ids).map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
@@ -143,7 +148,19 @@ pub fn read_sync(connection: &Connection, model: &str, ids: &[String]) -> rusqli
             if let Some(SqlValue::Text(id)) = owner.get(1) { if let Some(info) = found.get_mut(id) { attach_extensions(&mut info.error, Some(extensions)); } }
         }
     }
-    for (id, (uploads, batched)) in read_uploads(connection, model, ids)? {
+    let projecting = member.filter(|member| ids.iter().any(|id| id == member));
+    let mut asked = ids.to_vec();
+    if projecting.is_some() { asked.push(crate::schema::SINGLETON.to_string()); }
+    let mut stored = read_uploads(connection, model, &asked)?;
+    if let (Some(member), Some((own, own_batched))) = (projecting, stored.remove(crate::schema::SINGLETON)) {
+        let (uploads, batched) = stored.entry(member.to_string()).or_default();
+        for (action, info) in own {
+            batched.remove(&action);
+            if own_batched.contains(&action) { batched.insert(action.clone()); }
+            uploads.insert(action, info);
+        }
+    }
+    for (id, (uploads, batched)) in stored {
         let info = found.entry(id).or_default();
         info.uploads = uploads;
         info.fold_transfers(&batched);

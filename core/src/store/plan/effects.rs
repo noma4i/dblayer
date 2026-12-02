@@ -32,9 +32,7 @@ impl Store {
         if let Some(name) = row {
             return Ok(args.get(name).and_then(read_id));
         }
-        let Some(relation) = self.spec(model)?.singleton_relation() else { return Ok(None) };
-        let key = self.spec(model)?.selection_key(&relation.name, &Map::new())?;
-        reader.scope_members(model, key.as_str())?.into_iter().next().map(|(id, _)| Ok(RowId::new(&id)?)).transpose()
+        reader.singleton_member(model)?.map(|id| Ok(RowId::new(&id)?)).transpose()
     }
 
     pub(crate) fn fill_local_sources(&self, model: &str, values: &mut Map<String, Value>) -> Result<(), CoreError> {

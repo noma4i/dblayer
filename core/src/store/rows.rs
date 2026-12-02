@@ -192,6 +192,20 @@ impl<'a> Reader<'a> {
         Ok(self.stored_rows(model, &[id.to_string()])?.remove(id).map(|stored| stored.row))
     }
 
+    /// The current row of the model's singleton relation, if the model declares one and the relation holds a row.
+    pub(crate) fn singleton_member(&self, model: &str) -> Result<Option<String>, StoreError> {
+        let spec = &self.model(model)?.spec;
+        let Some(relation) = spec.singleton_relation() else { return Ok(None) };
+        let key = spec.selection_key(&relation.name, &Map::new()).map_err(|error| StoreError::Constraint(error.to_string()))?;
+        Ok(self.scope_members(model, key.as_str())?.into_iter().next().map(|(id, _)| id))
+    }
+
+    /// The sync state of rows as the row read shows it: the singleton member carries the uploads of the type key.
+    pub(crate) fn sync_of(&self, model: &str, ids: &[String]) -> Result<HashMap<String, crate::value::sync::SyncInfo>, StoreError> {
+        let member = self.singleton_member(model)?;
+        Ok(super::sync_state::read_sync_projected(self.connection, model, ids, member.as_deref())?)
+    }
+
     /// Whether the stored row of a singleton model has `field` true: no row, null or false = false.
     pub fn first_row_flag(&self, model: &str, field: &str) -> Result<bool, StoreError> {
         let info = self.model(model)?;
