@@ -48,5 +48,6 @@ pub(super) fn error_kind(error: &crate::ffi::DbError) -> &'static str {
         E::Rejected { .. } => "Rejected",
         E::CorruptManifest { .. } => "CorruptManifest",
         E::NotOpen { .. } => "NotOpen",
+        E::PreviousUploadRunning { .. } => "PreviousUploadRunning",
     }
 }

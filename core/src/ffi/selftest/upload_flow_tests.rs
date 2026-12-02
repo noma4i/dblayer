@@ -166,6 +166,27 @@ async fn a_direct_upload_replaces_a_queued_upload_for_the_same_target() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_direct_upload_is_refused_while_the_previous_final_mutation_is_with_the_server() {
+    let rig = rig().await;
+    let database = &rig.database;
+    let epoch = database.session_epoch();
+    let (_directory, path) = source("photo.jpg", b"photo");
+    let upload = || database.upload(epoch, "Chat".into(), "c1".into(), "update_photo".into(), request(&path, json!({"id": "c1"})));
+    let final_mutation = rig.world.hold_next("ChatUpdatePhoto");
+    let first = bound(upload()).await.unwrap();
+    final_mutation.entered().await;
+
+    let second = bound(upload()).await;
+    assert!(matches!(second, Err(crate::ffi::DbError::PreviousUploadRunning { .. })), "{second:?}");
+    final_mutation.release();
+    bound(database.confirmed(first, false)).await.unwrap();
+    bound(crate::ffi::settled(database)).await.unwrap();
+    assert_eq!(rig.world.count("ChatUpdatePhoto"), 1);
+    assert_eq!(puts(&rig), 1);
+    database.close_now();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn confirmed_after_discard_same_as_explicit_discard() {
     let mut observed = Vec::new();
     for automatic in [false, true] {

@@ -97,6 +97,38 @@ fn out_withdrawal_correlates_the_reservation_and_serializes_row_removal() {
 }
 
 #[test]
+fn out_previous_final_mutation_distinguishes_a_restored_pair_from_row_removal() {
+    let reserve = || OutboxInput::ReserveActiveReplacement {
+        epoch: EPOCH, target: ReserveTarget::Transfer(12), transfer_id: 1, cycle_id: 1,
+    };
+    let mut restored = Twin::bare();
+    declare(&mut restored);
+    raw(&mut restored, OutboxInput::Online(Online(false)));
+    raw(&mut restored, OutboxInput::Restored {
+        ops: vec![crate::owners::write::outbox::StoredOp {
+            op: model_op("r", Policy::Rollback, true), pending: Some((41, 1)), ..stored(4, "r")
+        }],
+        pending_lost: false,
+    });
+    raw(&mut restored, OutboxInput::RestoreReady { epoch: EPOCH });
+    let (sends, _) = raw(&mut restored, reserve());
+    assert!(matches!(sends.as_slice(), [Sent::Transfer(TransferInput::ReplacementReserved {
+        target: ReserveTarget::Transfer(12), result: Err(Fault::PreviousUploadRunning),
+    })]), "{sends:?}");
+
+    let mut removed = Twin::new();
+    raw(&mut removed, OutboxInput::SubmitReserved {
+        epoch: EPOCH, op_id: 4, op: model_op("r", Policy::Rollback, true), created_at: 0,
+    });
+    let (sends, _) = raw(&mut removed, reserve());
+    assert!(matches!(sends.as_slice(), [Sent::Session(SessionInput::Withdraw { .. })]), "{sends:?}");
+    let (sends, _) = raw(&mut removed, OutboxInput::RowRemoved { model: "Moment".into(), row_id: "r".into(), revision: 1 });
+    assert!(to_transfer(&sends).iter().any(|input| matches!(input, TransferInput::ReplacementReserved {
+        target: ReserveTarget::Transfer(12), result: Err(Fault::InFlight),
+    })), "{sends:?}");
+}
+
+#[test]
 fn out_reserve_op_while_restoring() {
     let mut twin = Twin::bare();
     let (sends, _) = raw(&mut twin, OutboxInput::ReserveOp { epoch: EPOCH, target: ReserveTarget::Transfer(5) });
