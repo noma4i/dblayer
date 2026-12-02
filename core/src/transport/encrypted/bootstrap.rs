@@ -2,7 +2,7 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use crate::runtime::Clock;
-use super::{AppPlatform, ConfigCode, EncryptedConfig, HttpExchange, SecurityCode, ServerConfig, TransportError};
+use super::{HttpReply, AppPlatform, ConfigCode, EncryptedConfig, HttpExchange, SecurityCode, ServerConfig, TransportError};
 use super::jwe::{open_plain, random_token, seal_plain};
 use super::key::ServerKey;
 use crate::transport::retry::{RetryCalls, Retrying};
@@ -73,11 +73,21 @@ pub(crate) async fn fetch(config: &EncryptedConfig, release: &AppRelease<'_>, ht
         online.online().await;
         let request_id = uuid::Uuid::new_v4().to_string();
         let response_key = zeroize::Zeroizing::new(random_token());
-        let plain = request_plain(config, release.platform, release.version, release.build, clock, &request_id, &response_key)?;
+        let mut plain = request_plain(config, release.platform, release.version, release.build, clock, &request_id, &response_key)?;
         let digest = request_digest(&plain);
         let token = seal_plain(&key, request_text(&plain).as_bytes()).map_err(authentication)?;
         crate::lock::assert_no_library_lock("HttpExchange::post");
-        let result = match http.post(&config.endpoints.bootstrap, token, crate::transport::NetworkPurpose::Standard, crate::transport::WireIds::bootstrap()).await {
+        let wire = crate::transport::WireIds::bootstrap();
+        let mut reply = http.post(&config.endpoints.bootstrap, token, crate::transport::NetworkPurpose::Standard, wire.clone()).await;
+        if let Some(server_time) = reply.as_ref().ok().and_then(HttpReply::clock_correction) {
+            plain["issuedAt"] = server_time.into();
+            let token = seal_plain(&key, request_text(&plain).as_bytes()).map_err(authentication)?;
+            online.online().await;
+            crate::lock::assert_no_library_lock("HttpExchange::post");
+            let resend = crate::transport::WireIds::new(wire.author, wire.request_id, crate::transport::WireIds::next_attempt());
+            reply = http.post(&config.endpoints.bootstrap, token, crate::transport::NetworkPurpose::Standard, resend).await;
+        }
+        let result = match reply {
             Ok(reply) if reply.status == 200 => accept(&reply.body, &response_key, &request_id, &digest),
             Ok(reply) => Err(TransportError::Http { status: reply.status, body: String::new() }),
             Err(error) => Err(error),

@@ -31,6 +31,15 @@ pub struct HttpReply {
     pub server_time: Option<String>,
 }
 
+impl HttpReply {
+    /// The server Unix seconds of an empty HTTP 400 that carries exactly one ASCII-decimal `X-Server-Time` value.
+    pub(crate) fn clock_correction(&self) -> Option<i64> {
+        let value = self.server_time.as_deref()?;
+        if self.status != 400 || !self.body.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) { return None; }
+        value.parse::<i64>().ok().filter(|seconds| *seconds >= 1)
+    }
+}
+
 #[async_trait]
 pub trait HttpExchange: Send + Sync {
     async fn post(&self, path: &str, body: String, purpose: crate::transport::NetworkPurpose, wire: crate::transport::WireIds) -> Result<HttpReply, TransportError>;
