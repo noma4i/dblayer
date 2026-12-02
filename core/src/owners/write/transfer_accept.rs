@@ -242,14 +242,16 @@ impl TransferState {
     }
 
     /// `Accept`, `AcceptDirect` and `AcceptBatch`: every element is checked before the transaction, the rows of all N elements go in one batch.
-    pub(super) fn accept(&mut self, now: Time, epoch: Epoch, items: Vec<BatchItem>, entry: Intake, rep: ReplyId, fx: &mut Fx) {
+    pub(super) fn accept(&mut self, now: Time, epoch: Epoch, mut items: Vec<BatchItem>, entry: Intake, rep: ReplyId, fx: &mut Fx) -> Option<TransferId> {
         let (joint, direct) = match entry { Intake::Send => (None, None), Intake::Direct(target) => (None, Some(target)), Intake::Batch(joint) => (Some(joint), None) };
         if epoch != self.epoch || self.closing || self.ended {
-            return reply(fx, rep, TransferAnswer::Err(if self.closing { Fault::Ended(crate::ffi::EndCause::Closed) } else { Fault::NoSession }));
+            reply(fx, rep, TransferAnswer::Err(if self.closing { Fault::Ended(crate::ffi::EndCause::Closed) } else { Fault::NoSession }));
+            return None;
         }
         let held_wrong = items.iter().any(|item| item.held && (item.source.is_none() || joint.is_some()));
         if items.is_empty() || held_wrong || !items.iter().all(Self::valid) || joint.as_ref().is_some_and(|joint| !joint.admits(items.len())) {
-            return reply(fx, rep, TransferAnswer::Err(Fault::Invalid));
+            reply(fx, rep, TransferAnswer::Err(Fault::Invalid));
+            return None;
         }
         let group = joint.as_ref().map(|_| {
             self.next_group += 1;
@@ -257,20 +259,30 @@ impl TransferState {
         });
         let mut keys = BTreeSet::new();
         if let Some(item) = items.iter().find(|item| !keys.insert(&item.key)) {
-            return reply(fx, rep, TransferAnswer::Err(Fault::Rejected(crate::owners::contract::RejectReason::Invalid(format!("the key {} is twice in the call", item.key)))));
+            reply(fx, rep, TransferAnswer::Err(Fault::Rejected(crate::owners::contract::RejectReason::Invalid(format!("the key {} is twice in the call", item.key)))));
+            return None;
         }
         let old: Vec<_> = match &direct {
             Some(CancelTarget::Singleton { singleton, row }) => {
                 let (typed, physical) = (self.open_id(singleton), self.open_id(row));
                 if typed.is_some() && physical.is_some() && typed != physical {
-                    return reply(fx, rep, TransferAnswer::Err(Fault::InFlight));
+                    reply(fx, rep, TransferAnswer::Err(Fault::InFlight));
+                    return None;
                 }
                 vec![typed.or(physical)]
             }
             _ => items.iter().map(|item| self.open_id(&item.key)).collect(),
         };
+        if let (Some(target), Some(Some(id))) = (&direct, old.first()) {
+            if let Some(transfer) = self.transfers.get_mut(id).filter(|transfer| matches!(transfer.stage, TransferStage::Reserving | TransferStage::Accepting) && transfer.batch_id.is_none() && !transfer.held && !transfer.on_row) {
+                transfer.commands.push(Waiting::Direct { epoch, item: Box::new(items.remove(0)), target: target.clone(), rep });
+                self.removal_pending.insert(*id);
+                return Some(*id);
+            }
+        }
         if old.iter().flatten().any(|id| self.transfers.get(id).is_none_or(|transfer| transfer.stage != TransferStage::Failed && !(direct.is_some() && (Self::queued(transfer) || self.stepping(transfer) || Self::first_step(transfer.stage) && Self::unclaimed(transfer) || Self::final_mutation(transfer))))) {
-            return reply(fx, rep, TransferAnswer::Err(Fault::InFlight));
+            reply(fx, rep, TransferAnswer::Err(Fault::InFlight));
+            return None;
         }
         let ids: Vec<TransferId> = items.into_iter().map(|item| {
             self.create(item, group, now, TransferStage::Reserving)
@@ -309,6 +321,54 @@ impl TransferState {
         }
         if let Some(group) = group {
             fx.push(Effect::Send(Outbound::new(self.peers.outbox, OutboxInput::ReserveOp { epoch: self.epoch, target: ReserveTarget::Group(group) })));
+        }
+        ids.first().copied()
+    }
+
+    /// A held direct call goes through the ordinary direct admission with the latest aliases of its keys. The transfer the admission selected, a new one or the one that holds the deferred call, is the one later commands follow.
+    pub(super) fn replay_direct(&mut self, now: Time, command: Waiting, fx: &mut Fx) -> Option<TransferId> {
+        let Waiting::Direct { epoch, item, target, rep } = command else { return None };
+        let TransferInput::AcceptDirect { epoch, item, target, reply } = self.canonical(TransferInput::AcceptDirect { epoch, item, target, reply: rep }) else { return None };
+        self.accept(now, epoch, vec![*item], Intake::Direct(target), reply, fx)
+    }
+
+    /// The commands of a transfer that leaves before its admission ended, with the key it had.
+    pub(super) fn leave_commands(&mut self, id: TransferId) -> (Key, Vec<Waiting>) {
+        self.transfers.get_mut(&id).map(|transfer| (transfer.key.clone(), std::mem::take(&mut transfer.commands))).unwrap_or_default()
+    }
+
+    /// An ended epoch or a close: every command answers once with the cause.
+    pub(super) fn settle_commands(commands: Vec<Waiting>, fault: &Fault, fx: &mut Fx) {
+        for command in commands {
+            let (Waiting::Removal(rep, _) | Waiting::Retry(_, rep) | Waiting::Commit(_, _, rep) | Waiting::Asked { rep, .. } | Waiting::Direct { rep, .. }) = command;
+            reply(fx, rep, TransferAnswer::Err(fault.clone()));
+        }
+    }
+
+    /// The commands of a transfer that was refused before its admission ended run in order. They address the restored old transfer, else the open transfer of the key, until a direct call selects another transfer: from there on they queue on it.
+    pub(super) fn replay_commands(&mut self, now: Time, key: Key, old: Option<TransferId>, commands: Vec<Waiting>, fx: &mut Fx) {
+        let live = |this: &Self, id: TransferId| this.stage_of(id).is_some_and(|stage| stage != TransferStage::Done);
+        let mut current = old.filter(|id| live(self, *id)).or_else(|| self.open_id(&key));
+        let mut queued = false;
+        for command in commands {
+            if let Waiting::Direct { item, .. } = &command {
+                let asked = item.key.clone();
+                let selected = self.replay_direct(now, command, fx);
+                queued = selected.is_some();
+                current = selected.or_else(|| self.open_id(&asked));
+                continue;
+            }
+            match current.filter(|id| live(self, *id)) {
+                Some(id) if queued => {
+                    if let Some(transfer) = self.transfers.get_mut(&id) { transfer.commands.push(command); }
+                    self.removal_pending.insert(id);
+                }
+                Some(id) => {
+                    let current_key = self.transfers.get(&id).map(|transfer| transfer.key.clone()).unwrap_or_default();
+                    self.run_command(now, &current_key, id, command, fx);
+                }
+                None => Self::settle_commands(vec![command], &Fault::NotFound, fx),
+            }
         }
     }
 
@@ -369,12 +429,19 @@ impl TransferState {
                 let group_reply = group.and_then(|group| self.groups.get_mut(&group).and_then(|group| group.reply.take()));
                 let own = ids.first().and_then(|id| self.transfers.get_mut(id)).and_then(|transfer| transfer.accept_reply.take());
                 let mut held = Vec::new();
+                let mut left = Vec::new();
                 for member in ids {
-                    held.extend(self.restore_replaced(member, fx).map(|(_, held)| held).unwrap_or_default());
+                    let commands = self.leave_commands(member);
+                    let restored = self.restore_replaced(member, fx);
+                    left.push((restored.as_ref().map(|(old, _)| *old), commands));
+                    held.extend(restored.map(|(_, held)| held).unwrap_or_default());
                     self.drop_transfer(member, fx);
                 }
                 if let Some(rep) = own.or(group_reply) {
-                    reply(fx, rep, TransferAnswer::Err(fault));
+                    reply(fx, rep, TransferAnswer::Err(fault.clone()));
+                }
+                for (old, (key, commands)) in left {
+                    if resumes && !self.closing && !self.ended { self.replay_commands(now, key, old, commands, fx); } else { Self::settle_commands(commands, &fault, fx); }
                 }
                 if resumes { self.replay_results(now, held, fx); }
                 if resumes { self.start_in_order(now, fx); }
@@ -422,7 +489,7 @@ impl TransferState {
     }
 
     /// `Accepting x Rejected`: no receipt, nothing is accepted.
-    pub(super) fn accepting_rejected(&mut self, now: Time, ids: &[TransferId], (reason, starts): (RejectReason, bool), fx: &mut Fx) {
+    pub(super) fn accepting_rejected(&mut self, now: Time, ids: &[TransferId], olds: &BTreeMap<TransferId, TransferId>, (reason, starts): (RejectReason, bool), fx: &mut Fx) {
         let resumes = starts && !self.closing && !matches!(reason, RejectReason::Closed | RejectReason::NoSession);
         let fault = if self.closing { Fault::Ended(crate::ffi::EndCause::Closed) } else { Fault::of_reject(reason) };
         for &id in ids {
@@ -432,7 +499,12 @@ impl TransferState {
                 reply(fx, rep, TransferAnswer::Err(fault.clone()));
             }
         }
+        let terminal = self.closing || matches!(fault, Fault::NoSession | Fault::Ended(_));
+        let left: Vec<_> = ids.iter().map(|&id| (olds.get(&id).copied(), self.leave_commands(id))).collect();
         for &id in ids { self.drop_transfer(id, fx); }
+        for (old, (key, commands)) in left {
+            if terminal { Self::settle_commands(commands, &fault, fx); } else { self.replay_commands(now, key, old, commands, fx); }
+        }
         if resumes { self.start_in_order(now, fx); }
     }
 

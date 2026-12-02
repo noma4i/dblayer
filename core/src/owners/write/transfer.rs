@@ -253,24 +253,14 @@ impl TransferState {
     /// The replacement of `new` does not happen: the replaced transfer returns to the stage it had before (`Ready` or `Failed`) and Outbox ends the replacement.
     pub(super) fn restore_replaced(&mut self, new: TransferId, fx: &mut Fx) -> Option<(TransferId, Vec<TransferInput>)> {
         let Replacement { old, phase, paused, held, .. } = self.replacements.remove(&new)?;
-        let waiting = self.transfers.get_mut(&new).map(|transfer| std::mem::take(&mut transfer.commands)).unwrap_or_default();
         let resumed = paused && phase != ReplacementPhase::Awaiting && !self.closing && !self.ended;
         if let Some(transfer) = self.transfers.get_mut(&old) {
             if phase != ReplacementPhase::Awaiting {
                 transfer.stage = transfer.prior.take().unwrap_or(TransferStage::Failed);
                 transfer.removal = None;
             }
-            if !waiting.is_empty() {
-                transfer.commands.extend(waiting);
-                self.removal_pending.insert(old);
-            }
             if resumed { self.show_queued(old, fx); }
             if self.stage_of(old) == Some(TransferStage::Preparing) { self.free_prepare_slot(fx); }
-        } else {
-            for command in waiting {
-                let (Waiting::Removal(rep, _) | Waiting::Retry(_, rep) | Waiting::Commit(_, _, rep) | Waiting::Asked { rep, .. }) = command;
-                reply(fx, rep, TransferAnswer::Err(Fault::NotFound));
-            }
         }
         fx.push(Effect::Send(Outbound::new(self.peers.outbox, OutboxInput::FinishReplacement { target: ReserveTarget::Transfer(new), committed: false })));
         Some((old, held))
@@ -720,7 +710,7 @@ impl TransferState {
         let mut replies: Vec<ReplyId> = Vec::new();
         replies.extend(transfer.accept_reply.take());
         replies.extend(std::mem::take(&mut transfer.cancel_replies).into_iter().map(|(reply, _)| reply));
-        replies.extend(std::mem::take(&mut transfer.commands).into_iter().map(|command| match command { Waiting::Removal(reply, _) | Waiting::Retry(_, reply) | Waiting::Commit(_, _, reply) | Waiting::Asked { rep: reply, .. } => reply }));
+        replies.extend(std::mem::take(&mut transfer.commands).into_iter().map(|command| match command { Waiting::Removal(reply, _) | Waiting::Retry(_, reply) | Waiting::Commit(_, _, reply) | Waiting::Asked { rep: reply, .. } | Waiting::Direct { rep: reply, .. } => reply }));
         replies.extend(transfer.retry_reply.take());
         replies.extend(transfer.supply_reply.take());
         replies.extend(transfer.commit_reply.take());
@@ -897,9 +887,11 @@ impl TransferState {
                 if let Some(transfer) = self.transfers.get_mut(id) { transfer.last_storage_refusal = Some(detail.clone()); }
             }
         }
+        let mut olds = std::collections::BTreeMap::new();
         if pending.kind == StoreKind::SyncUpload {
             for id in &pending.ids {
                 if let Some((old, held)) = self.restore_replaced(*id, fx) {
+                    olds.insert(*id, old);
                     run(fx, TransferEffect::DeleteFile { path: file_id(*id) });
                     if ends {
                         if let Some(transfer) = self.transfers.get_mut(&old) { transfer.outcomes.remove(&transfer.cycle_id); }
@@ -1005,7 +997,7 @@ impl TransferState {
             (RejectReason::Invalid(_), _) | (RejectReason::NoSession | RejectReason::Closed | RejectReason::Storage(_), _) => {}
         }
         match (stage, storage) {
-            (Some(TransferStage::Accepting), _) => self.accepting_rejected(now, &pending.ids, (rejected.reason, replays.is_empty()), fx),
+            (Some(TransferStage::Accepting), _) => self.accepting_rejected(now, &pending.ids, &olds, (rejected.reason, replays.is_empty()), fx),
             (Some(TransferStage::Removing), _) => self.removing_rejected(now, pending.kind, &pending.ids, rejected.reason, fx),
             (Some(TransferStage::PersistingRetry), Some(_)) => self.retry_rejected(pending.ids[0], rejected.reason, fx),
             (Some(TransferStage::PersistingBatchIntent), Some(_)) => self.storage_retry_batch(pending.kind, &pending.ids, fx),
@@ -1060,9 +1052,9 @@ impl TransferState {
                 let batch = self.send_batch(vec![StoreOp::PreparedCacheRemove { source_sha256, prepare_sha256 }], fx);
                 self.forget_batches.insert(batch, id);
             }
-            TransferInput::Accept { epoch, item, reply } => self.accept(now, epoch, vec![*item], Intake::Send, reply, fx),
-            TransferInput::AcceptDirect { epoch, item, target, reply } => self.accept(now, epoch, vec![*item], Intake::Direct(target), reply, fx),
-            TransferInput::AcceptBatch { epoch, items, joint, reply } => self.accept(now, epoch, items, Intake::Batch(*joint), reply, fx),
+            TransferInput::Accept { epoch, item, reply } => { self.accept(now, epoch, vec![*item], Intake::Send, reply, fx); }
+            TransferInput::AcceptDirect { epoch, item, target, reply } => { self.accept(now, epoch, vec![*item], Intake::Direct(target), reply, fx); }
+            TransferInput::AcceptBatch { epoch, items, joint, reply } => { self.accept(now, epoch, items, Intake::Batch(*joint), reply, fx); }
             TransferInput::Restored { .. } | TransferInput::RestoreFailed { .. } | TransferInput::ReservedFloor { .. } => {}
             TransferInput::AliasFacts { swaps } => self.swap_keys(swaps),
             TransferInput::AliasesRestored { aliases } => self.aliases = super::alias_map::AliasMap::restored(aliases),

@@ -24,6 +24,7 @@ pub type Key = String;
 
 /// What a cancellation or a direct upload addresses: one exact key, or the singleton key of the type ahead of the key of the current singleton row.
 #[derive(Clone, Debug)]
+#[cfg_attr(test, derive(PartialEq))]
 pub enum CancelTarget { Exact(Key), Singleton { singleton: Key, row: Key } }
 
 impl From<Key> for CancelTarget { fn from(key: Key) -> Self { Self::Exact(key) } }
@@ -273,6 +274,7 @@ pub enum BatchPhase {
 }
 
 #[derive(Clone, Debug)]
+#[cfg_attr(test, derive(PartialEq))]
 pub struct BatchItem {
     pub key: Key,
     pub on_row: bool,
@@ -619,6 +621,7 @@ pub enum Waiting {
     Retry(Option<SuppliedSource>, ReplyId),
     Commit(Epoch, CommitRequest, ReplyId),
     Asked { rep: ReplyId, ids: Vec<(TransferId, CycleId)>, answer: Option<RetryAnswer> },
+    Direct { epoch: Epoch, item: Box<BatchItem>, target: CancelTarget, rep: ReplyId },
 }
 
 #[derive(Clone, Debug)]

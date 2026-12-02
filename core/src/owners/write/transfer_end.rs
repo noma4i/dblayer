@@ -99,7 +99,7 @@ impl TransferState {
             let mut rest = std::collections::VecDeque::from(waiting);
             while let Some(command) = rest.pop_front() {
                 let Some(transfer) = self.transfers.get(&id) else {
-                    let (Waiting::Removal(rep, _) | Waiting::Retry(_, rep) | Waiting::Commit(_, _, rep) | Waiting::Asked { rep, .. }) = command;
+                    let (Waiting::Removal(rep, _) | Waiting::Retry(_, rep) | Waiting::Commit(_, _, rep) | Waiting::Asked { rep, .. } | Waiting::Direct { rep, .. }) = command;
                     Self::refuse(fx, rep, Fault::NotFound);
                     continue;
                 };
@@ -111,13 +111,15 @@ impl TransferState {
                     rest.push_front(command);
                     break;
                 }
-                let stage = transfer.stage;
-                match command {
-                    Waiting::Removal(rep, cancel) => self.cancel(now, &key, rep, cancel, fx),
-                    Waiting::Retry(Some(_), rep) if stage != TransferStage::Failed => Self::refuse(fx, rep, Fault::InFlight),
-                    Waiting::Retry(source, rep) => self.retry(&key, source, rep, fx),
-                    Waiting::Commit(epoch, request, rep) => self.commit(now, epoch, &key, request, rep, fx),
-                    Waiting::Asked { rep, ids, answer } => self.apply_retry_answer(&key, id, rep, ids, answer, fx),
+                if matches!(command, Waiting::Direct { .. }) {
+                    if let Some(selected) = self.replay_direct(now, command, fx) {
+                        let mut follow: Vec<Waiting> = rest.drain(..).collect();
+                        if let Some(old) = self.transfers.get_mut(&id) { follow.extend(std::mem::take(&mut old.commands)); }
+                        if let Some(next) = self.transfers.get_mut(&selected) { next.commands.extend(follow); self.removal_pending.insert(selected); }
+                        break;
+                    }
+                } else {
+                    self.run_command(now, &key, id, command, fx);
                 }
                 if let Some(transfer) = self.transfers.get_mut(&id) {
                     for pushed in std::mem::take(&mut transfer.commands).into_iter().rev() { rest.push_front(pushed); }
@@ -128,6 +130,19 @@ impl TransferState {
                 transfer.commands = rest.into_iter().chain(later).collect();
                 if !transfer.commands.is_empty() { self.removal_pending.insert(id); }
             }
+        }
+    }
+
+    /// One waiting command runs against the transfer `id` that holds the key.
+    pub(super) fn run_command(&mut self, now: crate::runtime::Time, key: &str, id: TransferId, command: Waiting, fx: &mut Fx) {
+        let stage = self.stage_of(id);
+        match command {
+            Waiting::Removal(rep, cancel) => self.cancel(now, key, rep, cancel, fx),
+            Waiting::Retry(Some(_), rep) if stage != Some(TransferStage::Failed) => Self::refuse(fx, rep, Fault::InFlight),
+            Waiting::Retry(source, rep) => self.retry(key, source, rep, fx),
+            Waiting::Commit(epoch, request, rep) => self.commit(now, epoch, key, request, rep, fx),
+            Waiting::Asked { rep, ids, answer } => self.apply_retry_answer(key, id, rep, ids, answer, fx),
+            direct @ Waiting::Direct { .. } => { self.replay_direct(now, direct, fx); }
         }
     }
 
