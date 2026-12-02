@@ -23,6 +23,8 @@ impl Life {
 
     pub fn accept_upload(&self, epoch: Epoch, item: BatchItem) -> Waiter<LifeReply> { self.transfer_call(epoch, |reply| TransferInput::Accept { epoch, item: Box::new(item), reply }) }
 
+    pub fn accept_upload_direct(&self, epoch: Epoch, item: BatchItem, target: CancelTarget) -> Waiter<LifeReply> { self.transfer_call(epoch, |reply| TransferInput::AcceptDirect { epoch, item: Box::new(item), target, reply }) }
+
     pub fn accept_upload_batch(&self, epoch: Epoch, items: Vec<BatchItem>, joint: Joint) -> Waiter<LifeReply> { self.transfer_call(epoch, |reply| TransferInput::AcceptBatch { epoch, items, joint: Box::new(joint), reply }) }
 
     pub fn cancel_upload(&self, epoch: Epoch, key: CancelTarget) -> Waiter<LifeReply> { self.transfer_call(epoch, |reply| TransferInput::Cancel { key, reply }) }

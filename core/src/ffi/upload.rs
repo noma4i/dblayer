@@ -152,6 +152,16 @@ impl Database {
         Ok(Single { declaration, mutation, source: self.checked_source(&file.source, held)? })
     }
 
+    /// The logical key of an upload on a row: the current member of the singleton relation and the type share the singleton key, any other row its own.
+    async fn upload_target(&self, epoch: u64, model: &str, row: &str, action: &str) -> Result<CancelTarget, DbError> {
+        let asked = model.to_string();
+        let member = self.read_in_epoch(epoch, move |database| Ok(database.db.read(&[asked.as_str()], |reader| reader.singleton_member(&asked))?)).await?;
+        Ok(match member {
+            Some(member) if member == row || row == crate::schema::SINGLETON => CancelTarget::Singleton { singleton: key_of(model, crate::schema::SINGLETON, action), row: key_of(model, &member, action) },
+            _ => CancelTarget::Exact(key_of(model, row, action)),
+        })
+    }
+
     pub(super) fn single_upload(&self, (model, row, action): (&str, &str, &str), single: Single, file: &UploadFile, effects: IntentEffects) -> Result<BatchItem, DbError> {
         let mut variables = file.variables.clone();
         variables.insert("signedId".into(), Value::String(SIGNED_ID_SENTINEL.into()));
@@ -262,7 +272,8 @@ impl Database {
             }
         }).await?;
         let item = this_db.single_upload((&model, row_id.as_str(), &action), single, &file, effects)?;
-        let waiter = this_db.life.accept_upload(epoch, item);
+        let target = this_db.upload_target(epoch, &model, &row_id, &action).await?;
+        let waiter = this_db.life.accept_upload_direct(epoch, item, target);
         let TransferAnswer::Receipt(held) = this_db.transfer_answer(waiter, "upload").await? else { return Err(DbError::Internal { detail: "the owner answered an upload with no receipt".into() }) };
         let value = held.optimistic.as_ref().map(|shown| this_db.wire_of_row(&model, shown)).transpose()?;
         Ok(this_db.transfer_receipt(epoch, model, held, value))
@@ -359,10 +370,7 @@ impl Database {
 
     pub async fn cancel_upload(&self, epoch: u64, model: String, row_id: String, action: String) -> Result<bool, DbError> { let this_db = self.clone(); super::database::on_core(self.scope(), async move {
         let (row, _) = this_db.operation_target(epoch, &model, &row_id, Some(&action), true).await?;
-        let asked = model.clone();
-        let member = this_db.read_in_epoch(epoch, move |database| Ok(database.db.read(&[asked.as_str()], |reader| reader.singleton_member(&asked))?)).await?;
-        let exact = key_of(&model, &row, &action);
-        let target = if member.as_deref() == Some(row.as_str()) { CancelTarget::Singleton { singleton: key_of(&model, crate::schema::SINGLETON, &action), row: exact } } else { CancelTarget::Exact(exact) };
+        let target = if row == crate::schema::SINGLETON { CancelTarget::Exact(key_of(&model, &row, &action)) } else { this_db.upload_target(epoch, &model, &row, &action).await? };
         this_db.cancel_target(epoch, target).await
     }).await? }
 

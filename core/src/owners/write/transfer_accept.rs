@@ -166,8 +166,15 @@ impl TransferState {
         }
     }
 
-    /// `Accept` and `AcceptBatch`: every element is checked before the transaction, the rows of all N elements go in one batch.
-    pub(super) fn accept(&mut self, now: Time, epoch: Epoch, items: Vec<BatchItem>, joint: Option<Joint>, rep: ReplyId, fx: &mut Fx) {
+    /// A direct upload gives way to a queued transfer that nothing has started: no attempt, retry wait, step or final intent, one file of its own.
+    fn queued(transfer: &Transfer) -> bool {
+        transfer.stage == TransferStage::Ready && !transfer.in_flight && !transfer.waiting_retry && transfer.pending_step.is_none() && !transfer.submitted && !transfer.intent_live && !transfer.waits_outbox
+            && transfer.batch_id.is_none() && !transfer.held && !transfer.on_row && transfer.previous.is_none() && transfer.supply_back.is_none() && transfer.removal.is_none() && transfer.commands.is_empty()
+    }
+
+    /// `Accept`, `AcceptDirect` and `AcceptBatch`: every element is checked before the transaction, the rows of all N elements go in one batch.
+    pub(super) fn accept(&mut self, now: Time, epoch: Epoch, items: Vec<BatchItem>, entry: Intake, rep: ReplyId, fx: &mut Fx) {
+        let (joint, direct) = match entry { Intake::Send => (None, None), Intake::Direct(target) => (None, Some(target)), Intake::Batch(joint) => (Some(joint), None) };
         if epoch != self.epoch || self.closing || self.ended {
             return reply(fx, rep, TransferAnswer::Err(if self.closing { Fault::Ended(crate::ffi::EndCause::Closed) } else { Fault::NoSession }));
         }
@@ -183,8 +190,17 @@ impl TransferState {
         if let Some(item) = items.iter().find(|item| !keys.insert(&item.key)) {
             return reply(fx, rep, TransferAnswer::Err(Fault::Rejected(crate::owners::contract::RejectReason::Invalid(format!("the key {} is twice in the call", item.key)))));
         }
-        let old: Vec<_> = items.iter().map(|item| self.open_id(&item.key)).collect();
-        if old.iter().flatten().any(|id| self.transfers.get(id).is_none_or(|transfer| transfer.stage != TransferStage::Failed)) {
+        let old: Vec<_> = match &direct {
+            Some(CancelTarget::Singleton { singleton, row }) => {
+                let (typed, physical) = (self.open_id(singleton), self.open_id(row));
+                if typed.is_some() && physical.is_some() && typed != physical {
+                    return reply(fx, rep, TransferAnswer::Err(Fault::InFlight));
+                }
+                vec![typed.or(physical)]
+            }
+            _ => items.iter().map(|item| self.open_id(&item.key)).collect(),
+        };
+        if old.iter().flatten().any(|id| self.transfers.get(id).is_none_or(|transfer| transfer.stage != TransferStage::Failed && !(direct.is_some() && Self::queued(transfer)))) {
             return reply(fx, rep, TransferAnswer::Err(Fault::InFlight));
         }
         let ids: Vec<TransferId> = items.into_iter().map(|item| {
@@ -192,9 +208,10 @@ impl TransferState {
         }).collect();
         for (&id, old) in ids.iter().zip(old) {
             if let Some(old) = old {
+                let stage = self.stage_of(old).unwrap_or(TransferStage::Failed);
                 self.replacements.insert(id, (old, None));
                 self.remove_with(old, Removal::Discarded, fx);
-                if let Some(transfer) = self.transfers.get_mut(&old) { transfer.prior = Some(TransferStage::Failed); }
+                if let Some(transfer) = self.transfers.get_mut(&old) { transfer.prior = Some(stage); }
             }
         }
         match (group, joint) {
@@ -221,7 +238,7 @@ impl TransferState {
     }
 
     /// `Reserving x OpReserved`: the batch of the acceptance writes the optimistic effects under the reserved `op_id`s. An answer of a transfer that is not `Reserving` is foreign.
-    pub(super) fn op_reserved(&mut self, target: ReserveTarget, result: Result<u64, Fault>, fx: &mut Fx) {
+    pub(super) fn op_reserved(&mut self, now: Time, target: ReserveTarget, result: Result<u64, Fault>, fx: &mut Fx) {
         let group = match target {
             ReserveTarget::Transfer(id) if self.stage_of(id) == Some(TransferStage::Reserving) && self.transfers.get(&id).is_some_and(|transfer| transfer.op_id.is_none()) => self.group_of(id),
             ReserveTarget::Group(id) if self.groups.get(&id).is_some_and(|group| group.op_id.is_none() && group.ids.iter().any(|member| self.stage_of(*member) == Some(TransferStage::Reserving))) => Some(id),
@@ -243,6 +260,7 @@ impl TransferState {
                 }
             }
             Err(fault) => {
+                let resumes = !matches!(fault, Fault::NoSession | Fault::Ended(_));
                 let group_reply = group.and_then(|group| self.groups.get_mut(&group).and_then(|group| group.reply.take()));
                 let own = ids.first().and_then(|id| self.transfers.get_mut(id)).and_then(|transfer| transfer.accept_reply.take());
                 for member in ids {
@@ -252,6 +270,7 @@ impl TransferState {
                 if let Some(rep) = own.or(group_reply) {
                     reply(fx, rep, TransferAnswer::Err(fault));
                 }
+                if resumes { self.start_in_order(now, fx); }
             }
         }
     }
@@ -296,7 +315,8 @@ impl TransferState {
     }
 
     /// `Accepting x Rejected`: no receipt, nothing is accepted.
-    pub(super) fn accepting_rejected(&mut self, ids: &[TransferId], reason: RejectReason, fx: &mut Fx) {
+    pub(super) fn accepting_rejected(&mut self, now: Time, ids: &[TransferId], reason: RejectReason, fx: &mut Fx) {
+        let resumes = !self.closing && !matches!(reason, RejectReason::Closed | RejectReason::NoSession);
         let fault = if self.closing { Fault::Ended(crate::ffi::EndCause::Closed) } else { Fault::of_reject(reason) };
         for &id in ids {
             let Some(transfer) = self.transfers.get_mut(&id) else { continue };
@@ -306,6 +326,7 @@ impl TransferState {
             }
         }
         for &id in ids { self.drop_transfer(id, fx); }
+        if resumes { self.start_in_order(now, fx); }
     }
 
     fn group_of(&self, id: TransferId) -> Option<u64> { self.transfers.get(&id).and_then(|transfer| transfer.batch_id) }

@@ -247,14 +247,13 @@ impl TransferState {
         }
     }
 
-    /// The replacement of `new` does not happen: the replaced transfer is `Failed` again and Outbox ends the replacement.
+    /// The replacement of `new` does not happen: the replaced transfer returns to the stage it had before (`Ready` or `Failed`) and Outbox ends the replacement.
     pub(super) fn restore_replaced(&mut self, new: TransferId, fx: &mut Fx) -> Option<TransferId> {
         let (old, _) = self.replacements.remove(&new)?;
         let waiting = self.transfers.get_mut(&new).map(|transfer| std::mem::take(&mut transfer.commands)).unwrap_or_default();
         if let Some(transfer) = self.transfers.get_mut(&old) {
-            transfer.stage = TransferStage::Failed;
+            transfer.stage = transfer.prior.take().unwrap_or(TransferStage::Failed);
             transfer.removal = None;
-            transfer.prior = None;
             if !waiting.is_empty() {
                 transfer.commands.extend(waiting);
                 self.removal_pending.insert(old);
@@ -276,7 +275,7 @@ impl TransferState {
             let replacements: Vec<_> = ids.iter().filter_map(|id| self.replacements.get(id).cloned()).collect();
             for (old, operation) in replacements {
                 let Some(transfer) = self.transfers.get(&old) else { continue };
-                if transfer.stage != TransferStage::Removing || transfer.prior != Some(TransferStage::Failed) { continue; }
+                if transfer.stage != TransferStage::Removing || transfer.prior.is_none() { continue; }
                 prefix.push(Self::remove_upload(transfer));
                 if transfer.restore_element.is_some() { prefix.push(Self::shown_op(transfer, Shown::Gone)); }
                 if let Some(op_id) = transfer.op_id.filter(|_| transfer.has_operation) { prefix.push(StoreOp::RollBack { op_id }); }
@@ -975,7 +974,7 @@ impl TransferState {
             (RejectReason::Invalid(_), _) | (RejectReason::NoSession | RejectReason::Closed | RejectReason::Storage(_), _) => {}
         }
         match (stage, storage) {
-            (Some(TransferStage::Accepting), _) => self.accepting_rejected(&pending.ids, rejected.reason, fx),
+            (Some(TransferStage::Accepting), _) => self.accepting_rejected(now, &pending.ids, rejected.reason, fx),
             (Some(TransferStage::Removing), _) => self.removing_rejected(now, pending.kind, &pending.ids, rejected.reason, fx),
             (Some(TransferStage::PersistingRetry), Some(_)) => self.retry_rejected(pending.ids[0], rejected.reason, fx),
             (Some(TransferStage::PersistingBatchIntent), Some(_)) => self.storage_retry_batch(pending.kind, &pending.ids, fx),
@@ -1011,7 +1010,7 @@ impl TransferState {
     }
 
     fn handle(&mut self, now: Time, input: TransferInput, fx: &mut Fx) {
-        if let (Some(error), TransferInput::Accept { reply: id, .. } | TransferInput::AcceptBatch { reply: id, .. } | TransferInput::Cancel { reply: id, .. } | TransferInput::SupplySource { reply: id, .. } | TransferInput::Commit { reply: id, .. } | TransferInput::StagedDimensions { reply: id, .. } | TransferInput::SourceFailed { reply: id, .. } | TransferInput::Discard { reply: id, .. } | TransferInput::Retry { reply: id, .. } | TransferInput::SelectRow { reply: id, .. }) = (&self.queue_error, &input) {
+        if let (Some(error), TransferInput::Accept { reply: id, .. } | TransferInput::AcceptDirect { reply: id, .. } | TransferInput::AcceptBatch { reply: id, .. } | TransferInput::Cancel { reply: id, .. } | TransferInput::SupplySource { reply: id, .. } | TransferInput::Commit { reply: id, .. } | TransferInput::StagedDimensions { reply: id, .. } | TransferInput::SourceFailed { reply: id, .. } | TransferInput::Discard { reply: id, .. } | TransferInput::Retry { reply: id, .. } | TransferInput::SelectRow { reply: id, .. }) = (&self.queue_error, &input) {
             return reply(fx, *id, TransferAnswer::Err(Fault::Rejected(RejectReason::Storage(error.clone()))));
         }
         match input {
@@ -1029,8 +1028,9 @@ impl TransferState {
                 let batch = self.send_batch(vec![StoreOp::PreparedCacheRemove { source_sha256, prepare_sha256 }], fx);
                 self.forget_batches.insert(batch, id);
             }
-            TransferInput::Accept { epoch, item, reply } => self.accept(now, epoch, vec![*item], None, reply, fx),
-            TransferInput::AcceptBatch { epoch, items, joint, reply } => self.accept(now, epoch, items, Some(*joint), reply, fx),
+            TransferInput::Accept { epoch, item, reply } => self.accept(now, epoch, vec![*item], Intake::Send, reply, fx),
+            TransferInput::AcceptDirect { epoch, item, target, reply } => self.accept(now, epoch, vec![*item], Intake::Direct(target), reply, fx),
+            TransferInput::AcceptBatch { epoch, items, joint, reply } => self.accept(now, epoch, items, Intake::Batch(*joint), reply, fx),
             TransferInput::Restored { .. } | TransferInput::RestoreFailed { .. } | TransferInput::ReservedFloor { .. } => {}
             TransferInput::AliasFacts { swaps } => self.swap_keys(swaps),
             TransferInput::AliasesRestored { aliases } => self.aliases = super::alias_map::AliasMap::restored(aliases),
@@ -1043,11 +1043,11 @@ impl TransferState {
             TransferInput::StagedPromoted { transfer_id } => self.staged_promoted(now, transfer_id, fx),
             TransferInput::StepAnswer { request_id, outcome } => self.held_step_answered(now, request_id, outcome, fx),
             TransferInput::StagedPromoteFailed { transfer_id, detail } => self.staged_promote_failed(now, transfer_id, detail, fx),
-            TransferInput::OpReserved { target, result } => self.op_reserved(target, result, fx),
+            TransferInput::OpReserved { target, result } => self.op_reserved(now, target, result, fx),
             TransferInput::ReplacementReserved { target, result } => {
                 let (result, operation) = match result { Ok((id, operation)) => (Ok(id), operation), Err(fault) => (Err(fault), None) };
                 if let ReserveTarget::Transfer(id) = target { if let Some(entry) = self.replacements.get_mut(&id) { entry.1 = operation; } }
-                self.op_reserved(target, result, fx);
+                self.op_reserved(now, target, result, fx);
             }
             TransferInput::StepOk { transfer_id, attempt_id, part, upload_id, etag } => self.step_ok(now, transfer_id, attempt_id, part, upload_id, etag, fx),
             #[cfg(test)]
@@ -1172,11 +1172,11 @@ impl TransferState {
         *self = kept;
     }
 
-    fn in_epoch(input: &TransferInput, epoch: Epoch) -> bool { matches!(input, TransferInput::Accept { epoch: found, .. } | TransferInput::AcceptBatch { epoch: found, .. } | TransferInput::ForgetPrepared { epoch: found, .. } if *found == epoch) }
+    fn in_epoch(input: &TransferInput, epoch: Epoch) -> bool { matches!(input, TransferInput::Accept { epoch: found, .. } | TransferInput::AcceptDirect { epoch: found, .. } | TransferInput::AcceptBatch { epoch: found, .. } | TransferInput::ForgetPrepared { epoch: found, .. } if *found == epoch) }
 
     fn is_call(input: &TransferInput, epoch: Epoch) -> bool {
         match input {
-            TransferInput::Accept { .. } | TransferInput::AcceptBatch { .. } | TransferInput::ForgetPrepared { .. } => Self::in_epoch(input, epoch),
+            TransferInput::Accept { .. } | TransferInput::AcceptDirect { .. } | TransferInput::AcceptBatch { .. } | TransferInput::ForgetPrepared { .. } => Self::in_epoch(input, epoch),
             _ => matches!(input, TransferInput::Cancel { .. } | TransferInput::SupplySource { .. } | TransferInput::Commit { .. } | TransferInput::StagedDimensions { .. } | TransferInput::SourceFailed { .. } | TransferInput::Retry { .. } | TransferInput::Discard { .. } | TransferInput::SelectRow { .. } | TransferInput::Outcome { .. } | TransferInput::MutationOutcome { .. } | TransferInput::MutationOutcomes { .. }),
         }
     }
@@ -1196,7 +1196,7 @@ impl TransferState {
 
     /// `Restored`: the accepts replay, the other calls on the keys of the base wait for `RestoreReady`.
     pub(super) fn replay_held_accepts(&mut self, now: Time, fx: &mut Fx) {
-        let first_other = self.held.iter().position(|input| !matches!(input, TransferInput::Accept { .. } | TransferInput::AcceptBatch { .. })).unwrap_or(self.held.len());
+        let first_other = self.held.iter().position(|input| !matches!(input, TransferInput::Accept { .. } | TransferInput::AcceptDirect { .. } | TransferInput::AcceptBatch { .. })).unwrap_or(self.held.len());
         let accepts: Vec<_> = self.held.drain(..first_other).collect();
         for input in accepts { self.handle(now, input, fx); }
     }
@@ -1217,7 +1217,7 @@ impl TransferState {
         let fault = Fault::Ended(cause.clone());
         for input in std::mem::take(&mut self.held) {
             match input {
-                TransferInput::Accept { reply: id, .. } | TransferInput::AcceptBatch { reply: id, .. } | TransferInput::ForgetPrepared { reply: id, .. } | TransferInput::Cancel { reply: id, .. } | TransferInput::SupplySource { reply: id, .. } | TransferInput::Commit { reply: id, .. } | TransferInput::StagedDimensions { reply: id, .. } | TransferInput::SourceFailed { reply: id, .. } | TransferInput::Retry { reply: id, .. } | TransferInput::Discard { reply: id, .. } | TransferInput::SelectRow { reply: id, .. } => reply(fx, id, TransferAnswer::Err(fault.clone())),
+                TransferInput::Accept { reply: id, .. } | TransferInput::AcceptDirect { reply: id, .. } | TransferInput::AcceptBatch { reply: id, .. } | TransferInput::ForgetPrepared { reply: id, .. } | TransferInput::Cancel { reply: id, .. } | TransferInput::SupplySource { reply: id, .. } | TransferInput::Commit { reply: id, .. } | TransferInput::StagedDimensions { reply: id, .. } | TransferInput::SourceFailed { reply: id, .. } | TransferInput::Retry { reply: id, .. } | TransferInput::Discard { reply: id, .. } | TransferInput::SelectRow { reply: id, .. } => reply(fx, id, TransferAnswer::Err(fault.clone())),
                 TransferInput::Outcome { reply: id, .. } => reply(fx, id, TransferAnswer::Outcome(OutboxOutcome::Ended(cause.clone()), None)),
                 _ => {}
             }

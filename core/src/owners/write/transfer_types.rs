@@ -22,7 +22,7 @@ pub(super) const RETRY_TIMER: u64 = 1 << 32;
 
 pub type Key = String;
 
-/// What a cancellation addresses: one exact key, or the singleton key of the type ahead of the key of the current singleton row.
+/// What a cancellation or a direct upload addresses: one exact key, or the singleton key of the type ahead of the key of the current singleton row.
 #[derive(Clone, Debug)]
 pub enum CancelTarget { Exact(Key), Singleton { singleton: Key, row: Key } }
 
@@ -30,6 +30,9 @@ impl From<Key> for CancelTarget { fn from(key: Key) -> Self { Self::Exact(key) }
 
 impl From<&str> for CancelTarget { fn from(key: &str) -> Self { Self::Exact(key.to_string()) } }
 pub type TransferId = u64;
+
+/// How a call enters the acceptance: one element, one element that replaces a queued or failed upload of its logical key, or the elements of a batch.
+pub enum Intake { Send, Direct(CancelTarget), Batch(Joint) }
 pub use crate::owners::session::AttemptId;
 pub type CycleId = u64;
 pub use crate::owners::read::deliveries::StreamId;
@@ -323,6 +326,8 @@ pub enum TransferInput {
     PreparedLookup { source_sha256: String, prepare_sha256: String, reply: ReplyId, found: bool },
     Accept { epoch: Epoch, item: Box<BatchItem>, reply: ReplyId },
     AcceptBatch { epoch: Epoch, items: Vec<BatchItem>, joint: Box<Joint>, reply: ReplyId },
+    /// A direct upload: `target` names the logical key whose open transfer a queued or failed one gives way to.
+    AcceptDirect { epoch: Epoch, item: Box<BatchItem>, target: CancelTarget, reply: ReplyId },
     Restored { uploads: Vec<StoredTransfer>, outcomes: TransferOutcomes, orphans: Vec<(String, String)>, batches: BTreeMap<u64, StoredGroup>, held_orphan: Option<String> },
     ReservedFloor { transfer_id: TransferId },
     /// The rows of the Store that got a server id: the keys of the transfers of those rows follow, the asked temporary id keeps finding them.
@@ -942,6 +947,7 @@ impl TransferState {
         let key = |key: Key| self.aliases.canonical_key(&key);
         match input {
             TransferInput::Accept { epoch, mut item, reply } => { item.key = key(item.key); TransferInput::Accept { epoch, item, reply } }
+            TransferInput::AcceptDirect { epoch, mut item, target, reply } => { item.key = key(item.key); TransferInput::AcceptDirect { epoch, item, target: match target { CancelTarget::Exact(exact) => CancelTarget::Exact(key(exact)), CancelTarget::Singleton { singleton, row } => CancelTarget::Singleton { singleton: key(singleton), row: key(row) } }, reply } }
             TransferInput::AcceptBatch { epoch, mut items, joint, reply } => { for item in &mut items { item.key = key(std::mem::take(&mut item.key)); } TransferInput::AcceptBatch { epoch, items, joint, reply } }
             TransferInput::StatusInterestPlus { key: asked, stream_id, generation } => TransferInput::StatusInterestPlus { key: key(asked), stream_id, generation },
             TransferInput::StatusInterestMinus { key: asked, stream_id } => TransferInput::StatusInterestMinus { key: key(asked), stream_id },
