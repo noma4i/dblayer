@@ -173,6 +173,7 @@ impl OutboxState {
                 OutboxInput::RetryTransfer { uploads, .. } => self.retry_transfer_answer(uploads.into_iter().map(|row| (row.transfer_id, row.cycle_id)).collect(), Err(fault.clone()), fx),
                 OutboxInput::Outcome { reply, .. } => Self::reply(fx, reply, OutboxAnswer::Outcome(OutboxOutcome::Ended(cause.clone()))),
                 OutboxInput::ReserveOp { target, .. } => self.opened(fx, target, Err(fault.clone())),
+                OutboxInput::ReserveActiveReplacement { target, .. } => self.replaced(fx, target, Err(fault.clone())),
                 OutboxInput::ReserveReplacement { target, .. } => if let Some(transfer) = self.peers.transfer { fx.push(Effect::Send(crate::runtime::Outbound::new(transfer, super::transfer::TransferInput::ReplacementReserved { target, result: Err(fault.clone()) }))); },
                 _ => {}
             }
@@ -190,7 +191,7 @@ impl OutboxState {
                 }
             }
             OutboxInput::ReservedFloor { op_id } => self.next_op = self.next_op.max(op_id + 1),
-            held @ (OutboxInput::CloudRowsErased { .. } | OutboxInput::ReserveOp { .. } | OutboxInput::ReserveReplacement { .. } | OutboxInput::FinishReplacement { .. } | OutboxInput::SubmitReserved { .. } | OutboxInput::RowRemoved { .. } | OutboxInput::AliasFacts { .. }) => self.held.push(held),
+            held @ (OutboxInput::CloudRowsErased { .. } | OutboxInput::ReserveOp { .. } | OutboxInput::ReserveReplacement { .. } | OutboxInput::ReserveActiveReplacement { .. } | OutboxInput::FinishReplacement { .. } | OutboxInput::SubmitReserved { .. } | OutboxInput::RowRemoved { .. } | OutboxInput::AliasFacts { .. }) => self.held.push(held),
             held @ (OutboxInput::Retry { .. } | OutboxInput::RetryTransfer { .. } | OutboxInput::Discard { .. } | OutboxInput::DiscardTransfer { .. } | OutboxInput::Outcome { .. }) => self.held.push(held),
             OutboxInput::Online(Online(on)) => self.online = Some(on),
             OutboxInput::EpochStarted(started) => {

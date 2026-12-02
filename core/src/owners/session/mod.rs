@@ -233,6 +233,8 @@ pub enum SessionEffect {
     ResumeReply { id: ReplyId, answer: Result<Option<String>, SessionError> },
     ExecutorFailed,
     Answer { author: AuthorId, req_id: RequestId, outcome: AuthorOutcome },
+    /// The single answer to a `Withdraw`: `withdrawn` is true only when the request was removed before its pair existed.
+    Withdrawn { epoch: Epoch, op_id: u64, req_id: RequestId, transfer: u64, withdrawn: bool },
     Drained(Drained),
 }
 
@@ -248,6 +250,8 @@ pub enum SessionInput {
     Cancel { req_id: RequestId },
     /// The author gives up the outcome of its request: a held pair goes on with no author.
     Release { req_id: RequestId },
+    /// Outbox asks to take back the `Mutate` of its operation `op_id` before the pair is written for the reservation of `transfer`: the answer is `SessionEffect::Withdrawn` carrying the same identity.
+    Withdraw { epoch: Epoch, op_id: u64, req_id: RequestId, transfer: u64 },
     CredentialGenerated { secret_op_id: SecretOpId, credential: Digest },
     SecretStored { secret_op_id: SecretOpId, ok: bool },
     SecretCleared { secret_op_id: SecretOpId, ok: bool },

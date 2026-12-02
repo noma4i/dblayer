@@ -61,6 +61,7 @@ impl OutboxState {
     /// The outcome of an attempt that did not answer: its cause replaces the kept one in memory and, when it differs from the row, in a Store batch before the wait of the Backoff.
     pub(super) fn transport_failed(&mut self, now: u64, op_id: OpId, temporary: bool, cause: Option<crate::value::sync::FailureKind>, fx: &mut Effects<Outbox>) {
         if self.removed.contains(&op_id) { return; }
+        self.protect_request(op_id, fx);
         if self.stage_of(op_id) != Some(Stage::Sending) {
             return;
         }
@@ -95,6 +96,7 @@ impl OutboxState {
         if self.removed.contains(&op_id) {
             return self.remove_row_operation(op_id, fx);
         }
+        if self.reserved(op_id) { return; }
         if self.stage_of(op_id) == Some(Stage::Sending) && !self.ops[&op_id].waiting_retry {
             return;
         }
@@ -243,7 +245,7 @@ impl OutboxState {
     pub(super) fn defers_discard(stage: Stage) -> bool { matches!(stage, Stage::Submitting | Stage::PersistingAttempt | Stage::MarkingFailed | Stage::MarkingRetry) }
 
     pub(super) fn discard_op(&mut self, op_id: OpId, reply: ReplyId, fx: &mut Effects<Outbox>) {
-        if self.replacements.values().any(|old| *old == Some(op_id)) { return Self::reply(fx, reply, OutboxAnswer::Err(Fault::InFlight)); }
+        if self.replacements.values().any(|old| *old == Some(op_id)) || self.active.values().any(|active| active.op_id == op_id) { return Self::reply(fx, reply, OutboxAnswer::Err(Fault::InFlight)); }
         match self.ops[&op_id].stage {
             Stage::Submitting | Stage::PersistingAttempt | Stage::MarkingFailed | Stage::MarkingRetry => self.discard_waiting.push((op_id, reply, Held::Discard)),
             Stage::Sending | Stage::Landing | Stage::WaitingDeclaration => Self::reply(fx, reply, OutboxAnswer::Err(Fault::InFlight)),
@@ -307,6 +309,7 @@ impl OutboxState {
                     continue;
                 }
             }
+            self.protect_request(op_id, fx);
             self.removed.insert(op_id);
             self.waiting.remove(&op_id);
             self.remove_row_operation(op_id, fx);
@@ -378,8 +381,11 @@ impl OutboxState {
         for input in deferred { self.handle(now, input, fx); }
     }
 
+    /// The replacement batch of Transfer owns the intent of a proven reservation: no other write removes it meanwhile.
+    pub(super) fn reserved(&self, op_id: OpId) -> bool { self.active.values().any(|active| active.op_id == op_id && active.proven) }
+
     pub(super) fn remove_row_operation(&mut self, op_id: OpId, fx: &mut Effects<Outbox>) {
-        if self.removing.contains(&op_id) || self.batches.values().any(|batch| matches!(batch, super::outbox::Batch::Operation { op_id: id, kind } if *id == op_id && *kind != CommitKind::Cause)) { return; }
+        if self.reserved(op_id) || self.removing.contains(&op_id) || self.batches.values().any(|batch| matches!(batch, super::outbox::Batch::Operation { op_id: id, kind } if *id == op_id && *kind != CommitKind::Cause)) { return; }
         self.removing.insert(op_id);
         self.store(op_id, CommitKind::RemoveRow, fx);
     }
@@ -481,7 +487,9 @@ impl OutboxState {
     pub(super) fn finish_replacement(&mut self, now: u64, target: ReserveTarget, committed: bool, fx: &mut Effects<Outbox>) {
         let ReserveTarget::Transfer(id) = target else { return };
         let Some(Some(old)) = self.replacements.remove(&id) else { return };
+        let active = self.active.remove(&id);
         if committed {
+            self.removed.remove(&old);
             if let Some(operation) = self.ops.get_mut(&old) {
                 if operation.pending_owned || operation.pair_in_flight {
                     operation.pending_owned = false;
@@ -490,9 +498,94 @@ impl OutboxState {
                 }
             }
             self.finish(now, old, OutboxOutcome::Discarded, true, fx);
+        } else if self.removed.contains(&old) {
+            self.remove_row_operation(old, fx);
+        } else if let Some(active) = active {
+            self.restore_active(now, active, fx);
         } else if let Some(operation) = self.ops.get_mut(&old) {
             operation.stage = Stage::Failed;
         }
+    }
+
+    pub(super) fn replaced(&self, fx: &mut Effects<Outbox>, target: ReserveTarget, result: Result<(OpId, Option<ReplacementOperation>), Fault>) {
+        if let Some(transfer) = self.peers.transfer {
+            fx.push(Effect::Send(Outbound::new(transfer, super::transfer::TransferInput::ReplacementReserved { target, result })));
+        }
+    }
+
+    /// What `restore` of an active reservation allows: a queued operation nothing left for, or a request sent and not yet answered. Anything else is protected.
+    fn active_restore(&self, op_id: OpId) -> Result<Restore, Fault> {
+        let Some(operation) = self.ops.get(&op_id) else { return Err(Fault::NotFound) };
+        let held = self.replacements.values().any(|old| *old == Some(op_id)) || self.active.values().any(|active| active.op_id == op_id) || self.waiting.contains_key(&op_id) || self.deferred.contains(&op_id) || self.removed.contains(&op_id);
+        if held || matches!(operation.op.origin, OpSource::TransferGroup { .. }) || operation.pending_owned || operation.waiting_retry || operation.path_bounced { return Err(Fault::InFlight); }
+        match operation.stage {
+            Stage::Queued if !operation.sent && !operation.pair_in_flight => Ok(Restore::Queued),
+            Stage::Sending if operation.sent && operation.pair_in_flight => Ok(Restore::Sent),
+            _ => Err(Fault::InFlight),
+        }
+    }
+
+    pub(super) fn reserve_active_replacement(&mut self, epoch: Epoch, target: ReserveTarget, (transfer_id, cycle_id): (u64, u64), fx: &mut Effects<Outbox>) {
+        let ReserveTarget::Transfer(new_id) = target else { return self.replaced(fx, target, Err(Fault::Invalid)) };
+        let found = if epoch != self.epoch || self.ended { Err(Fault::NoSession) } else { self.open_for_transfer(transfer_id, cycle_id).ok_or(Fault::NotFound) };
+        let (op_id, restore) = match found.and_then(|op_id| self.active_restore(op_id).map(|restore| (op_id, restore))) {
+            Ok(found) => found,
+            Err(fault) => return self.replaced(fx, target, Err(fault)),
+        };
+        let request_id = self.ops[&op_id].request_id;
+        if restore == Restore::Sent && self.peers.session.is_none() { return self.replaced(fx, target, Err(Fault::NoSession)); }
+        self.active.insert(new_id, ActiveReplacement { op_id, request_id, restore, proven: false });
+        match (restore, self.peers.session) {
+            (Restore::Sent, Some(session)) => fx.push(Effect::Send(Outbound::new(session, SessionInput::Withdraw { epoch, op_id, req_id: request_id, transfer: new_id }))),
+            _ => self.reservation_proven(new_id, target, fx),
+        }
+    }
+
+    /// The old request cannot be written or sent any more: the operation waits for the replacement commit and Transfer gets its reservation.
+    fn reservation_proven(&mut self, new_id: u64, target: ReserveTarget, fx: &mut Effects<Outbox>) {
+        let Some(active) = self.active.get_mut(&new_id) else { return };
+        active.proven = true;
+        let (op_id, request_id) = (active.op_id, active.request_id);
+        if let Some(operation) = self.ops.get_mut(&op_id) {
+            operation.stage = Stage::RollingBack(Why::Discarded);
+            operation.pair_in_flight = false;
+        }
+        self.replacements.insert(new_id, Some(op_id));
+        let reserved = self.next_op;
+        self.next_op += 1;
+        self.replaced(fx, target, Ok((reserved, Some(ReplacementOperation { op_id, request_id, release_pending: false }))));
+    }
+
+    /// `Withdrawn`: a proven withdrawal of a request that is still waiting for its answer gives the reservation, any other result protects the old request.
+    pub(super) fn withdrawn(&mut self, epoch: Epoch, (op_id, req_id, new_id): (OpId, RequestId, u64), withdrawn: bool, fx: &mut Effects<Outbox>) {
+        if epoch != self.epoch || !self.active.get(&new_id).is_some_and(|active| active.op_id == op_id && active.request_id == req_id && !active.proven) { return; }
+        let live = self.ops.get(&op_id).is_some_and(|operation| operation.stage == Stage::Sending && operation.pair_in_flight);
+        if withdrawn && live { return self.reservation_proven(new_id, ReserveTarget::Transfer(new_id), fx); }
+        self.active.remove(&new_id);
+        self.replaced(fx, ReserveTarget::Transfer(new_id), Err(Fault::InFlight));
+    }
+
+    /// An ordinary result of the request came before the answer of Session: the pair exists, the old request stays with its author.
+    pub(super) fn protect_request(&mut self, op_id: OpId, fx: &mut Effects<Outbox>) {
+        let Some(new_id) = self.active.iter().find(|(_, active)| active.op_id == op_id && !active.proven).map(|(id, _)| *id) else { return };
+        self.active.remove(&new_id);
+        self.replaced(fx, ReserveTarget::Transfer(new_id), Err(Fault::InFlight));
+    }
+
+    pub(super) fn end_withdrawals(&mut self, cause: crate::ffi::EndCause, fx: &mut Effects<Outbox>) {
+        let waiting: Vec<u64> = self.active.iter().filter(|(_, active)| !active.proven).map(|(id, _)| *id).collect();
+        for new_id in waiting {
+            self.active.remove(&new_id);
+            self.replaced(fx, ReserveTarget::Transfer(new_id), Err(Fault::Ended(cause.clone())));
+        }
+    }
+
+    /// The replacement commit was refused: the old operation is queued as before the reservation and its original request goes out again through the normal drain.
+    fn restore_active(&mut self, now: u64, active: ActiveReplacement, fx: &mut Effects<Outbox>) {
+        let Some(operation) = self.ops.get_mut(&active.op_id) else { return };
+        operation.stage = Stage::Queued;
+        if active.restore == Restore::Sent { operation.attempt_unsent = true; }
+        self.drain(now, fx);
     }
 
     pub(super) fn opened(&self, fx: &mut Effects<Outbox>, target: ReserveTarget, result: Result<OpId, Fault>) {
@@ -542,6 +635,7 @@ impl OutboxState {
         use crate::owners::session::AuthorOutcome;
         let Some(op_id) = self.ops.values().find(|operation| operation.request_id == req_id && (operation.stage == Stage::Sending || (operation.stage == Stage::Failed && operation.pending_owned))).map(|operation| operation.op_id) else { return };
         if self.removed.contains(&op_id) { return; }
+        self.protect_request(op_id, fx);
         if self.stage_of(op_id) == Some(Stage::Failed) { return self.failed_pair_answered(now, op_id, outcome, fx); }
         if let Some(operation) = self.ops.get_mut(&op_id) {
             operation.pair_in_flight = false;

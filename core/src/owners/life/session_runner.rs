@@ -408,6 +408,7 @@ impl EffectRunner<SessionCalls> for SessionRunner {
             SessionEffect::Answer { author, req_id, outcome } => {
                 self.wiring.answer_author(author, req_id, outcome);
             }
+            SessionEffect::Withdrawn { epoch, op_id, req_id, transfer, withdrawn } => self.wiring.to_outbox(crate::owners::write::outbox::OutboxInput::Withdrawn { epoch, op_id, req_id, transfer, withdrawn }),
             SessionEffect::Drained(drained) => self.wiring.to_lifecycle(LifecycleInput::Drained(drained)),
         }
     }

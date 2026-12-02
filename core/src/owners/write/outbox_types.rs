@@ -56,6 +56,22 @@ pub struct ReplacementOperation {
     pub release_pending: bool,
 }
 
+/// What the old operation was when an active reservation took it: a rejected replacement puts it back to this.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Restore {
+    Queued,
+    Sent,
+}
+
+/// The reservation of an operation that is not `Failed`: `proven` is set once the old request cannot be written or sent any more.
+#[derive(Clone, Debug)]
+pub(super) struct ActiveReplacement {
+    pub(super) op_id: OpId,
+    pub(super) request_id: RequestId,
+    pub(super) restore: Restore,
+    pub(super) proven: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OpSource {
     Api,
@@ -209,6 +225,10 @@ pub enum OutboxInput {
     /// Transfer asks for the `op_id` of the optimistic effects it writes with the acceptance (`out_reserve_op`).
     ReserveOp { epoch: Epoch, target: ReserveTarget },
     ReserveReplacement { epoch: Epoch, target: ReserveTarget, transfer_id: u64, cycle_id: u64 },
+    /// `ReserveReplacement` of an operation that waits or is sent: Outbox gives the reservation only after Session proves the request is withdrawn.
+    ReserveActiveReplacement { epoch: Epoch, target: ReserveTarget, transfer_id: u64, cycle_id: u64 },
+    /// The single answer of Session to the withdrawal of `req_id` of the operation `op_id` for the reservation of `transfer`.
+    Withdrawn { epoch: Epoch, op_id: OpId, req_id: RequestId, transfer: u64, withdrawn: bool },
     FinishReplacement { target: ReserveTarget, committed: bool },
     /// The final mutation of a transfer whose intent the batch of Transfer wrote under `op_id` (`out_submit_intent_written`).
     /// `created_at` = the time Transfer wrote into the intent of the operation.

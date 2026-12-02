@@ -63,6 +63,7 @@ impl SessionState {
                 SessionInput::SessionResume { reply: id } => fx.push(SessionEffect::ResumeReply { id, answer: Err(SessionError::Closed) }),
                 SessionInput::Mutate { author, req_id, .. } => author_error(fx, author, req_id, ErrorClass::Permanent, SessionError::Closed),
                 SessionInput::HttpFailed { .. } => fx.push(SessionEffect::ExecutorFailed),
+                SessionInput::Withdraw { epoch, op_id, req_id, transfer } => fx.push(SessionEffect::Withdrawn { epoch, op_id, req_id, transfer, withdrawn: false }),
                 _ => {}
             }
             return;
@@ -197,6 +198,10 @@ impl SessionState {
                 }
             }
             SessionInput::Release { req_id } => self.release(phase, req_id, fx),
+            SessionInput::Withdraw { epoch, op_id, req_id, transfer } => {
+                let withdrawn = self.withdraw(phase, epoch, op_id, req_id, fx);
+                fx.push(SessionEffect::Withdrawn { epoch, op_id, req_id, transfer, withdrawn });
+            }
             SessionInput::EpochEnded(EpochEnded { epoch, cause }) => {
                 if epoch != self.epoch { self.phase = phase; return; }
                 if cause == Cause::Close { self.phase = phase; return; }
@@ -259,6 +264,32 @@ impl SessionState {
                 self.phase = SessionPhase::Idle;
             }
             phase => self.phase = phase,
+        }
+    }
+
+    /// A matching queued request leaves the queue and a matching seal ends: nothing was written, no author hears an outcome. A pair that exists or may exist stays with its author.
+    fn withdraw(&mut self, phase: SessionPhase, epoch: Epoch, op_id: u64, req_id: RequestId, fx: &mut Vec<SessionEffect>) -> bool {
+        let ours = |author: Option<AuthorId>, owner: &Option<MutateOwner>, id: RequestId| {
+            id == req_id && author == Some(OUTBOX_AUTHOR) && matches!(owner, Some(MutateOwner::Operation { seq }) if u64::try_from(*seq) == Ok(op_id))
+        };
+        if self.admission(Some(epoch)).is_some() {
+            self.phase = phase;
+            return false;
+        }
+        if let Some(at) = self.queue.iter().position(|queued| matches!(queued, Queued::Mutate { author, owner, req_id: id, .. } if ours(Some(*author), owner, *id))) {
+            self.phase = phase;
+            self.queue.remove(at);
+            return true;
+        }
+        match phase {
+            SessionPhase::Sealing { pending, .. } if ours(pending.author, &pending.owner, pending.request_id) => {
+                self.idle(fx);
+                true
+            }
+            phase => {
+                self.phase = phase;
+                false
+            }
         }
     }
 

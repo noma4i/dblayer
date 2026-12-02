@@ -72,6 +72,7 @@ pub struct OutboxState {
     pub(super) confirmed_discards: BTreeMap<OpId, (u64, String)>,
     pub(super) transfer_discards: BTreeMap<OpId, (u64, u64)>,
     pub(super) replacements: BTreeMap<u64, Option<OpId>>,
+    pub(super) active: BTreeMap<u64, ActiveReplacement>,
     pub(super) ephemeral: BTreeMap<String, Time>,
     pub(super) expiry: BTreeMap<(String, String), (ScheduleId, u64)>,
     pub(super) resets: BTreeMap<(String, String, String), (ScheduleId, u64)>,
@@ -133,6 +134,7 @@ impl OutboxState {
             confirmed_discards: BTreeMap::new(),
             transfer_discards: BTreeMap::new(),
             replacements: BTreeMap::new(),
+            active: BTreeMap::new(),
             ephemeral: BTreeMap::new(),
             expiry: BTreeMap::new(),
             resets: BTreeMap::new(),
@@ -932,6 +934,10 @@ impl OutboxState {
             if let Some(transfer) = self.peers.transfer { fx.push(Effect::Send(Outbound::new(transfer, TransferInput::ReplacementReserved { target: *target, result: Err(Fault::Rejected(RejectReason::Storage(error.clone()))) }))); }
             return;
         }
+        if let (Some(error), OutboxInput::ReserveActiveReplacement { target, .. }) = (&self.queue_error, &input) {
+            self.replaced(fx, *target, Err(Fault::Rejected(RejectReason::Storage(error.clone()))));
+            return;
+        }
         if let (Some(error), OutboxInput::RetryTransfer { uploads, .. }) = (&self.queue_error, &input) {
             self.retry_transfer_answer(uploads.iter().map(|row| (row.transfer_id, row.cycle_id)).collect(), Err(Fault::Rejected(RejectReason::Storage(error.clone()))), fx);
             return;
@@ -957,6 +963,8 @@ impl OutboxState {
             OutboxInput::Submit { epoch, op, reply } => self.submit(now, epoch, op, reply, fx),
             OutboxInput::ReserveOp { epoch, target } => self.reserve_op(epoch, target, fx),
             OutboxInput::ReserveReplacement { epoch, target, transfer_id, cycle_id } => self.reserve_replacement(epoch, target, transfer_id, cycle_id, fx),
+            OutboxInput::ReserveActiveReplacement { epoch, target, transfer_id, cycle_id } => self.reserve_active_replacement(epoch, target, (transfer_id, cycle_id), fx),
+            OutboxInput::Withdrawn { epoch, op_id, req_id, transfer, withdrawn } => self.withdrawn(epoch, (op_id, req_id, transfer), withdrawn, fx),
             OutboxInput::FinishReplacement { target, committed } => self.finish_replacement(now, target, committed, fx),
             OutboxInput::SubmitReserved { epoch, op_id, op, created_at } => self.submit_reserved(now, epoch, op_id, op, created_at, fx),
             OutboxInput::Restored { .. } | OutboxInput::RestoreFailed { .. } | OutboxInput::ReservedFloor { .. } | OutboxInput::AliasesRestored { .. } => {}
@@ -1007,8 +1015,12 @@ impl OutboxState {
             OutboxInput::Online(Online(on)) => self.online_changed(now, on, fx),
             OutboxInput::ActivateEpoch(epoch) => self.begin_epoch(epoch),
             OutboxInput::EpochStarted(_) => {}
-            OutboxInput::EpochEnded(ended) => self.interrupt_all(crate::ffi::EndCause::of(ended.cause), fx),
+            OutboxInput::EpochEnded(ended) => {
+                self.end_withdrawals(crate::ffi::EndCause::of(ended.cause), fx);
+                self.interrupt_all(crate::ffi::EndCause::of(ended.cause), fx);
+            }
             OutboxInput::Closing => {
+                self.end_withdrawals(crate::ffi::EndCause::Closed, fx);
                 self.interrupt_all(crate::ffi::EndCause::Closed, fx);
                 self.closing = true;
                 self.maybe_drained(fx);
@@ -1061,6 +1073,7 @@ impl StateOwner for Outbox {
                 #[cfg(test)]
                 OutboxInput::WhenQuiet { reply } => OutboxState::reply(&mut fx, *reply, OutboxAnswer::Err(Fault::Ended(crate::ffi::EndCause::Closed))),
                 OutboxInput::ReserveOp { target, .. } => state.opened(&mut fx, *target, Err(Fault::Ended(crate::ffi::EndCause::Closed))),
+                OutboxInput::ReserveActiveReplacement { target, .. } => state.replaced(&mut fx, *target, Err(Fault::Ended(crate::ffi::EndCause::Closed))),
                 OutboxInput::ReserveReplacement { target, .. } => if let Some(transfer) = state.peers.transfer { fx.push(Effect::Send(Outbound::new(transfer, TransferInput::ReplacementReserved { target: *target, result: Err(Fault::Ended(crate::ffi::EndCause::Closed)) }))); },
                 OutboxInput::RetryTransfer { uploads, .. } => state.retry_transfer_answer(uploads.iter().map(|row| (row.transfer_id, row.cycle_id)).collect(), Err(Fault::Ended(crate::ffi::EndCause::Closed)), &mut fx),
                 _ => {}
