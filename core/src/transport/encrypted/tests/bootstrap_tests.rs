@@ -21,7 +21,7 @@ async fn life_bootstrap_waits_online() {
     impl HttpExchange for Calls {
         async fn post(&self, _: &str, _: String, _: crate::transport::NetworkPurpose, _: crate::transport::WireIds) -> Result<HttpReply, TransportError> {
             self.0.fetch_add(1, Ordering::SeqCst);
-            Ok(HttpReply { status: 400, body: String::new() })
+            Ok(HttpReply { status: 400, body: String::new(), server_time: None })
         }
     }
     let online = crate::transport::Connectivity::new(true);
@@ -43,7 +43,7 @@ async fn life_bootstrap_waits_online() {
 impl HttpExchange for ConfiguredPath {
     async fn post(&self, path: &str, _: String, _: crate::transport::NetworkPurpose, _: crate::transport::WireIds) -> Result<HttpReply, TransportError> {
         assert_eq!(path, "/custom/bootstrap");
-        Ok(HttpReply { status: 400, body: String::new() })
+        Ok(HttpReply { status: 400, body: String::new(), server_time: None })
     }
 }
 
@@ -135,9 +135,9 @@ impl HttpExchange for Reconnecting {
         self.requests.lock().unwrap().push(plain.clone());
         if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
             if self.fault == "network" { return Err(TransportError::Network("timeout".into())); }
-            if let Ok(status) = self.fault.parse() { return Ok(HttpReply { status, body: String::new() }); }
+            if let Ok(status) = self.fault.parse() { return Ok(HttpReply { status, body: String::new(), server_time: None }); }
             let response = json!({"requestId": plain["requestId"], "requestDigest": request_digest(&plain), "sequence": null, "body": {"error": self.fault}});
-            return Ok(HttpReply { status: 200, body: seal(&response, text(&plain, "responseKey")) });
+            return Ok(HttpReply { status: 200, body: seal(&response, text(&plain, "responseKey")), server_time: None });
         }
         Http { calls: AtomicUsize::new(0), status: 200 }.post(path, token, crate::transport::NetworkPurpose::Standard, crate::transport::WireIds::bootstrap()).await
     }
@@ -173,12 +173,12 @@ impl HttpExchange for Http {
         assert_eq!(path, text(&kat(), "path"));
         let plain: Value = serde_json::from_str(&decrypt_request(&token)).unwrap();
         assert!(plain.get("credential").is_none() && plain.get("sequence").is_none());
-        if self.status != 200 { return Ok(HttpReply { status: self.status, body: String::new() }); }
+        if self.status != 200 { return Ok(HttpReply { status: self.status, body: String::new(), server_time: None }); }
         let k = kat();
         let mut response: Value = serde_json::from_str(text(&k["response"], "plaintext")).unwrap();
         response["requestId"] = plain["requestId"].clone();
         response["requestDigest"] = request_digest(&plain).into();
-        Ok(HttpReply { status: 200, body: seal(&response, text(&plain, "responseKey")) })
+        Ok(HttpReply { status: 200, body: seal(&response, text(&plain, "responseKey")), server_time: None })
     }
 }
 
@@ -257,12 +257,12 @@ fn answered(edit: impl Fn(&mut Value) + Send + Sync + 'static) -> Step {
         response["requestId"] = plain["requestId"].clone();
         response["requestDigest"] = request_digest(plain).into();
         edit(&mut response);
-        Ok(HttpReply { status: 200, body: seal(&response, text(plain, "responseKey")) })
+        Ok(HttpReply { status: 200, body: seal(&response, text(plain, "responseKey")), server_time: None })
     })
 }
 fn good() -> Step { answered(|_| {}) }
 pub(crate) fn good_reply(token: &str) -> HttpReply { let plain: Value = serde_json::from_str(&decrypt_request(token)).unwrap(); good()(&plain).unwrap() }
-fn status(status: u16) -> Step { Box::new(move |_| Ok(HttpReply { status, body: String::new() })) }
+fn status(status: u16) -> Step { Box::new(move |_| Ok(HttpReply { status, body: String::new(), server_time: None })) }
 fn failing(kind: crate::transport::RawFailureKind) -> Step {
     Box::new(move |_| Err(crate::transport::classify(&crate::transport::RawFailure::of_kind(kind, "x"), crate::transport::ExchangeKind::Post)))
 }
@@ -290,8 +290,8 @@ fn life_bootstrap_invalid_config() { crate::test_wait::paused(async {
 fn life_bootstrap_tampered() { crate::test_wait::paused(async {
     let wrong_key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
     let steps: Vec<(Step, &str)> = vec![
-        (Box::new(move |plain| Ok(HttpReply { status: 200, body: seal(&json!({"requestId": plain["requestId"]}), wrong_key) })), "sealed under another key"),
-        (Box::new(|_| Ok(HttpReply { status: 200, body: "broken".into() })), "not a JWE"),
+        (Box::new(move |plain| Ok(HttpReply { status: 200, body: seal(&json!({"requestId": plain["requestId"]}), wrong_key), server_time: None })), "sealed under another key"),
+        (Box::new(|_| Ok(HttpReply { status: 200, body: "broken".into(), server_time: None })), "not a JWE"),
         (answered(|response| response["requestDigest"] = json!("other")), "digest of another request"),
         (answered(|response| response["requestId"] = json!("other")), "id of another request"),
         (answered(|response| response["sequence"] = json!(1)), "sequence present"),

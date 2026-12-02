@@ -33,7 +33,7 @@ func probeRequest(_ origin: URL, path: String = "/api/session", body: String = "
 }
 
 func responseStatus(_ outcome: RawOutcome) -> UInt16? {
-  if case let .response(status, _, _) = outcome { return status }
+  if case let .response(status, _, _, _) = outcome { return status }
   return nil
 }
 

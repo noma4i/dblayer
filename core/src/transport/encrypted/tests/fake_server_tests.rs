@@ -285,9 +285,9 @@ impl HttpExchange for FakeServer {
             return Err(TransportError::Network("offline".into()));
         }
         if let Some(status) = state.faults.status_next.take() {
-            return Ok(HttpReply { status, body: String::new() });
+            return Ok(HttpReply { status, body: String::new(), server_time: None });
         }
-        let Ok(data) = open_request(&body, path, self.clock.now().as_secs() as i64) else { return Ok(HttpReply { status: 400, body: String::new() }) };
+        let Ok(data) = open_request(&body, path, self.clock.now().as_secs() as i64) else { return Ok(HttpReply { status: 400, body: String::new(), server_time: None }) };
         state.seen.push(data.clone());
         let mut answer = self.answer(&mut state, path, &data);
         if std::mem::take(&mut state.faults.reply_to_other_request) {
@@ -299,7 +299,7 @@ impl HttpExchange for FakeServer {
             if std::mem::take(&mut state.faults.interrupted) { return Err(TransportError::Interrupted("request cancelled".into())); }
             return Err(TransportError::Network("the answer was lost".into()));
         }
-        Ok(HttpReply { status: 200, body: answer })
+        Ok(HttpReply { status: 200, body: answer, server_time: None })
     }
 }
 
