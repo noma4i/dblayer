@@ -261,6 +261,8 @@ async fn confirmed_after_discard_same_as_explicit_discard() {
         let queue = crate::ffi::tests::queue_view_tests::queued(&rig.database).len();
         let visible = status(&chat, "c1", "update_photo");
         observed.push((queue, copy.exists(), visible, repeated));
+        let discarded_again = bound(rig.database.discard(epoch, "Chat".into(), "c1".into(), Some("update_photo".into()))).await;
+        assert!(matches!(discarded_again, Err(crate::ffi::DbError::NotFound { .. })), "{discarded_again:?}");
         bound(rig.database.close_database()).await.unwrap();
     }
     assert_eq!(observed[0], observed[1], "the two discard paths leave the same public state");
