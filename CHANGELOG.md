@@ -5,6 +5,7 @@
 ### Fixed
 
 - Admit same-action uploads after the previous final answer commits.
+- Correct the bootstrap timestamp after a server clock-skew refusal.
 
 ## 6.53.0 - 2026-12-02
 

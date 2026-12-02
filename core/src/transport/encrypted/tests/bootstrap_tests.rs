@@ -323,6 +323,54 @@ fn life_bootstrap_http() { crate::test_wait::paused(async {
 }) }
 
 #[test]
+fn life_bootstrap_corrects_marked_clock_skew_once() { crate::test_wait::paused(async {
+    use std::{future::Future, task::{Context, Waker}};
+    const SERVER_TIME: i64 = 1_800_000_000;
+    for (skew, offline_seconds, marked_twice) in [(-86_400, 0, false), (-1287, 901, false), (1287, 0, false), (86_400, 0, false), (86_401, 0, true)] {
+        let mut config = configuration();
+        config.origin = format!("https://skew-{skew}.example.test");
+        let device_time = SERVER_TIME + skew;
+        let clock = crate::runtime::ManualClock::new(std::time::Duration::from_secs(device_time as u64));
+        let connectivity = crate::transport::Connectivity::new(true);
+        let first_connectivity = connectivity.clone();
+        let original_digest = Arc::new(std::sync::Mutex::new(String::new()));
+        let first_digest = original_digest.clone();
+        let http = scripted(vec![
+            Box::new(move |request| {
+                assert_eq!(request["issuedAt"], device_time);
+                *first_digest.lock().unwrap() = request_digest(request);
+                if offline_seconds != 0 { first_connectivity.set_online(false); }
+                Ok(HttpReply { status: 400, body: String::new(), server_time: Some(SERVER_TIME.to_string()) })
+            }),
+            Box::new(move |request| {
+                assert_eq!(request["issuedAt"], SERVER_TIME + offline_seconds);
+                assert_eq!(request_digest(request), *original_digest.lock().unwrap());
+                if marked_twice {
+                    return Ok(HttpReply { status: 400, body: String::new(), server_time: Some(SERVER_TIME.to_string()) });
+                }
+                good()(request)
+            }),
+        ]);
+        let release = super::bootstrap::AppRelease { platform: AppPlatform::Ios, version: "1.2", build: None };
+        let mut call = Box::pin(fetch(&config, &release, http.clone(), &clock, &http.progress, &connectivity));
+        if offline_seconds != 0 {
+            assert!(call.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
+            assert_eq!(http.calls.load(Ordering::SeqCst), 1);
+            tokio::time::advance(Duration::from_secs(offline_seconds as u64)).await;
+            connectivity.set_online(true);
+        }
+        let result = call.await;
+        if marked_twice {
+            assert!(matches!(result, Err(TransportError::Http { status: 400, .. })), "{result:?}");
+        } else {
+            assert!(result.is_ok(), "device clock offset {skew}: {result:?}");
+        }
+        assert_eq!(http.calls.load(Ordering::SeqCst), 2);
+        assert!(http.progress.current().waiting.is_empty());
+    }
+}) }
+
+#[test]
 fn life_bootstrap_retry() { crate::test_wait::paused(async {
     use crate::transport::retry::{RetryEntry, RetryOwner, RetrySnapshot};
     let http = scripted(vec![status(500), status(408), status(429), failing(crate::transport::RawFailureKind::Unreachable), good()]);

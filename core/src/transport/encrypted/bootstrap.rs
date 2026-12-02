@@ -80,12 +80,16 @@ pub(crate) async fn fetch(config: &EncryptedConfig, release: &AppRelease<'_>, ht
         let wire = crate::transport::WireIds::bootstrap();
         let mut reply = http.post(&config.endpoints.bootstrap, token, crate::transport::NetworkPurpose::Standard, wire.clone()).await;
         if let Some(server_time) = reply.as_ref().ok().and_then(HttpReply::clock_correction) {
-            plain["issuedAt"] = server_time.into();
-            let token = seal_plain(&key, request_text(&plain).as_bytes()).map_err(authentication)?;
+            let observed = tokio::time::Instant::now();
             online.online().await;
-            crate::lock::assert_no_library_lock("HttpExchange::post");
-            let resend = crate::transport::WireIds::new(wire.author, wire.request_id, crate::transport::WireIds::next_attempt());
-            reply = http.post(&config.endpoints.bootstrap, token, crate::transport::NetworkPurpose::Standard, resend).await;
+            let elapsed = i64::try_from(observed.elapsed().as_secs()).ok();
+            if let Some(issued_at) = elapsed.and_then(|elapsed| server_time.checked_add(elapsed)) {
+                plain["issuedAt"] = issued_at.into();
+                let token = seal_plain(&key, request_text(&plain).as_bytes()).map_err(authentication)?;
+                crate::lock::assert_no_library_lock("HttpExchange::post");
+                let resend = crate::transport::WireIds::new(wire.author, wire.request_id, crate::transport::WireIds::next_attempt());
+                reply = http.post(&config.endpoints.bootstrap, token, crate::transport::NetworkPurpose::Standard, resend).await;
+            }
         }
         let result = match reply {
             Ok(reply) if reply.status == 200 => accept(&reply.body, &response_key, &request_id, &digest),

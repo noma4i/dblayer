@@ -352,7 +352,9 @@ The request uses `POST` at `encrypted.endpoints.bootstrap`, with `Content-Type: 
 Redirects are refused. HTTP implementations do not reuse added application headers, cookie storage or authenticators.
 The core sets empty Accept and Accept-Language values to suppress system defaults, and both platforms send the headers as given.
 Bootstrap sends exactly one User-Agent with the library token and no application products.
-Each attempt creates a UUID, a response key and an issuedAt timestamp from the core clock. No sequence or pending request is stored.
+Each bootstrap request creates a UUID, a response key and an `issuedAt` timestamp from the core clock. No sequence or pending request is stored.
+
+An empty HTTP 400 with a valid `X-Server-Time` value identifies a clock-skew refusal. DBlayer retries once with the same request ID, response key and body. It updates `issuedAt` to the server time plus any time spent waiting for connectivity. Other HTTP 400 responses, including a second clock-skew refusal, are returned as errors.
 
 The request JWE uses RSA-OAEP and A256GCM. Its plaintext contains audience, kid, method, path, requestId, issuedAt, responseKey and body.
 The body contains platform, version and optional build.
