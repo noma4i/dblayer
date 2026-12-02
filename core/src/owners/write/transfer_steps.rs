@@ -195,6 +195,8 @@ impl TransferState {
             Some((false, stage)) if stage != TransferStage::Removing && stage != TransferStage::Done => {
                 if let Some(transfer) = self.transfers.get_mut(&id) {
                     transfer.upload_id = Some(upload_id);
+                    transfer.init_open = None;
+                    transfer.answer_saved.get_or_insert(request_id);
                 }
                 self.store(&[id], StoreKind::UploadId, fx);
             }

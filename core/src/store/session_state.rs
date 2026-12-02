@@ -146,7 +146,21 @@ pub fn release_pending_owner(connection: &Connection, req_id: u64) -> rusqlite::
 pub fn remove_answer(connection: &Connection, request_id: u64) -> rusqlite::Result<()> {
     let request_id = i64::try_from(request_id).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(0, i64::MAX))?;
     connection.execute(include_str!("sql/session_state/remove_answer.sql"), [request_id])?;
+    connection.execute(include_str!("sql/session_state/retire_init_release.sql"), [request_id])?;
     Ok(())
+}
+
+pub fn release_init(connection: &Connection, request_id: u64) -> rusqlite::Result<()> {
+    let request_id = i64::try_from(request_id).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(0, i64::MAX))?;
+    connection.execute(include_str!("sql/session_state/release_init.sql"), [request_id])?;
+    Ok(())
+}
+
+/// The request ids of the multipart initializations whose transfer was cancelled, discarded or replaced while the answer was open.
+pub fn released_inits(connection: &Connection) -> rusqlite::Result<std::collections::BTreeSet<u64>> {
+    let mut statement = connection.prepare(include_str!("sql/session_state/released_inits.sql"))?;
+    let ids = statement.query_map([], |row| row.get::<_, i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(ids.into_iter().filter_map(|id| u64::try_from(id).ok()).collect())
 }
 
 pub fn answers(connection: &Connection) -> rusqlite::Result<std::collections::BTreeMap<u64, StoredAnswer>> {

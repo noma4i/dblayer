@@ -1,0 +1,1 @@
+SELECT request_id FROM upload_init_release ORDER BY request_id

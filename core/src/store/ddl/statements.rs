@@ -20,7 +20,7 @@ pub(super) const CACHE_STATEMENTS: [&str; 19] = [
     include_str!("../sql/ddl/reread_owed.sql"),
 ];
 
-pub(super) const CORE_STATEMENTS: [&str; 40] = [
+pub(super) const CORE_STATEMENTS: [&str; 41] = [
     include_str!("../sql/ddl/row_alias.sql"),
     include_str!("../sql/ddl/manifest.sql"),
     include_str!("../sql/ddl/op.sql"),
@@ -57,6 +57,7 @@ pub(super) const CORE_STATEMENTS: [&str; 40] = [
     include_str!("../sql/ddl/encrypted_session.sql"),
     include_str!("../sql/ddl/encrypted_pending.sql"),
     include_str!("../sql/ddl/encrypted_answer.sql"),
+    include_str!("../sql/ddl/upload_init_release.sql"),
     include_str!("../sql/ddl/restore_failed.sql"),
     include_str!("../sql/ddl/file.sql"),
     include_str!("../sql/ddl/file_pair.sql"),

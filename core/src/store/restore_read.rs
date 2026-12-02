@@ -122,7 +122,7 @@ fn transfer_asking_again<'a>(rows: &'a [crate::owners::write::transfer::StoredTr
 
 impl Store {
     pub(crate) fn read_restore(&self) -> Result<Restore, CoreError> {
-        let (entries, mut origins, cycles, causes, effects_only, pending, uploads, outcomes, answers, orphans, batches, orphan_answers, (aliases, ended_temps, answers_by_id), transfer_id_floor, orphan_transfer_ops, removed_rows, failed_uploads) = self.read_models(&[], |reader| {
+        let (entries, mut origins, cycles, causes, effects_only, pending, uploads, outcomes, answers, orphans, batches, orphan_answers, (aliases, ended_temps, answers_by_id, released), transfer_id_floor, orphan_transfer_ops, removed_rows, failed_uploads) = self.read_models(&[], |reader| {
             let connection = reader.connection();
             let failed_uploads = super::restore::read_failed(connection)?;
             let transfer_id_floor: Option<i64> = connection.query_row(include_str!("sql/restore_read/transfer_id_floor.sql"), [crate::store::ddl::TRANSFER_ID_KEY], |row| row.get(0))?;
@@ -132,6 +132,7 @@ impl Store {
             let pending = crate::store::session_state::pending(connection).map_err(crate::store::StoreError::from)?;
             let answers = crate::store::session_state::answers_of_operations(connection).map_err(crate::store::StoreError::from)?;
             let answers_by_id = crate::store::session_state::answers(connection).map_err(crate::store::StoreError::from)?;
+            let released = crate::store::session_state::released_inits(connection).map_err(crate::store::StoreError::from)?;
             let effects_only = connection.prepare(include_str!("sql/restore_read/read_restore_select_op.sql")).and_then(|mut statement| statement.query_map([], |row| row.get::<_, i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()).map_err(crate::store::StoreError::from)?;
             let cycles = connection.prepare(include_str!("sql/restore_read/read_restore_select_op_2.sql")).and_then(|mut statement| statement.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))?.collect::<rusqlite::Result<std::collections::BTreeMap<_, _>>>()).map_err(crate::store::StoreError::from)?;
             let causes = connection.prepare(include_str!("sql/restore_read/read_restore_select_op_cause.sql")).and_then(|mut statement| statement.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()).map_err(crate::store::StoreError::from)?.into_iter().filter_map(|(seq, kind, limit)| Some((seq, crate::value::sync::FailureKind::from_cause_columns(&kind, limit)?))).collect::<std::collections::BTreeMap<_, _>>();
@@ -142,7 +143,7 @@ impl Store {
             let orphans = connection.prepare(include_str!("sql/restore_read/read_restore_select_upload_orphan.sql")).and_then(|mut statement| statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()).map_err(crate::store::StoreError::from)?;
             let batches = connection.prepare(include_str!("sql/restore_read/read_restore_select_sync_upload_batch.sql")).and_then(|mut statement| statement.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, Option<i64>>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()).map_err(crate::store::StoreError::from)?;
             let orphan_answers = connection.prepare(include_str!("sql/restore_read/read_restore_select_encrypted_answer.sql")).and_then(|mut statement| statement.query_map([], |row| row.get::<_, i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()).map_err(crate::store::StoreError::from)?;
-            Ok((read_outbox(reader)?, origins, cycles, causes, effects_only, pending, uploads, outcomes, answers, orphans, batches, orphan_answers, (aliases, ended_temps, answers_by_id), transfer_id_floor, orphan_transfer_ops, removed_rows, failed_uploads))
+            Ok((read_outbox(reader)?, origins, cycles, causes, effects_only, pending, uploads, outcomes, answers, orphans, batches, orphan_answers, (aliases, ended_temps, answers_by_id, released), transfer_id_floor, orphan_transfer_ops, removed_rows, failed_uploads))
         })?;
         let unreadable_rules = batches.iter().filter(|(_, text, _)| crate::owners::write::transfer::Joint::from_text(text).is_none()).map(|(id, _, _)| u64::try_from(*id).map_err(|_| CoreError::Internal("invalid batch id".into()))).collect::<Result<Vec<_>, _>>()?;
         origins.invalid_groups.extend(unreadable_rules.iter().copied());
@@ -247,7 +248,9 @@ impl Store {
         });
         orphan_answers.retain(|id| !claimed.contains(id));
         let (transfer_ids, orphan_answers): (Vec<u64>, Vec<u64>) = orphan_answers.into_iter().partition(|id| crate::owners::write::wire::is_transfer_request_id(*id));
-        let transfer_answers = transfer_ids.into_iter().map(|id| (id, match answers_by_id.get(&id) { Some(crate::store::session_state::StoredAnswer::Ok(body)) => Some(body.clone()), _ => None })).collect();
+        let held_request = pending.as_ref().map(|held| held.req_id);
+        let spent_marks = released.iter().copied().filter(|id| !answers_by_id.contains_key(id) && held_request != Some(*id));
+        let transfer_answers = transfer_ids.into_iter().map(|id| (id, match answers_by_id.get(&id) { Some(crate::store::session_state::StoredAnswer::Ok(body)) if released.contains(&id) => Some(body.clone()), _ => None })).chain(spent_marks.map(|id| (id, None))).collect();
         let held_orphan = pending.as_ref().and_then(|held| match &held.owner { Some(crate::transport::RequestOwner::Orphan { upload_id }) => Some(upload_id.clone()), _ => None });
         let orphan_transfer_ops = orphan_transfer_ops.into_iter().map(|id| u64::try_from(id).map_err(|_| CoreError::Internal("invalid orphan operation id".into()))).collect::<Result<Vec<_>, _>>()?;
         Ok(Restore { transfer_id_floor, orphan_transfer_ops, aliases, ended_temps, ops, transfers, transfer_outcomes, orphans, batches, reserved, orphan_answers, transfer_answers, transfer_pending_orphan, held_orphan })

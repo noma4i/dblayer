@@ -383,6 +383,7 @@ pub(crate) enum RowOp {
     PutAnswer { request_id: u64, operation: Option<i64>, answer: session_state::StoredAnswer },
     RemoveAnswer { request_id: u64 },
     ReleasePendingOwner { request_id: u64 },
+    ReleaseInit { request_id: u64 },
     /// `digest = None` keeps the stored digest, `sequence = None` keeps the stored sequence.
     PutSession { digest: Option<String>, sequence: Option<i64> },
     PutCloudApplication { key: String, credential_digest: String },
@@ -411,6 +412,7 @@ pub(crate) fn row_op(op: &crate::owners::store::StoreOp) -> Option<RowOp> {
         StoreOp::Answer { request_id, operation, result } => RowOp::PutAnswer { request_id: *request_id, operation: *operation, answer: result.clone() },
         StoreOp::RemoveAnswer { request_id } => RowOp::RemoveAnswer { request_id: *request_id },
         StoreOp::ReleasePendingOwner { request_id } => RowOp::ReleasePendingOwner { request_id: *request_id },
+        StoreOp::ReleaseInit { request_id } => RowOp::ReleaseInit { request_id: *request_id },
         StoreOp::DiscardRestoreFailed { table, key } => RowOp::DiscardRestoreFailed { table: table.clone(), key: key.clone() },
         StoreOp::Session { digest, sequence } => RowOp::PutSession { digest: digest.clone(), sequence: sequence.map(|sequence| i64::try_from(sequence).unwrap_or(i64::MAX)) },
         StoreOp::CloudApplication { key, credential_digest } => RowOp::PutCloudApplication { key: key.clone(), credential_digest: credential_digest.clone() },
@@ -432,6 +434,7 @@ pub(super) fn apply_row_ops(transaction: &Connection, ops: Vec<RowOp>) -> Result
             RowOp::PutAnswer { request_id, operation, answer } => session_state::store_answer(transaction, request_id, operation, &answer)?,
             RowOp::RemoveAnswer { request_id } => session_state::remove_answer(transaction, request_id)?,
             RowOp::ReleasePendingOwner { request_id } => session_state::release_pending_owner(transaction, request_id)?,
+            RowOp::ReleaseInit { request_id } => session_state::release_init(transaction, request_id)?,
             RowOp::DiscardRestoreFailed { table, key } => { transaction.execute(include_str!("sql/reset/apply_row_ops_delete_restore_failed.sql"), params![table, key])?; }
             RowOp::PutCloudApplication { key, credential_digest } => {
                 crate::store::ddl::manifest_write(transaction, "cloud_application_key", &key)?;

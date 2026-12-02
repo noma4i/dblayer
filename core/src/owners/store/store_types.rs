@@ -169,6 +169,8 @@ pub enum StoreOp {
     Answer { request_id: u64, operation: Option<i64>, result: crate::store::session_state::StoredAnswer },
     RemoveAnswer { request_id: u64 },
     ReleasePendingOwner { request_id: u64 },
+    /// `upload_init_release`: the multipart initialization of `request_id` lost its transfer while its answer was open, so a saved successful answer may owe an abort.
+    ReleaseInit { request_id: u64 },
     /// The element of `restore_failed` that an operation ended with `Failed{RestoreFailed}` leaves with its discard.
     DiscardRestoreFailed { table: String, key: String },
     /// `encrypted_session`: `digest = None` keeps the stored digest, `sequence = None` keeps the stored sequence.

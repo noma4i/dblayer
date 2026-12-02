@@ -114,6 +114,7 @@ impl TransferState {
             restore_element: None,
             pending_step: None,
             answer_saved: None,
+            init_open: None,
             staged_failed: None,
             clearing: None,
             urgent,
@@ -189,7 +190,7 @@ impl TransferState {
     }
 
     /// The next file step is the initialization: a multipart upload with no upload id and no confirmed part.
-    fn initiating(transfer: &Transfer) -> bool { Self::multipart_of(transfer) == Some(true) && transfer.upload_id.is_none() && transfer.confirmed_parts == 0 }
+    pub(super) fn initiating(transfer: &Transfer) -> bool { Self::multipart_of(transfer) == Some(true) && transfer.upload_id.is_none() && transfer.confirmed_parts == 0 }
 
     /// A direct upload also gives way to a standalone step that waits for its retry timer after a temporary failure: the exact request is reserved and the timer stays with the old transfer until the decision.
     fn backing_off(&self, transfer: &Transfer) -> bool {

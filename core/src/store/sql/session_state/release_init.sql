@@ -1,0 +1,1 @@
+INSERT OR IGNORE INTO upload_init_release (request_id) VALUES (?1)

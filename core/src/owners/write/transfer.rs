@@ -189,10 +189,16 @@ impl TransferState {
         transfer.pending_step.or_else(|| (!closing && (transfer.in_flight || transfer.stage == TransferStage::Ready) && transfer.attempts > 0 && transfer.confirmed_parts == 0 && transfer.upload_id.is_none() && transfer.signed_id.is_none()).then(|| super::wire::step_request_id(transfer.transfer_id, transfer.cycle_id, super::upload::UploadStage::Init, 1)))
     }
 
+    /// `request_id` when it is the `Init` of a transfer that holds no upload id: the one answer that can still mint a multipart upload for it.
+    fn init_request(transfer: &Transfer, request_id: u64) -> Option<u64> {
+        (Self::initiating(transfer) && Self::file_request(transfer) == Some(request_id)).then_some(request_id)
+    }
+
     pub(super) fn release_step(&mut self, id: TransferId, fx: &mut Fx) {
         let closing = self.closing;
         let Some(transfer) = self.transfers.get_mut(&id) else { return };
         let Some(request_id) = Self::step_request(transfer, closing) else { return };
+        if let Some(init) = Self::init_request(transfer, request_id) { transfer.init_open = Some(init); }
         transfer.pending_step = None;
         run(fx, TransferEffect::ReleaseStep { request_id });
     }
@@ -314,11 +320,13 @@ impl TransferState {
         let numbers: Vec<StoreOp> = leaving.into_iter().flat_map(|id| self.renumber_after(id)).collect();
         let mut prefix = Vec::new();
         if kind == StoreKind::SyncUpload {
-            let replacements: Vec<_> = ids.iter().filter_map(|id| self.replacements.get(id).map(|replacement| (replacement.old, replacement.operation.clone()))).collect();
-            for (old, operation) in replacements {
+            let replacements: Vec<_> = ids.iter().filter_map(|id| self.replacements.get(id).map(|replacement| (*id, replacement.old, replacement.operation.clone()))).collect();
+            for (new, old, operation) in replacements {
                 let Some(transfer) = self.transfers.get(&old) else { continue };
                 if transfer.stage != TransferStage::Removing || transfer.prior.is_none() { continue; }
                 prefix.push(Self::remove_upload(transfer));
+                let released = self.replacements.get(&new).filter(|replacement| replacement.init).and_then(|replacement| replacement.release).or(transfer.init_open);
+                if let Some(request_id) = released.and_then(|request_id| Self::init_request(transfer, request_id)) { prefix.push(StoreOp::ReleaseInit { request_id }); }
                 if transfer.restore_element.is_some() { prefix.push(Self::shown_op(transfer, Shown::Gone)); }
                 if let Some(op_id) = transfer.op_id.filter(|_| transfer.has_operation) { prefix.push(StoreOp::RollBack { op_id }); }
                 if let Some(op_id) = operation.as_ref().map(|op| op.op_id).or_else(|| transfer.op_id.filter(|_| transfer.has_operation)) { prefix.push(StoreOp::RemoveIntent { op_id }); }
@@ -350,6 +358,7 @@ impl TransferState {
                         }
                     }
                     ops.push(Self::remove_upload(transfer));
+                    if let Some(request_id) = transfer.init_open.filter(|_| matches!(transfer.removal, Some(Removal::Cancel | Removal::Discarded))).and_then(|request_id| Self::init_request(transfer, request_id)) { ops.push(StoreOp::ReleaseInit { request_id }); }
                     if transfer.restore_element.is_some() { ops.push(Self::shown_op(transfer, Shown::Gone)); }
                     ops.push(StoreOp::Outcome { owner: OutcomeOwner::Transfer, id, cycle_id: transfer.cycle_id, model: transfer.mutation.model.clone(), outcome: transfer.outcomes.get(&transfer.cycle_id).filter(|outcome| !matches!(outcome, OutboxOutcome::Ended(_))).cloned().unwrap_or(OutboxOutcome::Discarded) });
                     if let Some(upload_id) = transfer.removal.as_ref().and_then(|removal| Self::removal_orphan(transfer, removal)) {
@@ -405,7 +414,7 @@ impl TransferState {
                     if transfer.prepare.is_some() && matches!(transfer.stage, TransferStage::PersistingCopy | TransferStage::PersistingRetry) && matches!(kind, StoreKind::SyncUpload | StoreKind::Retrying) {
                         ops.push(Self::shown_op(transfer, Shown::Preparing { progress: 0 }));
                     }
-                    if let (StoreKind::ConfirmedParts | StoreKind::Completed | StoreKind::Failed, Some(request_id)) = (kind, transfer.answer_saved) {
+                    if let (StoreKind::ConfirmedParts | StoreKind::Completed | StoreKind::Failed | StoreKind::UploadId, Some(request_id)) = (kind, transfer.answer_saved) {
                         ops.push(StoreOp::RemoveAnswer { request_id });
                     }
                     let shown = transfer.last_shown.clone().unwrap_or_else(|| upload_kind.shown());
@@ -805,7 +814,7 @@ impl TransferState {
         for id in &pending.ids {
             let Some(transfer) = self.transfers.get_mut(id) else { continue };
             transfer.revision = revision;
-            if matches!(pending.kind, StoreKind::ConfirmedParts | StoreKind::Completed | StoreKind::Failed) { transfer.answer_saved = None; }
+            if matches!(pending.kind, StoreKind::ConfirmedParts | StoreKind::Completed | StoreKind::Failed | StoreKind::UploadId) { transfer.answer_saved = None; }
         }
         for (id, columns) in &pending.written {
             let transition = pending.kind == StoreKind::Retrying

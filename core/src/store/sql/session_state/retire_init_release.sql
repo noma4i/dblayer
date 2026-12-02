@@ -1,0 +1,1 @@
+DELETE FROM upload_init_release WHERE request_id = ?1

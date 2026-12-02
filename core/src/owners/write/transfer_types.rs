@@ -765,6 +765,8 @@ pub struct Transfer {
     pub seeded: Option<SeededAnswer>,
     /// The saved answer the batch of the attempt removes from the Store with the attempt it starts.
     pub answer_saved: Option<u64>,
+    /// The `Init` request of the attempt whose answer was still open when Session released its pair: a cancel, discard or replacement of this transfer records it as released.
+    pub init_open: Option<u64>,
     /// The call a failed swap answers and the fault it gets, after the old row is committed.
     pub staged_failed: Option<(Option<ReplyId>, Fault)>,
     pub clearing: Option<AttemptId>,

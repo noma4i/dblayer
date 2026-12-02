@@ -1,1 +1,1 @@
-DELETE FROM encrypted_pending; DELETE FROM encrypted_answer;
+DELETE FROM encrypted_pending; DELETE FROM encrypted_answer; DELETE FROM upload_init_release;
