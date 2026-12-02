@@ -962,7 +962,7 @@ impl OutboxState {
             }
             OutboxInput::Submit { epoch, op, reply } => self.submit(now, epoch, op, reply, fx),
             OutboxInput::ReserveOp { epoch, target } => self.reserve_op(epoch, target, fx),
-            OutboxInput::ReserveReplacement { epoch, target, transfer_id, cycle_id } => self.reserve_replacement(epoch, target, transfer_id, cycle_id, fx),
+            OutboxInput::ReserveReplacement { epoch, target, transfer_id, cycle_id, terminal_failure } => self.reserve_replacement(epoch, target, transfer_id, cycle_id, terminal_failure, fx),
             OutboxInput::ReserveActiveReplacement { epoch, target, transfer_id, cycle_id } => self.reserve_active_replacement(epoch, target, (transfer_id, cycle_id), fx),
             OutboxInput::Withdrawn { epoch, op_id, req_id, transfer, withdrawn } => self.withdrawn(epoch, (op_id, req_id, transfer), withdrawn, fx),
             OutboxInput::FinishReplacement { target, committed } => self.finish_replacement(now, target, committed, fx),

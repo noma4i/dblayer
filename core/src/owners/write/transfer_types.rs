@@ -628,7 +628,7 @@ pub enum RetryAnswer {
     Refused(Fault),
 }
 
-/// How far a replacement is: `Queued` moved the old transfer to `Removing` at admission, `Awaiting` keeps a transfer in `Mutating` until Outbox grants its request, `Granted` moved it to `Removing` after that grant.
+/// How far a replacement is: `Queued` moved the old transfer to `Removing` at admission, `Awaiting` keeps the old transfer in its `expected` stage (`Failed` or `Mutating`) until Outbox grants its request, `Granted` moved it to `Removing` after that grant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ReplacementPhase { Queued, Awaiting, Granted }
 
@@ -637,6 +637,7 @@ pub(super) struct Replacement {
     pub old: TransferId,
     pub operation: Option<super::outbox::ReplacementOperation>,
     pub phase: ReplacementPhase,
+    pub expected: TransferStage,
 }
 
 #[derive(Clone, Debug)]

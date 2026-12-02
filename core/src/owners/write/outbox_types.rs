@@ -226,7 +226,8 @@ pub enum OutboxInput {
     Submit { epoch: Epoch, op: NewOp, reply: ReplyId },
     /// Transfer asks for the `op_id` of the optimistic effects it writes with the acceptance (`out_reserve_op`).
     ReserveOp { epoch: Epoch, target: ReserveTarget },
-    ReserveReplacement { epoch: Epoch, target: ReserveTarget, transfer_id: u64, cycle_id: u64 },
+    /// `terminal_failure`: a direct upload replaces a `Failed` transfer, a retained final request (`pending_owned` or `pair_in_flight`) of its standalone operation refuses with `PreviousUploadRunning`.
+    ReserveReplacement { epoch: Epoch, target: ReserveTarget, transfer_id: u64, cycle_id: u64, terminal_failure: bool },
     /// `ReserveReplacement` of an operation that waits or is sent: Outbox gives the reservation only after Session proves the request is withdrawn.
     ReserveActiveReplacement { epoch: Epoch, target: ReserveTarget, transfer_id: u64, cycle_id: u64 },
     /// The single answer of Session to the withdrawal of `req_id` of the operation `op_id` for the reservation of `transfer`.

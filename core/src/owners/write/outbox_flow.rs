@@ -455,14 +455,16 @@ impl OutboxState {
         self.opened(fx, target, result);
     }
 
-    pub(super) fn reserve_replacement(&mut self, epoch: Epoch, target: ReserveTarget, transfer_id: u64, cycle_id: u64, fx: &mut Effects<Outbox>) {
+    pub(super) fn reserve_replacement(&mut self, epoch: Epoch, target: ReserveTarget, transfer_id: u64, cycle_id: u64, terminal_failure: bool, fx: &mut Effects<Outbox>) {
         let result = if epoch != self.epoch {
             Err(Fault::NoSession)
         } else if let ReserveTarget::Transfer(new_id) = target {
             let old = self.open_for_transfer(transfer_id, cycle_id);
             if old.is_some_and(|id| self.stage_of(id) != Some(Stage::Failed)) {
                 Err(Fault::InFlight)
-            } else if let Some(started) = old.and_then(|id| self.member_leaves(id, transfer_id, cycle_id, OutboxInput::ReserveReplacement { epoch, target, transfer_id, cycle_id }, fx)) {
+            } else if terminal_failure && old.and_then(|id| self.ops.get(&id)).is_some_and(|operation| matches!(operation.op.origin, OpSource::Transfer { .. }) && (operation.pending_owned || operation.pair_in_flight)) {
+                Err(Fault::PreviousUploadRunning)
+            } else if let Some(started) = old.and_then(|id| self.member_leaves(id, transfer_id, cycle_id, OutboxInput::ReserveReplacement { epoch, target, transfer_id, cycle_id, terminal_failure }, fx)) {
                 if !started { return; }
                 self.replacements.insert(new_id, None);
                 let op_id = self.next_op;

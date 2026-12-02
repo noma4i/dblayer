@@ -213,12 +213,12 @@ impl TransferState {
         }).collect();
         for (&id, old) in ids.iter().zip(old) {
             if let Some(old) = old {
-                let phase = if self.transfers.get(&old).is_some_and(Self::final_mutation) { ReplacementPhase::Awaiting } else { ReplacementPhase::Queued };
-                self.replacements.insert(id, Replacement { old, operation: None, phase });
+                let expected = self.stage_of(old).unwrap_or(TransferStage::Failed);
+                let phase = if direct.is_some() && (expected == TransferStage::Failed || self.transfers.get(&old).is_some_and(Self::final_mutation)) { ReplacementPhase::Awaiting } else { ReplacementPhase::Queued };
+                self.replacements.insert(id, Replacement { old, operation: None, phase, expected });
                 if phase == ReplacementPhase::Awaiting { continue; }
-                let stage = self.stage_of(old).unwrap_or(TransferStage::Failed);
                 self.remove_with(old, Removal::Discarded, fx);
-                if let Some(transfer) = self.transfers.get_mut(&old) { transfer.prior = Some(stage); }
+                if let Some(transfer) = self.transfers.get_mut(&old) { transfer.prior = Some(expected); }
             }
         }
         match (group, joint) {
@@ -233,9 +233,9 @@ impl TransferState {
         }
         for &id in &ids {
             let target = ReserveTarget::Transfer(id);
-            let input = match self.replacements.get(&id).and_then(|replacement| self.transfers.get(&replacement.old).map(|transfer| (transfer, replacement.phase))) {
-                Some((transfer, ReplacementPhase::Awaiting)) => OutboxInput::ReserveActiveReplacement { epoch: self.epoch, target, transfer_id: transfer.transfer_id, cycle_id: transfer.cycle_id },
-                Some((transfer, _)) => OutboxInput::ReserveReplacement { epoch: self.epoch, target, transfer_id: transfer.transfer_id, cycle_id: transfer.cycle_id },
+            let input = match self.replacements.get(&id).and_then(|replacement| self.transfers.get(&replacement.old).map(|transfer| (transfer, replacement.phase, replacement.expected))) {
+                Some((transfer, ReplacementPhase::Awaiting, TransferStage::Mutating)) => OutboxInput::ReserveActiveReplacement { epoch: self.epoch, target, transfer_id: transfer.transfer_id, cycle_id: transfer.cycle_id },
+                Some((transfer, phase, _)) => OutboxInput::ReserveReplacement { epoch: self.epoch, target, transfer_id: transfer.transfer_id, cycle_id: transfer.cycle_id, terminal_failure: phase == ReplacementPhase::Awaiting },
                 None => OutboxInput::ReserveOp { epoch: self.epoch, target },
             };
             fx.push(Effect::Send(Outbound::new(self.peers.outbox, input)));
@@ -245,7 +245,7 @@ impl TransferState {
         }
     }
 
-    /// The answer of Outbox for a replacement that waits for a grant: `None` ignores it, `Some` goes on to the reservation of the new transfer. A grant moves the old transfer from `Mutating` to `Removing` only while the same new transfer is `Reserving` and the old one is still `Mutating`, any other grant goes back to Outbox. A stale grant of a new transfer that still waits is refused through the shared rejection cleanup, which returns the grant to Outbox.
+    /// The answer of Outbox for a replacement that waits for a grant: `None` ignores it, `Some` goes on to the reservation of the new transfer. A grant moves the old transfer from its expected stage (`Mutating` or `Failed`) to `Removing` only while the same new transfer is `Reserving` and the old one is still in that stage, any other grant goes back to Outbox. A stale grant of a new transfer that still waits is refused through the shared rejection cleanup, which returns the grant to Outbox.
     pub(super) fn active_reservation_answered(&mut self, new: TransferId, result: Result<(super::outbox::OpId, Option<super::outbox::ReplacementOperation>), Fault>, fx: &mut Fx) -> Option<Result<(super::outbox::OpId, Option<super::outbox::ReplacementOperation>), Fault>> {
         let Some(replacement) = self.replacements.get(&new).cloned() else { return Some(result) };
         match replacement.phase {
@@ -255,9 +255,9 @@ impl TransferState {
         }
         let admitting = self.stage_of(new) == Some(TransferStage::Reserving);
         match result {
-            Ok(granted) if admitting && self.stage_of(replacement.old) == Some(TransferStage::Mutating) => {
+            Ok(granted) if admitting && self.stage_of(replacement.old) == Some(replacement.expected) => {
                 self.remove_with(replacement.old, Removal::Discarded, fx);
-                if let Some(transfer) = self.transfers.get_mut(&replacement.old) { transfer.prior = Some(TransferStage::Mutating); }
+                if let Some(transfer) = self.transfers.get_mut(&replacement.old) { transfer.prior = Some(replacement.expected); }
                 if let Some(entry) = self.replacements.get_mut(&new) { entry.phase = ReplacementPhase::Granted; }
                 Some(Ok(granted))
             }
