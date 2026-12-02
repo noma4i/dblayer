@@ -197,12 +197,6 @@ impl TransferState {
         run(fx, TransferEffect::ReleaseStep { request_id });
     }
 
-    /// `xfer_released_init_answer_owes_abort`: the answer of a released `Init` pair that created a multipart upload no transfer owns.
-    fn init_answer_owes_abort(&mut self, body: &str, fx: &mut Fx) {
-        let Some((upload_id, key)) = self.unowned_init_upload(body) else { return };
-        self.owe_late_orphan(upload_id, key, None, fx);
-    }
-
     fn unowned_init_upload(&self, body: &str) -> Option<(String, String)> {
         let answer = serde_json::from_str::<serde_json::Value>(body).ok()?;
         if answer.get("errors").and_then(serde_json::Value::as_array).is_some_and(|errors| !errors.is_empty()) { return None; }
@@ -250,7 +244,7 @@ impl TransferState {
         let kept = match &outcome { crate::owners::session::AuthorOutcome::Error { class: crate::owners::contract::ErrorClass::Permanent, error, pending_retained: true } => Some(super::failure::of_session(error, crate::owners::contract::ErrorClass::Permanent)), _ => None };
         let held: Vec<TransferId> = self.transfers.values().filter(|transfer| transfer.pending_step == Some(request_id)).map(|transfer| transfer.transfer_id).collect();
         if let (true, crate::owners::session::AuthorOutcome::Response { body, .. }) = (held.is_empty(), &outcome) {
-            self.init_answer_owes_abort(body, fx);
+            self.answers_restored(vec![(request_id, Some(body.clone()))], fx);
         }
         for id in held {
             let Some(transfer) = self.transfers.get_mut(&id) else { continue };
@@ -273,19 +267,31 @@ impl TransferState {
 
     /// The replacement of `new` does not happen: the replaced transfer returns to the stage it had before (`Ready` or `Failed`) and Outbox ends the replacement.
     pub(super) fn restore_replaced(&mut self, new: TransferId, fx: &mut Fx) -> Option<(TransferId, Vec<TransferInput>)> {
-        let Replacement { old, phase, paused, held, .. } = self.replacements.remove(&new)?;
+        let Replacement { old, phase, paused, held, init, release, .. } = self.replacements.remove(&new)?;
         let resumed = paused && phase != ReplacementPhase::Awaiting && !self.closing && !self.ended;
         if let Some(transfer) = self.transfers.get_mut(&old) {
             if phase != ReplacementPhase::Awaiting {
                 transfer.stage = transfer.prior.take().unwrap_or(TransferStage::Failed);
                 transfer.removal = None;
             }
+            if init && release.is_some_and(|request| held.iter().any(|input| matches!(input, TransferInput::StepAnswer { request_id, .. } if *request_id == request))) { transfer.pending_step = release; }
             if transfer.stage == TransferStage::Mutating && !transfer.submitted { self.removal_pending.insert(old); }
             if resumed { self.show_queued(old, fx); }
             if self.stage_of(old) == Some(TransferStage::Preparing) { self.free_prepare_slot(fx); }
         }
         fx.push(Effect::Send(Outbound::new(self.peers.outbox, OutboxInput::FinishReplacement { target: ReserveTarget::Transfer(new), committed: false })));
         Some((old, held))
+    }
+
+    /// A committed replacement of an initialization: the seeded or held answers of the exact request commit their abort debt with their removal first, then the retained minted notice runs against the owned debt.
+    fn release_init(&mut self, now: Time, seed: Option<(u64, Option<String>)>, held: Vec<TransferInput>, fx: &mut Fx) {
+        if self.closing || self.ended { return; }
+        let (answers, rest): (Vec<_>, Vec<_>) = held.into_iter().partition(|input| matches!(input, TransferInput::StepAnswer { .. }));
+        let held_answers = answers.into_iter().filter_map(|input| match input { TransferInput::StepAnswer { request_id, outcome: crate::owners::session::AuthorOutcome::Response { body, .. } } => Some((request_id, Some(body))), _ => None });
+        let mut seen = std::collections::BTreeSet::new();
+        let answers: Vec<_> = seed.into_iter().chain(held_answers).filter(|(request_id, _)| seen.insert(*request_id)).collect();
+        self.answers_restored(answers, fx);
+        self.replay_results(now, rest, fx);
     }
 
     /// The results of the first file step of a transfer that a replacement held run in input order after the replacement ended, none in an ended epoch.
@@ -777,12 +783,14 @@ impl TransferState {
         }
         if pending.kind == StoreKind::SyncUpload {
             for id in &pending.ids {
-                if let Some(Replacement { old, release, .. }) = self.replacements.remove(id) {
+                if let Some(Replacement { old, release, init, held, .. }) = self.replacements.remove(id) {
+                    let seed = self.transfers.get(&old).and_then(|transfer| transfer.seeded.clone()).filter(|(request_id, _)| release == Some(*request_id)).and_then(|(request_id, answer)| answer.ok().map(|(body, _)| (request_id, Some(body))));
                     if let Some(transfer) = self.transfers.get_mut(&old) { transfer.outcomes.insert(transfer.cycle_id, OutboxOutcome::Discarded); }
                     self.stop_first_step(old, fx);
                     self.removing_committed(now, &[old], fx);
                     if let Some(request_id) = release { run(fx, TransferEffect::ReleaseStep { request_id }); }
                     fx.push(Effect::Send(Outbound::new(self.peers.outbox, OutboxInput::FinishReplacement { target: ReserveTarget::Transfer(*id), committed: true })));
+                    if init { self.release_init(now, seed, held, fx); }
                 }
             }
         }
@@ -1105,7 +1113,7 @@ impl TransferState {
             TransferInput::StepOk { transfer_id, attempt_id, part, upload_id, etag } => self.step_ok(now, transfer_id, attempt_id, part, upload_id, etag, fx),
             #[cfg(test)]
             TransferInput::WhenQuiet { .. } => {}
-            TransferInput::UploadMinted { transfer_id, upload_id, key, .. } => self.upload_minted(transfer_id, upload_id, key, fx),
+            TransferInput::UploadMinted { transfer_id, request_id, upload_id, key, .. } => self.upload_minted(transfer_id, request_id, upload_id, key, fx),
             TransferInput::StepError { transfer_id, attempt_id, temporary, error } => self.step_error(now, transfer_id, attempt_id, (temporary, error), fx),
             TransferInput::Completed { transfer_id, attempt_id, signed_id } => self.completed(now, transfer_id, attempt_id, signed_id, fx),
             TransferInput::CompleteError { transfer_id, attempt_id, temporary, error } => self.complete_error(now, transfer_id, attempt_id, (temporary, error), fx),

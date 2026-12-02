@@ -187,7 +187,7 @@ impl TransferState {
     }
 
     /// The multipart upload exists on the server whatever became of the attempt that created it.
-    pub(super) fn upload_minted(&mut self, id: TransferId, upload_id: String, key: String, fx: &mut Fx) {
+    pub(super) fn upload_minted(&mut self, id: TransferId, request_id: u64, upload_id: String, key: String, fx: &mut Fx) {
         let owned = self.transfers.get(&id).map(|transfer| (transfer.upload_id.is_some(), transfer.stage));
         match owned {
             Some((true, _)) => {}
@@ -198,7 +198,7 @@ impl TransferState {
                 }
                 self.store(&[id], StoreKind::UploadId, fx);
             }
-            _ => self.owe_late_orphan(upload_id, key, None, fx),
+            _ => self.owe_late_orphan(upload_id, key, Some(request_id), fx),
         }
     }
 

@@ -358,7 +358,7 @@ pub enum TransferInput {
     /// Answers when no transfer has work that runs without a new external event.
     #[cfg(test)]
     WhenQuiet { reply: ReplyId },
-    UploadMinted { transfer_id: TransferId, attempt_id: AttemptId, upload_id: String, key: Key },
+    UploadMinted { transfer_id: TransferId, attempt_id: AttemptId, request_id: u64, upload_id: String, key: Key },
     StepError { transfer_id: TransferId, attempt_id: AttemptId, temporary: bool, error: String },
     Completed { transfer_id: TransferId, attempt_id: AttemptId, signed_id: Option<String> },
     CompleteError { transfer_id: TransferId, attempt_id: AttemptId, temporary: bool, error: String },
@@ -646,6 +646,8 @@ pub(super) struct Replacement {
     pub release: Option<u64>,
     /// The old step was paused by this replacement: a rollback shows it queued again.
     pub paused: bool,
+    /// The old upload is a multipart initialization with no upload id: `release` is its `Init` request, and its minted id and answer wait in `held`.
+    pub init: bool,
     /// The results of the first file step of the old transfer that arrived while the replacement was pending, in input order.
     pub held: Vec<TransferInput>,
 }
@@ -981,7 +983,7 @@ impl TransferState {
             TransferInput::Cancel { key: asked, reply } => TransferInput::Cancel { key: match asked { CancelTarget::Exact(exact) => CancelTarget::Exact(key(exact)), CancelTarget::Singleton { singleton, row } => CancelTarget::Singleton { singleton: key(singleton), row: key(row) } }, reply },
             TransferInput::SupplySource { epoch, key: asked, source, reply } => TransferInput::SupplySource { epoch, key: key(asked), source, reply },
             TransferInput::Commit { epoch, key: asked, request, reply } => TransferInput::Commit { epoch, key: key(asked), request, reply },
-            TransferInput::UploadMinted { transfer_id, attempt_id, upload_id, key: asked } => TransferInput::UploadMinted { transfer_id, attempt_id, upload_id, key: key(asked) },
+            TransferInput::UploadMinted { transfer_id, attempt_id, request_id, upload_id, key: asked } => TransferInput::UploadMinted { transfer_id, attempt_id, request_id, upload_id, key: key(asked) },
             TransferInput::StagedDimensions { key: asked, reply } => TransferInput::StagedDimensions { key: key(asked), reply },
             TransferInput::SourceFailed { epoch, key: asked, message, reply } => TransferInput::SourceFailed { epoch, key: key(asked), message, reply },
             TransferInput::Retry { key: asked, source, reply } => TransferInput::Retry { key: key(asked), source, reply },

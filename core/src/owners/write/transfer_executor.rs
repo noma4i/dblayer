@@ -350,7 +350,7 @@ impl TransferExecutor {
         let StepAsk { cycle_id, operation, part, upload_id, source, steps, key, seeded, reason } = ask;
         let source = self.local(transfer_id, source);
         let (progress, started) = (back.clone(), back.clone());
-        let report = { let back = back.clone(); move |upload_id| back.reply(stamp, TransferInput::UploadMinted { transfer_id, attempt_id, upload_id, key: key.clone() }) };
+        let report = { let back = back.clone(); move |upload_id| back.reply(stamp, TransferInput::UploadMinted { transfer_id, attempt_id, request_id: super::wire::step_request_id(transfer_id, cycle_id, super::upload::UploadStage::Init, part.unwrap_or(0)), upload_id, key: key.clone() }) };
         self.task(
             stamp,
             back,

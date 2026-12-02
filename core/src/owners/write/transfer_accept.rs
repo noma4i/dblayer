@@ -175,20 +175,34 @@ impl TransferState {
         matches!(transfer.stage, TransferStage::Uploading | TransferStage::Completing) && transfer.in_flight && known && Self::unclaimed(transfer)
     }
 
+    /// A direct upload also gives way to a multipart upload whose initialization is unanswered and whose upload id is unknown: the step runs in the network, or a restored `Ready` transfer waits for its saved request.
+    fn initializing(transfer: &Transfer) -> bool {
+        let live = transfer.stage == TransferStage::Uploading && transfer.in_flight && transfer.pending_step.is_none();
+        let restored = transfer.stage == TransferStage::Ready && !transfer.in_flight && transfer.pending_step == Some(Self::init_request(transfer));
+        Self::multipart_of(transfer) == Some(true) && transfer.upload_id.is_none() && transfer.confirmed_parts == 0 && (live || restored) && Self::unclaimed_step(transfer)
+    }
+
+    /// The Session request of the initialization, computed once from the transfer, the cycle and the first part.
+    fn init_request(transfer: &Transfer) -> u64 {
+        super::wire::step_request_id(transfer.transfer_id, transfer.cycle_id, super::upload::UploadStage::Init, transfer.confirmed_parts + 1)
+    }
+
     /// A direct upload also gives way to a transfer before its first file step: the source, the copy, the preparation or the measure of the result.
     fn first_step(stage: TransferStage) -> bool { matches!(stage, TransferStage::AwaitingSource | TransferStage::Copying | TransferStage::Preparing | TransferStage::Measuring) }
 
     /// A result of the work of the old transfer while its replacement is pending waits with the replacement until the Store decides: it cannot advance the old transfer, and the preparation slot stays held.
     pub(super) fn hold_result(&mut self, input: TransferInput) -> Option<TransferInput> {
         if self.closing || self.ended { return Some(input); }
-        let (id, attempt, clear) = match &input {
-            TransferInput::CopyDone { transfer_id, attempt_id, .. } | TransferInput::CopyFailed { transfer_id, attempt_id, .. } | TransferInput::PrepareProgress { transfer_id, attempt_id, .. } | TransferInput::Prepared { transfer_id, attempt_id, .. } => (*transfer_id, Some(*attempt_id), None),
-            TransferInput::PrepareCleared { transfer_id, clear_id } => (*transfer_id, None, Some(*clear_id)),
-            TransferInput::TaskFailed { id } => match task_of(*id) { Some((TaskKind::Copy | TaskKind::Prepare, transfer_id)) => (transfer_id, None, None), _ => return Some(input) },
+        let (id, attempt, clear, init) = match &input {
+            TransferInput::CopyDone { transfer_id, attempt_id, .. } | TransferInput::CopyFailed { transfer_id, attempt_id, .. } | TransferInput::PrepareProgress { transfer_id, attempt_id, .. } | TransferInput::Prepared { transfer_id, attempt_id, .. } => (*transfer_id, Some(*attempt_id), None, false),
+            TransferInput::PrepareCleared { transfer_id, clear_id } => (*transfer_id, None, Some(*clear_id), false),
+            TransferInput::TaskFailed { id } => match task_of(*id) { Some((TaskKind::Copy | TaskKind::Prepare, transfer_id)) => (transfer_id, None, None, false), _ => return Some(input) },
+            TransferInput::UploadMinted { transfer_id, .. } => (*transfer_id, None, None, true),
+            TransferInput::StepAnswer { request_id, .. } => match self.replacements.values().find(|replacement| replacement.init && replacement.release == Some(*request_id)) { Some(replacement) => (replacement.old, None, None, true), None => return Some(input) },
             _ => return Some(input),
         };
         let current = self.transfers.get(&id).is_some_and(|transfer| attempt.is_none_or(|attempt_id| attempt_id == transfer.attempt_id) && clear.is_none_or(|clear_id| transfer.clearing == Some(clear_id)));
-        let new = self.replacements.iter().find(|(_, replacement)| replacement.old == id && replacement.phase == ReplacementPhase::Queued && Self::first_step(replacement.expected)).map(|(new, _)| *new);
+        let new = self.replacements.iter().find(|(_, replacement)| replacement.old == id && replacement.phase == ReplacementPhase::Queued && if init { replacement.init } else { Self::first_step(replacement.expected) }).map(|(new, _)| *new);
         let Some(new) = new.filter(|_| current) else { return Some(input) };
         let Some(replacement) = self.replacements.get_mut(&new) else { return Some(input) };
         if let (TransferInput::PrepareProgress { attempt_id, percent, .. }, Some(TransferInput::PrepareProgress { attempt_id: same, percent: kept, .. })) = (&input, replacement.held.last_mut()) {
@@ -231,8 +245,10 @@ impl TransferState {
         Some(super::wire::step_request_id(transfer.transfer_id, transfer.cycle_id, step, part))
     }
 
-    fn unclaimed(transfer: &Transfer) -> bool {
-        !transfer.waiting_retry && transfer.pending_step.is_none() && !transfer.submitted && !transfer.intent_live && !transfer.waits_outbox
+    fn unclaimed(transfer: &Transfer) -> bool { transfer.pending_step.is_none() && Self::unclaimed_step(transfer) }
+
+    fn unclaimed_step(transfer: &Transfer) -> bool {
+        !transfer.waiting_retry && !transfer.submitted && !transfer.intent_live && !transfer.waits_outbox
             && transfer.batch_id.is_none() && !transfer.held && !transfer.on_row && transfer.previous.is_none() && transfer.supply_back.is_none() && transfer.removal.is_none() && transfer.commands.is_empty()
     }
 
@@ -280,7 +296,7 @@ impl TransferState {
                 return Some(*id);
             }
         }
-        if old.iter().flatten().any(|id| self.transfers.get(id).is_none_or(|transfer| transfer.stage != TransferStage::Failed && !(direct.is_some() && (Self::queued(transfer) || self.stepping(transfer) || Self::first_step(transfer.stage) && Self::unclaimed(transfer) || Self::final_mutation(transfer))))) {
+        if old.iter().flatten().any(|id| self.transfers.get(id).is_none_or(|transfer| transfer.stage != TransferStage::Failed && !(direct.is_some() && (Self::queued(transfer) || self.stepping(transfer) || Self::initializing(transfer) || Self::first_step(transfer.stage) && Self::unclaimed(transfer) || Self::final_mutation(transfer))))) {
             reply(fx, rep, TransferAnswer::Err(Fault::InFlight));
             return None;
         }
@@ -289,14 +305,15 @@ impl TransferState {
         }).collect();
         for (&id, old) in ids.iter().zip(old) {
             if let Some(old) = old {
-                let stepping = self.transfers.get(&old).is_some_and(|transfer| self.stepping(transfer));
-                let release = self.transfers.get(&old).filter(|_| stepping).and_then(Self::running_request);
-                if stepping { self.pause_step(old, fx); }
+                let (stepping, init) = self.transfers.get(&old).map_or((false, false), |transfer| (self.stepping(transfer), Self::initializing(transfer)));
+                let release = self.transfers.get(&old).and_then(|transfer| if stepping { Self::running_request(transfer) } else if init { Some(Self::init_request(transfer)) } else { None });
+                let paused = self.transfers.get(&old).is_some_and(|transfer| (stepping || init) && transfer.in_flight);
+                if paused { self.pause_step(old, fx); }
                 let expected = self.stage_of(old).unwrap_or(TransferStage::Failed);
                 let phase = if direct.is_some() && (expected == TransferStage::Failed || self.transfers.get(&old).is_some_and(|transfer| transfer.submitted && Self::final_mutation(transfer))) { ReplacementPhase::Awaiting } else { ReplacementPhase::Queued };
-                self.replacements.insert(id, Replacement { old, operation: None, phase, expected, release, paused: stepping, held: Vec::new() });
+                self.replacements.insert(id, Replacement { old, operation: None, phase, expected, release, paused, init, held: Vec::new() });
                 if phase == ReplacementPhase::Awaiting { continue; }
-                if stepping { self.stage_removal(old, Removal::Discarded); } else { self.remove_with(old, Removal::Discarded, fx); }
+                if stepping || init { self.stage_removal(old, Removal::Discarded); } else { self.remove_with(old, Removal::Discarded, fx); }
                 if let Some(transfer) = self.transfers.get_mut(&old) { transfer.prior = Some(expected); }
             }
         }
