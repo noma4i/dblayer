@@ -58,3 +58,38 @@ fn sess_sealing_closing() {
     let effects = step(&mut state, SessionInput::Closing);
     assert!(matches!(effects.as_slice(), [SessionEffect::Answer { outcome: AuthorOutcome::Error { error: SessionError::Closed, .. }, .. }, SessionEffect::Drained(_)]));
 }
+
+#[test]
+fn sess_sealing_withdrawal_stops_only_before_the_pending_write() {
+    for (seal_started, pending_write) in [(false, false), (true, false), (true, true)] {
+        let mut state = setup();
+        step(&mut state, SessionInput::Snapshot { epoch: 3, online: true });
+        let blocking_seal = (!seal_started).then(|| begin(&mut state, false));
+        let effects = step(&mut state, SessionInput::Mutate {
+            author: OUTBOX_AUTHOR, owner: Some(MutateOwner::Operation { seq: 11 }), req_id: 8,
+            epoch: 3, path: "/read".into(), body: "{}".into(), purpose: 0,
+        });
+        let seal = match (seal_started, effects.as_slice()) {
+            (true, [SessionEffect::SealProbe { seal_id, .. }]) => Some(*seal_id),
+            (false, []) => None,
+            _ => panic!("unexpected initial effects: {effects:?}"),
+        };
+        let batch = pending_write.then(|| {
+            let effects = step(&mut state, SessionInput::Sealed { seal_id: seal.unwrap(), size: 1 });
+            let [SessionEffect::CommitPending { batch, .. }] = effects.as_slice() else { panic!("{effects:?}") };
+            *batch
+        });
+        let withdraw = |op_id| SessionInput::Withdraw { epoch: 3, op_id, req_id: 8, transfer: 13 };
+        assert!(matches!(step(&mut state, withdraw(12)).as_slice(), [SessionEffect::Withdrawn { withdrawn: false, .. }]));
+        assert!(matches!(step(&mut state, withdraw(11)).as_slice(), [SessionEffect::Withdrawn { withdrawn, .. }] if *withdrawn != pending_write));
+        if let Some(batch) = batch {
+            let effects = step(&mut state, SessionInput::Committed(crate::spec::support::committed_at(batch, 1, &[])));
+            assert!(matches!(effects.as_slice(), [SessionEffect::HttpRequest { pending, .. }] if pending.request_id == 8 && pending.author == Some(OUTBOX_AUTHOR)), "{effects:?}");
+        } else if let Some(seal_id) = seal {
+            assert!(step(&mut state, SessionInput::Sealed { seal_id, size: 1 }).is_empty());
+        } else if let Some(seal_id) = blocking_seal {
+            let effects = step(&mut state, SessionInput::Sealed { seal_id, size: 262145 });
+            assert!(matches!(effects.as_slice(), [SessionEffect::Reply { id: 9, .. }]));
+        }
+    }
+}

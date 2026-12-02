@@ -74,6 +74,29 @@ fn out_reserve_op() {
 }
 
 #[test]
+fn out_withdrawal_correlates_the_reservation_and_serializes_row_removal() {
+    let mut twin = Twin::new();
+    let (sends, _) = raw(&mut twin, OutboxInput::SubmitReserved {
+        epoch: EPOCH, op_id: 4, op: model_op("r", Policy::Rollback, true), created_at: 0,
+    });
+    let [Sent::Session(SessionInput::Mutate { req_id, .. })] = sends.as_slice() else { panic!("{sends:?}") };
+    let (sends, _) = raw(&mut twin, OutboxInput::ReserveActiveReplacement {
+        epoch: EPOCH, target: ReserveTarget::Transfer(12), transfer_id: 1, cycle_id: 1,
+    });
+    assert!(matches!(sends.as_slice(), [Sent::Session(SessionInput::Withdraw { transfer: 12, req_id: requested, .. })] if requested == req_id));
+    let withdrawn = |transfer| OutboxInput::Withdrawn { epoch: EPOCH, op_id: 4, req_id: *req_id, transfer, withdrawn: true };
+    assert!(raw(&mut twin, withdrawn(11)).0.is_empty(), "a stale reservation result has no effect");
+    let (sends, _) = raw(&mut twin, withdrawn(12));
+    assert!(matches!(sends.as_slice(), [Sent::Transfer(TransferInput::ReplacementReserved { target: ReserveTarget::Transfer(12), result: Ok(_) })]));
+
+    let (sends, _) = raw(&mut twin, OutboxInput::RowRemoved { model: "Moment".into(), row_id: "r".into(), revision: 1 });
+    assert!(batches(&sends).is_empty(), "Transfer owns the in-flight Store batch");
+    let (sends, _) = raw(&mut twin, OutboxInput::FinishReplacement { target: ReserveTarget::Transfer(12), committed: false });
+    assert!(batches(&sends).iter().flatten().any(|op| matches!(op, StoreOp::RemoveIntent { op_id: 4 })), "{sends:?}");
+    assert!(!sends.iter().any(|sent| matches!(sent, Sent::Session(SessionInput::Mutate { .. }))), "the removed row cannot be sent again");
+}
+
+#[test]
 fn out_reserve_op_while_restoring() {
     let mut twin = Twin::bare();
     let (sends, _) = raw(&mut twin, OutboxInput::ReserveOp { epoch: EPOCH, target: ReserveTarget::Transfer(5) });
