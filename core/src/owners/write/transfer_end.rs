@@ -130,6 +130,9 @@ impl TransferState {
                 transfer.commands = rest.into_iter().chain(later).collect();
                 if !transfer.commands.is_empty() { self.removal_pending.insert(id); }
             }
+            if self.transfers.get(&id).is_some_and(|transfer| transfer.stage == TransferStage::Mutating && !transfer.submitted && transfer.intent_live && transfer.batch_id.is_none() && !transfer.direct_waiting()) {
+                self.submit_mutation(id, fx);
+            }
         }
     }
 

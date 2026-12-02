@@ -769,6 +769,9 @@ pub struct Transfer {
 impl Transfer {
     /// The file that goes to the network is larger than the limit of its source.
     pub(super) fn over_limit(&self, size: u64) -> bool { self.max_bytes.is_some_and(|limit| size > limit) }
+
+    /// A same-target direct call waits in the command order of this transfer: its next file step and its unsent final intent give way to the replay.
+    pub(super) fn direct_waiting(&self) -> bool { self.commands.iter().any(|command| matches!(command, Waiting::Direct { .. })) }
 }
 
 /// The elements of one `AcceptBatch`: one reply, N receipts after the common `Committed`.

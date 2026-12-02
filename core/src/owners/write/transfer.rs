@@ -259,6 +259,7 @@ impl TransferState {
                 transfer.stage = transfer.prior.take().unwrap_or(TransferStage::Failed);
                 transfer.removal = None;
             }
+            if transfer.stage == TransferStage::Mutating && !transfer.submitted { self.removal_pending.insert(old); }
             if resumed { self.show_queued(old, fx); }
             if self.stage_of(old) == Some(TransferStage::Preparing) { self.free_prepare_slot(fx); }
         }
@@ -1255,6 +1256,10 @@ impl TransferState {
     /// The final mutation goes to Outbox as an operation of the origin `Transfer{key}`.
     pub(super) fn submit_mutation(&mut self, id: TransferId, fx: &mut Fx) {
         let Some(transfer) = self.transfers.get_mut(&id) else { return };
+        if transfer.direct_waiting() {
+            self.removal_pending.insert(id);
+            return;
+        }
         transfer.submitted = true;
         let signed = transfer.signed_id.clone().unwrap_or_default();
         let mut op = NewOp { origin: OpSource::Transfer { transfer_id: transfer.transfer_id, cycle_id: transfer.cycle_id }, body: transfer.mutation.body.replace(SIGNED_ID_SENTINEL, &signed), ..transfer.mutation.clone() };

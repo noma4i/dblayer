@@ -274,7 +274,7 @@ impl TransferState {
             _ => items.iter().map(|item| self.open_id(&item.key)).collect(),
         };
         if let (Some(target), Some(Some(id))) = (&direct, old.first()) {
-            if let Some(transfer) = self.transfers.get_mut(id).filter(|transfer| matches!(transfer.stage, TransferStage::Reserving | TransferStage::Accepting) && transfer.batch_id.is_none() && !transfer.held && !transfer.on_row) {
+            if let Some(transfer) = self.transfers.get_mut(id).filter(|transfer| matches!(transfer.stage, TransferStage::Reserving | TransferStage::Accepting | TransferStage::PersistingCopy | TransferStage::PersistingPrepared | TransferStage::PersistingAttempt | TransferStage::PersistingPart | TransferStage::PersistingComplete | TransferStage::PersistingFailure) && transfer.batch_id.is_none() && !transfer.held && !transfer.on_row) {
                 transfer.commands.push(Waiting::Direct { epoch, item: Box::new(items.remove(0)), target: target.clone(), rep });
                 self.removal_pending.insert(*id);
                 return Some(*id);
@@ -293,7 +293,7 @@ impl TransferState {
                 let release = self.transfers.get(&old).filter(|_| stepping).and_then(Self::running_request);
                 if stepping { self.pause_step(old, fx); }
                 let expected = self.stage_of(old).unwrap_or(TransferStage::Failed);
-                let phase = if direct.is_some() && (expected == TransferStage::Failed || self.transfers.get(&old).is_some_and(Self::final_mutation)) { ReplacementPhase::Awaiting } else { ReplacementPhase::Queued };
+                let phase = if direct.is_some() && (expected == TransferStage::Failed || self.transfers.get(&old).is_some_and(|transfer| transfer.submitted && Self::final_mutation(transfer))) { ReplacementPhase::Awaiting } else { ReplacementPhase::Queued };
                 self.replacements.insert(id, Replacement { old, operation: None, phase, expected, release, paused: stepping, held: Vec::new() });
                 if phase == ReplacementPhase::Awaiting { continue; }
                 if stepping { self.stage_removal(old, Removal::Discarded); } else { self.remove_with(old, Removal::Discarded, fx); }
