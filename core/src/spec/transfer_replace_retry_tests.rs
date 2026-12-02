@@ -45,6 +45,76 @@ fn replacing() -> (Twin, TransferId, TransferId, Out) {
 fn finished_replacement(out: &Out, committed: bool) -> usize { out.outbox.iter().filter(|input| matches!(input, OutboxInput::FinishReplacement { committed: found, .. } if *found == committed)).count() }
 
 #[test]
+fn xfer_preparation_replacement_settles_the_old_copy_at_the_store_boundary() {
+    use crate::owners::write::transfer::{CancelTarget, TransferEffect};
+    for rejection in [None, Some(RejectReason::Storage("locked".into())), Some(RejectReason::NoSession)] {
+        let mut twin = Twin::new();
+        let (old, old_reply, _) = twin.accepting(KEY, 1);
+        twin.commit();
+        let reply = twin.reply();
+        let reserving = twin.post(TransferInput::AcceptDirect {
+            epoch: EPOCH, item: Box::new(item(KEY, 1)), target: CancelTarget::Exact(KEY.into()), reply,
+        });
+        let [OutboxInput::ReserveReplacement { target: ReserveTarget::Transfer(new), .. }] = reserving.outbox.as_slice() else { panic!("{reserving:?}") };
+        twin.post(TransferInput::ReplacementReserved { target: ReserveTarget::Transfer(*new), result: Ok((8, None)) });
+        let finished = twin.copy_done(old);
+        assert!(finished.batches.is_empty() && finished.replies(old_reply).is_empty());
+
+        let settled = match &rejection { Some(reason) => twin.reject(reason.clone()), None => twin.commit() };
+        let stopped = settled.runs.iter().filter(|effect| matches!(effect, TransferEffect::CopyCancel { transfer_id } if *transfer_id == old)).count();
+        match rejection {
+            None => {
+                assert_eq!(stopped, 1);
+                assert_eq!(Twin::fault(&settled, old_reply), Some(Fault::Ended(crate::ffi::EndCause::Discarded)));
+            }
+            Some(RejectReason::Storage(_)) => {
+                assert_eq!(stopped, 0);
+                assert_eq!(twin.stage(old), TransferStage::PersistingCopy);
+                assert!(matches!(Twin::fault(&settled, reply), Some(Fault::Rejected(RejectReason::Storage(_)))));
+                assert!(matches!(twin.commit().replies(old_reply).as_slice(), [TransferAnswer::Receipt(_)]));
+            }
+            Some(RejectReason::NoSession) => {
+                assert_eq!(stopped, 1);
+                assert_eq!(Twin::fault(&settled, old_reply), Some(Fault::Ended(crate::ffi::EndCause::SessionEnded)));
+                assert_eq!(Twin::fault(&settled, reply), Some(Fault::Ended(crate::ffi::EndCause::SessionEnded)));
+                assert_eq!(twin.stage(old), TransferStage::Done);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[test]
+fn xfer_preparation_replacement_replays_a_held_prepared_result_on_rollback() {
+    use crate::owners::write::transfer::{CancelTarget, TransferEffect};
+    let mut twin = Twin::new();
+    let mut preparing = item(KEY, 1);
+    preparing.prepare = Some(vec![1]);
+    let old_reply = twin.reply();
+    twin.post(TransferInput::Accept { epoch: EPOCH, item: Box::new(preparing), reply: old_reply });
+    let old = twin.state().open_id(KEY).unwrap();
+    twin.post(TransferInput::OpReserved { target: ReserveTarget::Transfer(old), result: Ok(OP_ID) });
+    twin.commit();
+    twin.copy_done(old);
+    twin.commit();
+    twin.post(TransferInput::PrepareSlotFreed);
+    let attempt = twin.attempt(old);
+    let reply = twin.reply();
+    let reserving = twin.post(TransferInput::AcceptDirect {
+        epoch: EPOCH, item: Box::new(item(KEY, 1)), target: CancelTarget::Exact(KEY.into()), reply,
+    });
+    let [OutboxInput::ReserveReplacement { target: ReserveTarget::Transfer(new), .. }] = reserving.outbox.as_slice() else { panic!("{reserving:?}") };
+    twin.post(TransferInput::ReplacementReserved { target: ReserveTarget::Transfer(*new), result: Ok((8, None)) });
+    let received = twin.post(TransferInput::Prepared {
+        transfer_id: old, attempt_id: attempt, outcome: crate::ffi::PrepareOutcome::Done { name: None, mime: None },
+    });
+    assert!(received.runs.is_empty() && received.batches.is_empty(), "{received:?}");
+    let rolled_back = twin.reject(RejectReason::Storage("locked".into()));
+    assert!(matches!(Twin::fault(&rolled_back, reply), Some(Fault::Rejected(RejectReason::Storage(_)))));
+    assert_eq!(rolled_back.runs.iter().filter(|effect| matches!(effect, TransferEffect::Measure { transfer_id, attempt_id } if (*transfer_id, *attempt_id) == (old, attempt))).count(), 1);
+}
+
+#[test]
 fn xfer_replace_rejected_invalid_keeps_failed() {
     let (mut twin, old, _, _) = replacing();
     let error = twin.t(old).error.clone().expect("the failure has a cause");
