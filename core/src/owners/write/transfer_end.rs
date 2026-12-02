@@ -107,7 +107,7 @@ impl TransferState {
                     Waiting::Asked { rep, ids, answer: Some(RetryAnswer::Current) } if matches!(transfer.stage, TransferStage::Failed | TransferStage::PersistingFailure | TransferStage::PersistingRetry) && ids.contains(&(id, transfer.cycle_id)) => Waiting::Retry(None, rep),
                     other => other,
                 };
-                if Self::defers_removal(transfer.stage, transfer.batch_id.is_some(), transfer.supply_back.is_some(), transfer.commit_reply.is_some()) || matches!(command, Waiting::Asked { answer: None, .. }) || (transfer.stage == TransferStage::Removing && matches!(command, Waiting::Retry(..))) {
+                if Self::defers_removal(transfer.stage, transfer.batch_id.is_some(), transfer.supply_back.is_some(), transfer.commit_reply.is_some()) || (matches!(command, Waiting::Direct { .. }) && self.upload_id_unsettled(transfer)) || matches!(command, Waiting::Asked { answer: None, .. }) || (transfer.stage == TransferStage::Removing && matches!(command, Waiting::Retry(..))) {
                     rest.push_front(command);
                     break;
                 }

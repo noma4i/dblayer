@@ -793,6 +793,8 @@ impl TransferState {
                     let seed = self.transfers.get(&old).and_then(|transfer| transfer.seeded.clone()).filter(|(request_id, _)| release == Some(*request_id)).map(|(request_id, answer)| (request_id, answer.ok().map(|(body, _)| body)));
                     if let Some(transfer) = self.transfers.get_mut(&old) { transfer.outcomes.insert(transfer.cycle_id, OutboxOutcome::Discarded); }
                     self.stop_first_step(old, fx);
+                    let recorded = self.transfers.get(&old).and_then(|transfer| Self::removal_orphan(transfer, &Removal::Discarded)).filter(|upload_id| self.minted.get(upload_id).is_some_and(|debt| debt.transfer == Some(old) && debt.record == MintedRecord::Recorded));
+                    if let Some(upload_id) = recorded { self.minted.remove(&upload_id); }
                     self.removing_committed(now, &[old], fx);
                     if let Some(request_id) = release { run(fx, TransferEffect::ReleaseStep { request_id }); }
                     fx.push(Effect::Send(Outbound::new(self.peers.outbox, OutboxInput::FinishReplacement { target: ReserveTarget::Transfer(*id), committed: true })));

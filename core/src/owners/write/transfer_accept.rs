@@ -241,9 +241,14 @@ impl TransferState {
 
     fn multipart_of(transfer: &Transfer) -> Option<bool> { transfer.steps.as_ref().and_then(|steps| serde_json::from_str::<super::upload_codec::StepsBody>(&steps.body).ok()).map(|body| body.multipart) }
 
-    /// The `upload_id` is in the Store: no minted debt and no write of it in flight.
+    /// The `upload_id` is in the Store: in the row or behind a durable Recorded orphan, and no write of it in flight.
     fn upload_id_durable(&self, transfer: &Transfer) -> bool {
-        transfer.upload_id.as_ref().is_some_and(|upload_id| !self.minted.contains_key(upload_id)) && !self.pending.values().any(|pending| pending.kind == StoreKind::UploadId && pending.ids.contains(&transfer.transfer_id))
+        transfer.upload_id.as_ref().is_some_and(|upload_id| self.minted.get(upload_id).is_none_or(|debt| debt.record == MintedRecord::Recorded)) && !self.pending.values().any(|pending| pending.kind == StoreKind::UploadId && pending.ids.contains(&transfer.transfer_id))
+    }
+
+    /// The `upload_id` of a transfer is minted and neither in its row nor behind a committed abort record: a direct call waits for the write.
+    pub(super) fn upload_id_unsettled(&self, transfer: &Transfer) -> bool {
+        transfer.upload_id.is_some() && !self.upload_id_durable(transfer)
     }
 
     /// The Session request of the file step a transfer runs or runs next, derived once from the next step, the multipart choice, the upload id, the cycle and the part.
@@ -307,7 +312,8 @@ impl TransferState {
             _ => items.iter().map(|item| self.open_id(&item.key)).collect(),
         };
         if let (Some(target), Some(Some(id))) = (&direct, old.first()) {
-            if let Some(transfer) = self.transfers.get_mut(id).filter(|transfer| matches!(transfer.stage, TransferStage::Reserving | TransferStage::Accepting | TransferStage::PersistingCopy | TransferStage::PersistingPrepared | TransferStage::PersistingAttempt | TransferStage::PersistingPart | TransferStage::PersistingComplete | TransferStage::PersistingFailure) && transfer.batch_id.is_none() && !transfer.held && !transfer.on_row) {
+            let unsettled = self.transfers.get(id).is_some_and(|transfer| matches!(transfer.stage, TransferStage::Ready | TransferStage::Uploading | TransferStage::Completing) && self.upload_id_unsettled(transfer));
+            if let Some(transfer) = self.transfers.get_mut(id).filter(|transfer| (unsettled || matches!(transfer.stage, TransferStage::Reserving | TransferStage::Accepting | TransferStage::PersistingCopy | TransferStage::PersistingPrepared | TransferStage::PersistingAttempt | TransferStage::PersistingPart | TransferStage::PersistingComplete | TransferStage::PersistingFailure | TransferStage::PersistingRetry | TransferStage::PersistingBatchIntent)) && transfer.batch_id.is_none() && !transfer.held && !transfer.on_row) {
                 transfer.commands.push(Waiting::Direct { epoch, item: Box::new(items.remove(0)), target: target.clone(), rep });
                 self.removal_pending.insert(*id);
                 return Some(*id);
