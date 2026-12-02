@@ -267,14 +267,14 @@ impl TransferState {
 
     /// The replacement of `new` does not happen: the replaced transfer returns to the stage it had before (`Ready` or `Failed`) and Outbox ends the replacement.
     pub(super) fn restore_replaced(&mut self, new: TransferId, fx: &mut Fx) -> Option<(TransferId, Vec<TransferInput>)> {
-        let Replacement { old, phase, paused, held, init, release, .. } = self.replacements.remove(&new)?;
+        let Replacement { old, phase, paused, held, release, .. } = self.replacements.remove(&new)?;
         let resumed = paused && phase != ReplacementPhase::Awaiting && !self.closing && !self.ended;
         if let Some(transfer) = self.transfers.get_mut(&old) {
             if phase != ReplacementPhase::Awaiting {
                 transfer.stage = transfer.prior.take().unwrap_or(TransferStage::Failed);
                 transfer.removal = None;
             }
-            if init && release.is_some_and(|request| held.iter().any(|input| matches!(input, TransferInput::StepAnswer { request_id, .. } if *request_id == request))) { transfer.pending_step = release; }
+            if release.is_some_and(|request| held.iter().any(|input| matches!(input, TransferInput::StepAnswer { request_id, .. } if *request_id == request))) { transfer.pending_step = release; }
             if transfer.stage == TransferStage::Mutating && !transfer.submitted { self.removal_pending.insert(old); }
             if resumed { self.show_queued(old, fx); }
             if self.stage_of(old) == Some(TransferStage::Preparing) { self.free_prepare_slot(fx); }
@@ -283,14 +283,19 @@ impl TransferState {
         Some((old, held))
     }
 
-    /// A committed replacement of an initialization: the seeded or held answers of the exact request commit their abort debt with their removal first, then the retained minted notice runs against the owned debt.
-    fn release_init(&mut self, now: Time, seed: Option<(u64, Option<String>)>, held: Vec<TransferInput>, fx: &mut Fx) {
+    /// A committed replacement of a file step: the seeded or held answers of the exact request leave with their removal. An initialization commits its abort debt with the removal first, any other step retires the answer undecoded. The retained minted notice runs against the owned debt.
+    fn release_answers(&mut self, now: Time, seed: Option<(u64, Option<String>)>, held: Vec<TransferInput>, init: bool, fx: &mut Fx) {
         if self.closing || self.ended { return; }
         let (answers, rest): (Vec<_>, Vec<_>) = held.into_iter().filter(|input| !matches!(input, TransferInput::Tick { .. })).partition(|input| matches!(input, TransferInput::StepAnswer { .. }));
-        let held_answers = answers.into_iter().filter_map(|input| match input { TransferInput::StepAnswer { request_id, outcome: crate::owners::session::AuthorOutcome::Response { body, .. } } => Some((request_id, Some(body))), _ => None });
+        let held_answers = answers.into_iter().filter_map(|input| match input { TransferInput::StepAnswer { request_id, outcome: crate::owners::session::AuthorOutcome::Response { body, .. } } => Some((request_id, Some(body))), TransferInput::StepAnswer { request_id, outcome: crate::owners::session::AuthorOutcome::Error { pending_retained: false, .. } } => Some((request_id, None)), _ => None });
         let mut seen = std::collections::BTreeSet::new();
         let answers: Vec<_> = seed.into_iter().chain(held_answers).filter(|(request_id, _)| seen.insert(*request_id)).collect();
-        self.answers_restored(answers, fx);
+        if init {
+            self.answers_restored(answers, fx);
+        } else {
+            let removals: Vec<StoreOp> = answers.into_iter().filter(|(request_id, _)| !self.answer_attached(*request_id)).map(|(request_id, _)| StoreOp::RemoveAnswer { request_id }).collect();
+            self.commit_ops(removals, fx);
+        }
         self.replay_results(now, rest, fx);
     }
 
@@ -783,15 +788,15 @@ impl TransferState {
         }
         if pending.kind == StoreKind::SyncUpload {
             for id in &pending.ids {
-                if let Some(Replacement { old, release, init, retry, held, .. }) = self.replacements.remove(id) {
+                if let Some(Replacement { old, release, init, retry, expected, held, .. }) = self.replacements.remove(id) {
                     if let Some(attempt_id) = self.transfers.get(&old).map(|transfer| transfer.attempt_id).filter(|_| retry) { fx.push(Effect::Cancel(ScheduleId(RETRY_TIMER + attempt_id))); }
-                    let seed = self.transfers.get(&old).and_then(|transfer| transfer.seeded.clone()).filter(|(request_id, _)| release == Some(*request_id)).and_then(|(request_id, answer)| answer.ok().map(|(body, _)| (request_id, Some(body))));
+                    let seed = self.transfers.get(&old).and_then(|transfer| transfer.seeded.clone()).filter(|(request_id, _)| release == Some(*request_id)).map(|(request_id, answer)| (request_id, answer.ok().map(|(body, _)| body)));
                     if let Some(transfer) = self.transfers.get_mut(&old) { transfer.outcomes.insert(transfer.cycle_id, OutboxOutcome::Discarded); }
                     self.stop_first_step(old, fx);
                     self.removing_committed(now, &[old], fx);
                     if let Some(request_id) = release { run(fx, TransferEffect::ReleaseStep { request_id }); }
                     fx.push(Effect::Send(Outbound::new(self.peers.outbox, OutboxInput::FinishReplacement { target: ReserveTarget::Transfer(*id), committed: true })));
-                    if init { self.release_init(now, seed, held, fx); }
+                    if init || expected == TransferStage::Ready && release.is_some() { self.release_answers(now, seed, held, init, fx); }
                 }
             }
         }
