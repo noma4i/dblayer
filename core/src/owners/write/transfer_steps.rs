@@ -117,16 +117,21 @@ impl TransferState {
         let blocked = self.online != Some(true);
         let ids: Vec<TransferId> = self.scan().filter(|transfer| matches!(transfer.stage, TransferStage::Uploading | TransferStage::Completing) && (blocked || (self.saving && !transfer.urgent))).map(|transfer| transfer.transfer_id).collect();
         for id in ids {
-            let Some(transfer) = self.transfers.get_mut(&id) else { continue };
-            transfer.next_step = if transfer.stage == TransferStage::Completing { NextStep::Complete } else { NextStep::Part(transfer.confirmed_parts + 1) };
-            transfer.stage = TransferStage::Ready;
-            transfer.waiting_retry = false;
-            let attempt_id = transfer.attempt_id;
-            if std::mem::replace(&mut transfer.in_flight, false) {
-                run(fx, TransferEffect::CancelStep { transfer_id: id });
-                fx.push(Effect::Cancel(put_timer(attempt_id)));
-            }
+            self.pause_step(id, fx);
             self.show_queued(id, fx);
+        }
+    }
+
+    /// The step in the network goes back to `Ready` at the part it has not confirmed, or at `Complete`: its attempt and timer are cancelled and a late answer finds no live attempt.
+    pub(super) fn pause_step(&mut self, id: TransferId, fx: &mut Fx) {
+        let Some(transfer) = self.transfers.get_mut(&id) else { return };
+        transfer.next_step = if transfer.stage == TransferStage::Completing { NextStep::Complete } else { NextStep::Part(transfer.confirmed_parts + 1) };
+        transfer.stage = TransferStage::Ready;
+        transfer.waiting_retry = false;
+        let attempt_id = transfer.attempt_id;
+        if std::mem::replace(&mut transfer.in_flight, false) {
+            run(fx, TransferEffect::CancelStep { transfer_id: id });
+            fx.push(Effect::Cancel(put_timer(attempt_id)));
         }
     }
 

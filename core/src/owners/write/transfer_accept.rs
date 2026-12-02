@@ -167,8 +167,35 @@ impl TransferState {
     }
 
     /// A direct upload gives way to a queued transfer that nothing has started: no attempt, retry wait, step or final intent, one file of its own.
-    fn queued(transfer: &Transfer) -> bool {
-        transfer.stage == TransferStage::Ready && !transfer.in_flight && !transfer.waiting_retry && transfer.pending_step.is_none() && !transfer.submitted && !transfer.intent_live && !transfer.waits_outbox
+    fn queued(transfer: &Transfer) -> bool { transfer.stage == TransferStage::Ready && !transfer.in_flight && Self::unclaimed(transfer) }
+
+    /// A direct upload also gives way to a single-part step or a multipart step with a durable upload id that runs in the network: no multipart initiation that could still create an unknown id.
+    fn stepping(&self, transfer: &Transfer) -> bool {
+        let known = Self::multipart_of(transfer).is_some_and(|multipart| !multipart || self.upload_id_durable(transfer));
+        matches!(transfer.stage, TransferStage::Uploading | TransferStage::Completing) && transfer.in_flight && known && Self::unclaimed(transfer)
+    }
+
+    fn multipart_of(transfer: &Transfer) -> Option<bool> { transfer.steps.as_ref().and_then(|steps| serde_json::from_str::<super::upload_codec::StepsBody>(&steps.body).ok()).map(|body| body.multipart) }
+
+    /// The `upload_id` is in the Store: no minted debt and no write of it in flight.
+    fn upload_id_durable(&self, transfer: &Transfer) -> bool {
+        transfer.upload_id.as_ref().is_some_and(|upload_id| !self.minted.contains_key(upload_id)) && !self.pending.values().any(|pending| pending.kind == StoreKind::UploadId && pending.ids.contains(&transfer.transfer_id))
+    }
+
+    /// The Session request of the running step, by the step and part the codec sends: `Create` or `Presign` of the current part, `Complete` of a multipart upload at part 0.
+    fn running_request(transfer: &Transfer) -> Option<u64> {
+        use super::upload::UploadStage;
+        let (step, part) = match (transfer.stage, Self::multipart_of(transfer)?) {
+            (TransferStage::Uploading, false) => (UploadStage::Create, transfer.confirmed_parts + 1),
+            (TransferStage::Uploading, true) => (UploadStage::Presign, transfer.confirmed_parts + 1),
+            (TransferStage::Completing, true) => (UploadStage::Complete, 0),
+            _ => return None,
+        };
+        Some(super::wire::step_request_id(transfer.transfer_id, transfer.cycle_id, step, part))
+    }
+
+    fn unclaimed(transfer: &Transfer) -> bool {
+        !transfer.waiting_retry && transfer.pending_step.is_none() && !transfer.submitted && !transfer.intent_live && !transfer.waits_outbox
             && transfer.batch_id.is_none() && !transfer.held && !transfer.on_row && transfer.previous.is_none() && transfer.supply_back.is_none() && transfer.removal.is_none() && transfer.commands.is_empty()
     }
 
@@ -205,7 +232,7 @@ impl TransferState {
             }
             _ => items.iter().map(|item| self.open_id(&item.key)).collect(),
         };
-        if old.iter().flatten().any(|id| self.transfers.get(id).is_none_or(|transfer| transfer.stage != TransferStage::Failed && !(direct.is_some() && (Self::queued(transfer) || Self::final_mutation(transfer))))) {
+        if old.iter().flatten().any(|id| self.transfers.get(id).is_none_or(|transfer| transfer.stage != TransferStage::Failed && !(direct.is_some() && (Self::queued(transfer) || self.stepping(transfer) || Self::final_mutation(transfer))))) {
             return reply(fx, rep, TransferAnswer::Err(Fault::InFlight));
         }
         let ids: Vec<TransferId> = items.into_iter().map(|item| {
@@ -213,11 +240,14 @@ impl TransferState {
         }).collect();
         for (&id, old) in ids.iter().zip(old) {
             if let Some(old) = old {
+                let stepping = self.transfers.get(&old).is_some_and(|transfer| self.stepping(transfer));
+                let release = self.transfers.get(&old).filter(|_| stepping).and_then(Self::running_request);
+                if stepping { self.pause_step(old, fx); }
                 let expected = self.stage_of(old).unwrap_or(TransferStage::Failed);
                 let phase = if direct.is_some() && (expected == TransferStage::Failed || self.transfers.get(&old).is_some_and(Self::final_mutation)) { ReplacementPhase::Awaiting } else { ReplacementPhase::Queued };
-                self.replacements.insert(id, Replacement { old, operation: None, phase, expected });
+                self.replacements.insert(id, Replacement { old, operation: None, phase, expected, release, paused: stepping });
                 if phase == ReplacementPhase::Awaiting { continue; }
-                self.remove_with(old, Removal::Discarded, fx);
+                if stepping { self.stage_removal(old, Removal::Discarded); } else { self.remove_with(old, Removal::Discarded, fx); }
                 if let Some(transfer) = self.transfers.get_mut(&old) { transfer.prior = Some(expected); }
             }
         }
@@ -472,6 +502,11 @@ impl TransferState {
     /// The transfer waits in `Removing` for the batch of its removal.
     pub(super) fn remove_with(&mut self, id: TransferId, removal: Removal, fx: &mut Fx) {
         self.release_step(id, fx);
+        self.stage_removal(id, removal);
+    }
+
+    /// The transfer waits in `Removing` with its Session request still held.
+    fn stage_removal(&mut self, id: TransferId, removal: Removal) {
         if let Some(transfer) = self.transfers.get_mut(&id) {
             transfer.stage = TransferStage::Removing;
             transfer.removal = Some(removal);

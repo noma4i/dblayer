@@ -638,6 +638,10 @@ pub(super) struct Replacement {
     pub operation: Option<super::outbox::ReplacementOperation>,
     pub phase: ReplacementPhase,
     pub expected: TransferStage,
+    /// The request of the old file step that Session keeps until the replacement commits.
+    pub release: Option<u64>,
+    /// The old step was paused by this replacement: a rollback shows it queued again.
+    pub paused: bool,
 }
 
 #[derive(Clone, Debug)]

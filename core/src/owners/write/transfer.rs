@@ -184,14 +184,17 @@ impl TransferState {
         }
     }
 
+    /// The Session request of the step of `transfer`: the restored pair, or the `Init` pair of an attempt that has no upload identity yet.
+    pub(super) fn step_request(transfer: &Transfer, closing: bool) -> Option<u64> {
+        transfer.pending_step.or_else(|| (!closing && (transfer.in_flight || transfer.stage == TransferStage::Ready) && transfer.attempts > 0 && transfer.confirmed_parts == 0 && transfer.upload_id.is_none() && transfer.signed_id.is_none()).then(|| super::wire::step_request_id(transfer.transfer_id, transfer.cycle_id, super::upload::UploadStage::Init, 1)))
+    }
+
     pub(super) fn release_step(&mut self, id: TransferId, fx: &mut Fx) {
         let closing = self.closing;
         let Some(transfer) = self.transfers.get_mut(&id) else { return };
-        if let Some(request_id) = transfer.pending_step.take() {
-            run(fx, TransferEffect::ReleaseStep { request_id });
-        } else if !closing && (transfer.in_flight || transfer.stage == TransferStage::Ready) && transfer.attempts > 0 && transfer.confirmed_parts == 0 && transfer.upload_id.is_none() && transfer.signed_id.is_none() {
-            run(fx, TransferEffect::ReleaseStep { request_id: super::wire::step_request_id(id, transfer.cycle_id, super::upload::UploadStage::Init, 1) });
-        }
+        let Some(request_id) = Self::step_request(transfer, closing) else { return };
+        transfer.pending_step = None;
+        run(fx, TransferEffect::ReleaseStep { request_id });
     }
 
     /// `xfer_released_init_answer_owes_abort`: the answer of a released `Init` pair that created a multipart upload no transfer owns.
@@ -249,8 +252,9 @@ impl TransferState {
 
     /// The replacement of `new` does not happen: the replaced transfer returns to the stage it had before (`Ready` or `Failed`) and Outbox ends the replacement.
     pub(super) fn restore_replaced(&mut self, new: TransferId, fx: &mut Fx) -> Option<TransferId> {
-        let Replacement { old, phase, .. } = self.replacements.remove(&new)?;
+        let Replacement { old, phase, paused, .. } = self.replacements.remove(&new)?;
         let waiting = self.transfers.get_mut(&new).map(|transfer| std::mem::take(&mut transfer.commands)).unwrap_or_default();
+        let resumed = paused && phase != ReplacementPhase::Awaiting && !self.closing && !self.ended;
         if let Some(transfer) = self.transfers.get_mut(&old) {
             if phase != ReplacementPhase::Awaiting {
                 transfer.stage = transfer.prior.take().unwrap_or(TransferStage::Failed);
@@ -260,6 +264,7 @@ impl TransferState {
                 transfer.commands.extend(waiting);
                 self.removal_pending.insert(old);
             }
+            if resumed { self.show_queued(old, fx); }
         } else {
             for command in waiting {
                 let (Waiting::Removal(rep, _) | Waiting::Retry(_, rep) | Waiting::Commit(_, _, rep) | Waiting::Asked { rep, .. }) = command;
@@ -753,9 +758,10 @@ impl TransferState {
         }
         if pending.kind == StoreKind::SyncUpload {
             for id in &pending.ids {
-                if let Some(Replacement { old, .. }) = self.replacements.remove(id) {
+                if let Some(Replacement { old, release, .. }) = self.replacements.remove(id) {
                     if let Some(transfer) = self.transfers.get_mut(&old) { transfer.outcomes.insert(transfer.cycle_id, OutboxOutcome::Discarded); }
                     self.removing_committed(now, &[old], fx);
+                    if let Some(request_id) = release { run(fx, TransferEffect::ReleaseStep { request_id }); }
                     fx.push(Effect::Send(Outbound::new(self.peers.outbox, OutboxInput::FinishReplacement { target: ReserveTarget::Transfer(*id), committed: true })));
                 }
             }
