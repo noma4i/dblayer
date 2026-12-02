@@ -344,3 +344,37 @@ fn xfer_batch_member_cancel_invalid_returns_the_member() {
     assert_eq!(twin.stage(ids[0]), TransferStage::BatchReady, "the member is back in its stage");
     assert_eq!(twin.stage(ids[1]), TransferStage::BatchReady, "the batch waits");
 }
+
+#[test]
+fn xfer_direct_replacement_owns_the_previous_file_retry_until_store_decides() {
+    use crate::owners::write::transfer::{CancelTarget, TransferTick};
+    for commit in [false, true] {
+        let mut twin = Twin::new();
+        let old = twin.uploading(KEY, 3);
+        let retry = twin.step_error(old, true).schedules.into_iter().find_map(|(_, input)| match input {
+            TransferInput::Tick { kind: TransferTick::Retry { transfer_id, .. } } if transfer_id == old => Some(input),
+            _ => None,
+        }).expect("the transient file failure schedules another attempt");
+        let reply = twin.reply();
+        let reserved = twin.post(TransferInput::AcceptDirect {
+            epoch: EPOCH, item: Box::new(item(KEY, 1)), target: CancelTarget::Exact(KEY.into()), reply,
+        });
+        let [OutboxInput::ReserveReplacement { target: ReserveTarget::Transfer(new), .. }] = reserved.outbox.as_slice() else { panic!("{reserved:?}") };
+        let target = ReserveTarget::Transfer(*new);
+        let request = crate::owners::write::wire::step_request_id(old, twin.t(old).cycle_id, crate::owners::write::upload::UploadStage::Create, 1);
+        let writing = twin.post(TransferInput::ReplacementReserved { target, result: Ok((8, None)) });
+        assert!(reserved.releases().is_empty() && writing.releases().is_empty());
+        let held = twin.post(retry);
+        assert!(held.steps().is_empty() && held.batches.is_empty(), "no retry before the Store decision");
+        if commit {
+            let accepted = twin.commit();
+            assert_eq!(accepted.releases(), vec![request]);
+            assert!(accepted.steps().is_empty());
+        } else {
+            let rolled_back = twin.reject(RejectReason::Storage("locked".into()));
+            assert!(matches!(Twin::fault(&rolled_back, reply), Some(Fault::Rejected(RejectReason::Storage(_)))));
+            assert!(rolled_back.releases().is_empty());
+            assert_eq!(twin.commit().steps().len(), 1, "the original retry starts after restoration");
+        }
+    }
+}
