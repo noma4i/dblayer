@@ -66,7 +66,7 @@ fn xfer_prop_held_step_released() {
             outs.push(match step {
                 Setup::RestoreReady => twin.post(TransferInput::RestoreReady { epoch: EPOCH }),
                 Setup::Online => twin.online(true),
-                Setup::Interest => twin.post(TransferInput::StatusInterestPlus { key: KEY.into(), stream_id: 5 }),
+                Setup::Interest => twin.post(TransferInput::StatusInterestPlus { key: KEY.into(), stream_id: 5, generation: 0 }),
             });
         }
         let refs: Vec<&Out> = outs.iter().collect();

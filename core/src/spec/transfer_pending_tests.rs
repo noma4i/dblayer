@@ -352,7 +352,7 @@ fn xfer_pending_interest() {
     let mut twin = Twin::offline();
     let (_, _) = pending(&mut twin);
     twin.commit();
-    let out = twin.post(TransferInput::StatusInterestPlus { key: KEY.into(), stream_id: 43 });
+    let out = twin.post(TransferInput::StatusInterestPlus { key: KEY.into(), stream_id: 43, generation: 0 });
     assert_eq!(out.statuses(), vec![(43, crate::owners::write::transfer::Shown::WaitingSource)]);
     let blob = crate::owners::read::deliveries::BlobStatus::of(&out.statuses()[0].1);
     assert_eq!((blob.status, blob.wait_reason.as_deref()), (crate::owners::write::upload::UploadStatus::Waiting, Some("source_pending")));

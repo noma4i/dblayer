@@ -247,6 +247,7 @@ impl Store {
             if seen < floor {
                 return Err(CoreError::Internal(format!("the snapshot is at revision {seen}, older than {floor}")));
             }
+            let id = &super::readers::resolve_in(reader, model, id)?;
             let own = self.transfer_info(reader, (model, id.as_str()), action)?;
             let typed = match reader.singleton_member(model)?.as_deref() == Some(id.as_str()) {
                 true => Some(self.transfer_info(reader, (model, crate::schema::SINGLETON), action)?),

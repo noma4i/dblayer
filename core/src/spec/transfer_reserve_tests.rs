@@ -476,7 +476,7 @@ fn xfer_replace_interval_two_owners() {
 fn xfer_status_figures_follow_the_confirmed_parts() {
     let mut twin = Twin::new();
     let (id, _) = reserved(&mut twin);
-    twin.post(TransferInput::StatusInterestPlus { key: KEY.into(), stream_id: 43 });
+    twin.post(TransferInput::StatusInterestPlus { key: KEY.into(), stream_id: 43, generation: 0 });
     twin.commit();
     twin.copy_done(id);
     twin.commit();

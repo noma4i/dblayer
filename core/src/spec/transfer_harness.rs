@@ -426,7 +426,7 @@ impl Twin {
         };
         for key in keys {
             if self.followed.insert(key.clone()) {
-                self.det.post(Address::<Transfers>::new(TRANSFER_AT), EpochStamp::Epoch(EPOCH), TransferInput::StatusInterestPlus { key, stream_id: SPY });
+                self.det.post(Address::<Transfers>::new(TRANSFER_AT), EpochStamp::Epoch(EPOCH), TransferInput::StatusInterestPlus { key, stream_id: SPY, generation: 0 });
                 self.det.run_until_quiet(10_000).expect("the owner is quiet");
                 self.collect();
             }

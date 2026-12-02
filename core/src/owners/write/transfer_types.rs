@@ -33,8 +33,8 @@ pub type TransferId = u64;
 pub use crate::owners::session::AttemptId;
 pub type CycleId = u64;
 pub use crate::owners::read::deliveries::StreamId;
-/// The sink of a `Blob` stream: the stream and what its key shows.
-pub type StatusSink = std::sync::Arc<dyn Fn(StreamId, Shown, (Key, Figures), i64) + Send + Sync>;
+/// The sink of a `Blob` stream: the stream, what its key shows, and the generation of the stream binding the status answers.
+pub type StatusSink = std::sync::Arc<dyn Fn(StreamId, Shown, (u64, Figures), i64) + Send + Sync>;
 
 #[derive(Clone, Copy, Debug)]
 pub struct TransferPeers {
@@ -361,7 +361,7 @@ pub enum TransferInput {
     DiscardOutcome { key: Key, result: Result<(), Fault> },
     Outcome { receipt: Receipt, reply: ReplyId, discard_on_failure: bool },
     /// A `Blob` stream follows the key `model:row:action`, also before a transfer exists.
-    StatusInterestPlus { key: Key, stream_id: StreamId },
+    StatusInterestPlus { key: Key, stream_id: StreamId, generation: u64 },
     StatusInterestMinus { key: Key, stream_id: StreamId },
     Committed(Committed),
     Rejected(Rejected),
@@ -535,7 +535,7 @@ pub enum TransferEffect {
     ReadOutcome { reply: ReplyId, id: TransferId, cycle_id: CycleId },
     /// `uploads[action]`.
     /// Deliveries `TransferStatus` for the stream `stream_id`.
-    Status { stream_id: StreamId, key: Key, shown: Shown, figures: Figures, revision: i64 },
+    Status { stream_id: StreamId, key: Key, generation: u64, shown: Shown, figures: Figures, revision: i64 },
     Started { epoch: Epoch },
     SnapshotRequest { epoch: Epoch },
     RestoreClassified { epoch: Epoch },
@@ -814,8 +814,8 @@ pub struct TransferState {
     pub(super) forget_batches: BTreeMap<BatchId, ReplyId>,
     pub(super) forget_held: Vec<TransferInput>,
     pub(super) replacements: BTreeMap<TransferId, (TransferId, Option<super::outbox::ReplacementOperation>)>,
-    /// Per key, the value each Blob stream got last with its revision: a stream gets a value only when it differs.
-    pub(super) subscribers: BTreeMap<Key, BTreeMap<StreamId, (Shown, i64)>>,
+    /// Per key, the value each Blob stream got last with its revision, and the generation of its binding: a stream gets a value only when it differs.
+    pub(super) subscribers: BTreeMap<Key, BTreeMap<StreamId, ((Shown, i64), u64)>>,
     /// The value row readers and Blob streams got last for a key, with the revision of the batch that wrote it: what a joining reader gets. A key without one shows `Gone`.
     pub(super) published: BTreeMap<Key, (Shown, i64)>,
     pub(super) declarations: BTreeSet<(String, String)>,
@@ -943,7 +943,7 @@ impl TransferState {
         match input {
             TransferInput::Accept { epoch, mut item, reply } => { item.key = key(item.key); TransferInput::Accept { epoch, item, reply } }
             TransferInput::AcceptBatch { epoch, mut items, joint, reply } => { for item in &mut items { item.key = key(std::mem::take(&mut item.key)); } TransferInput::AcceptBatch { epoch, items, joint, reply } }
-            TransferInput::StatusInterestPlus { key: asked, stream_id } => TransferInput::StatusInterestPlus { key: key(asked), stream_id },
+            TransferInput::StatusInterestPlus { key: asked, stream_id, generation } => TransferInput::StatusInterestPlus { key: key(asked), stream_id, generation },
             TransferInput::StatusInterestMinus { key: asked, stream_id } => TransferInput::StatusInterestMinus { key: key(asked), stream_id },
             TransferInput::Cancel { key: asked, reply } => TransferInput::Cancel { key: match asked { CancelTarget::Exact(exact) => CancelTarget::Exact(key(exact)), CancelTarget::Singleton { singleton, row } => CancelTarget::Singleton { singleton: key(singleton), row: key(row) } }, reply },
             TransferInput::SupplySource { epoch, key: asked, source, reply } => TransferInput::SupplySource { epoch, key: key(asked), source, reply },

@@ -432,6 +432,8 @@ val removed = staged.discard()
 
 ## Upload to a row that does not exist
 
+When the singleton row becomes available, its `uploads[action]` and `scope.uploadStatus(row, action)` show the upload started on the type. The current row can call `cancelUpload(action)`, including after reopening the database. Before the row is available, `operations()` shows the transfer under its saved key.
+
 An upload may target a row that is not in the base yet, such as the avatar of the registration step or a singleton before its first read. The call is on the type of the model: `Model.<action>(id:, source:, ...variables)`, or `Model.<action>(source:, ...variables)` for a singleton model. The call on an instance uses it. The receipt shows no `optimisticValue`, and the final mutation answer writes the row. The queue, retry, reading the file in pieces, restart and cleanup are those of an upload to a row. A refusal of the final mutation throws `Rejected` from `confirmed` with `kept: true`, like every upload. `operations()` shows the transfer by its key before any row exists.
 
 ```ruby

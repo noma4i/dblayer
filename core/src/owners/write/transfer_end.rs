@@ -567,11 +567,11 @@ impl TransferState {
         }
     }
 
-    pub(super) fn interest_plus(&mut self, key: Key, stream_id: StreamId, fx: &mut Fx) {
+    pub(super) fn interest_plus(&mut self, key: Key, (stream_id, generation): (StreamId, u64), fx: &mut Fx) {
         let (shown, revision) = self.published_by_key(&key);
         let figures = self.figures_by_key(&key, &shown);
-        self.subscribers.entry(key.clone()).or_default().insert(stream_id, (shown.clone(), revision));
-        run(fx, TransferEffect::Status { stream_id, key, shown, figures, revision });
+        self.subscribers.entry(key.clone()).or_default().insert(stream_id, ((shown.clone(), revision), generation));
+        run(fx, TransferEffect::Status { stream_id, key, generation, shown, figures, revision });
     }
 
     pub(super) fn interest_minus(&mut self, key: &str, stream_id: StreamId) {

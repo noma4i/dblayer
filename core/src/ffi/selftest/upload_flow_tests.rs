@@ -104,9 +104,23 @@ async fn the_current_row_cancels_a_restored_singleton_upload() {
     let epoch = database.session_epoch();
     database.set_online(false).await.unwrap();
     let row = bound(database.peek_row(epoch, "User".into(), "user".into())).await.unwrap().unwrap();
-    assert!(row.uploads.iter().any(|entry| entry.action == "photo"), "the current row shows the saved upload");
+    let shown = row.uploads.iter().find(|entry| entry.action == "photo").expect("the current row shows the saved upload");
+    let status = database.subscribe_values(epoch, ReadRequest::RowUpload { model: "User".into(), id: row.id.clone(), action: "photo".into() });
+    let seen = status_until(&status, "the saved singleton upload", |value| {
+        matches!(value, crate::ffi::ReadValue::Status { upload, .. } if upload.status != WireUploadStatus::Done)
+    }).await;
+    assert!(shown.upload.local_url.is_some(), "the restored upload holds its durable copy");
+    assert!(matches!(&seen, crate::ffi::ReadValue::Status { upload, .. } if upload.local_url == shown.upload.local_url), "row upload: {:?}, status delivery: {seen:?}", shown.upload);
+    let queue = database.subscribe_values(epoch, ReadRequest::Operations);
+    let Some(crate::ffi::ReadValue::Operations { items, .. }) = bound(queue.pull_next()).await else {
+        panic!("the operation queue did not publish its snapshot");
+    };
+    assert!(items.iter().any(|item| item.row_id == crate::schema::SINGLETON && item.action == "photo" && item.upload.as_ref().is_some_and(|upload| upload.local_url == shown.upload.local_url)), "the queue keeps the exact transfer and its durable copy");
     assert!(matches!(bound(database.cancel_upload(epoch, "User".into(), "other".into(), "photo".into())).await, Err(crate::ffi::DbError::NotFound { .. })));
     assert!(bound(database.cancel_upload(epoch, "User".into(), row.id.clone(), "photo".into())).await.unwrap());
+    status_until(&status, "completion of the cancelled singleton upload", |value| {
+        matches!(value, crate::ffi::ReadValue::Status { upload, .. } if upload.status == WireUploadStatus::Done)
+    }).await;
     let after = bound(database.peek_row(epoch, "User".into(), row.id)).await.unwrap().unwrap();
     assert!(after.uploads.is_empty(), "the committed cancellation removes the upload");
     bound(database.upload(epoch, "User".into(), crate::schema::SINGLETON.into(), "photo".into(), send(&path))).await.unwrap();

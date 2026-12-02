@@ -342,7 +342,7 @@ fn xfer_orders_observed_after_commit() {
         for event in &order {
             let out = match event {
                 Plus => {
-                    let out = twin.post(TransferInput::StatusInterestPlus { key: KEY.into(), stream_id: 1 });
+                    let out = twin.post(TransferInput::StatusInterestPlus { key: KEY.into(), stream_id: 1, generation: 0 });
                     assert_eq!(out.statuses().len(), 1, "{order:?}: the current value to a new interest");
                     out
                 }
@@ -489,7 +489,7 @@ fn xfer_orders_status_subscribers() {
             match event {
                 PlusFirst | PlusSecond => {
                     let stream = if *event == PlusFirst { 1 } else { 2 };
-                    let out = twin.post(TransferInput::StatusInterestPlus { key: KEY.into(), stream_id: stream });
+                    let out = twin.post(TransferInput::StatusInterestPlus { key: KEY.into(), stream_id: stream, generation: 0 });
                     assert_eq!(out.statuses().iter().map(|(found, _)| *found).collect::<Vec<_>>(), vec![stream], "{order:?}: the current value to the new id");
                     live.insert(stream);
                 }

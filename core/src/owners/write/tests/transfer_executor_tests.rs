@@ -113,7 +113,7 @@ fn world() -> World {
     world.post(TransferInput::Restored { uploads: Vec::new(), outcomes: Default::default(), orphans: Vec::new(), batches: Default::default(), held_orphan: None });
     world.post(TransferInput::RestoreReady { epoch: EPOCH });
     world.post(TransferInput::Online(Online(true)));
-    world.post(TransferInput::StatusInterestPlus { key: KEY.into(), stream_id: 1 });
+    world.post(TransferInput::StatusInterestPlus { key: KEY.into(), stream_id: 1, generation: 0 });
     lock(&world.shown).clear();
     world
 }

@@ -163,10 +163,10 @@ impl TransferState {
         if shown == Shown::Gone { self.published.remove(key); } else { self.published.insert(key.to_string(), (shown.clone(), revision)); }
         let figures = self.figures_by_key(key, &shown);
         let sent = (shown.clone(), revision);
-        for (stream_id, last) in self.subscribers.get_mut(key).into_iter().flatten() {
+        for (stream_id, (last, generation)) in self.subscribers.get_mut(key).into_iter().flatten() {
             if *last == sent { continue; }
             *last = sent.clone();
-            run(fx, TransferEffect::Status { stream_id: *stream_id, key: key.to_string(), shown: shown.clone(), figures: figures.clone(), revision });
+            run(fx, TransferEffect::Status { stream_id: *stream_id, key: key.to_string(), generation: *generation, shown: shown.clone(), figures: figures.clone(), revision });
         }
     }
 
@@ -1083,7 +1083,7 @@ impl TransferState {
             }
             TransferInput::DiscardOutcome { key, result } => self.discard_outcome(&key, result, fx),
             TransferInput::Outcome { receipt, reply, discard_on_failure } => self.outcome(receipt, reply, discard_on_failure, fx),
-            TransferInput::StatusInterestPlus { key, stream_id } => self.interest_plus(key, stream_id, fx),
+            TransferInput::StatusInterestPlus { key, stream_id, generation } => self.interest_plus(key, (stream_id, generation), fx),
             TransferInput::StatusInterestMinus { key, stream_id } => self.interest_minus(&key, stream_id),
             TransferInput::Committed(committed) => self.committed(now, (committed.batch, committed.revision, committed.shown), fx),
             TransferInput::Rejected(rejected) => self.rejected(now, rejected, fx),

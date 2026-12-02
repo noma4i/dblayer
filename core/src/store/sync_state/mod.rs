@@ -152,12 +152,16 @@ pub fn read_sync_projected(connection: &Connection, model: &str, ids: &[String],
     let mut asked = ids.to_vec();
     if projecting.is_some() { asked.push(crate::schema::SINGLETON.to_string()); }
     let mut stored = read_uploads(connection, model, &asked)?;
-    if let (Some(member), Some((own, own_batched))) = (projecting, stored.remove(crate::schema::SINGLETON)) {
-        let (uploads, batched) = stored.entry(member.to_string()).or_default();
-        for (action, info) in own {
-            batched.remove(&action);
-            if own_batched.contains(&action) { batched.insert(action.clone()); }
-            uploads.insert(action, info);
+    if let Some(member) = projecting {
+        let listed = ids.iter().any(|id| id == crate::schema::SINGLETON);
+        let typed = if listed { stored.get(crate::schema::SINGLETON).cloned() } else { stored.remove(crate::schema::SINGLETON) };
+        if let Some((own, own_batched)) = typed {
+            let (uploads, batched) = stored.entry(member.to_string()).or_default();
+            for (action, info) in own {
+                batched.remove(&action);
+                if own_batched.contains(&action) { batched.insert(action.clone()); }
+                uploads.insert(action, info);
+            }
         }
     }
     for (id, (uploads, batched)) in stored {

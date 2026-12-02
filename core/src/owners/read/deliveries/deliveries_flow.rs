@@ -226,7 +226,7 @@ impl Delivery {
     }
 
     pub(super) fn status(&mut self, blob: BlobStatus, revision: i64, fx: &mut Vec<Emit>) {
-        if !self.view.kind.is_upload() || !self.sink_open() || (self.view.kind == Kind::RowUpload && blob.key != self.upload_key) {
+        if !self.view.kind.is_upload() || !self.sink_open() || (self.view.kind == Kind::RowUpload && blob.generation != Some(self.upload_generation)) {
             return;
         }
         let changed_reason = self.upload_row.as_ref().and_then(|row| row.as_ref().ok()).is_none_or(|row| row.as_ref().map_or(&None, |upload| &upload.wait_reason) != &blob.wait_reason);
@@ -235,13 +235,19 @@ impl Delivery {
         if changed_reason { fx.push(self.new_read(self.read_revision)); } else if !self.upload_inflight { self.show_status(fx); }
     }
 
-    /// The snapshot of a singleton row selected `key`: a key change drops the interest and the status of the old key, joins the new key and waits for its status.
+    /// The snapshot of a singleton row selected `key`: a key change drops the interest of the old key, joins the new key under a new generation and waits for its status.
     pub(super) fn select_upload_key(&mut self, key: String, fx: &mut Vec<Emit>) {
         if self.upload_key.as_ref() == Some(&key) { return; }
-        if let Some(old) = self.upload_key.replace(key.clone()) { fx.push(Emit::Run(StreamEffect::StatusInterest { plus: false, key: old })); }
+        if let Some(old) = self.upload_key.take() { fx.push(Emit::Run(StreamEffect::StatusInterest { plus: false, key: old, generation: self.upload_generation })); }
         self.transfer = None;
         self.interested = true;
-        fx.push(Emit::Run(StreamEffect::StatusInterest { plus: true, key }));
+        fx.push(self.status_interest(key));
+    }
+
+    pub(super) fn status_interest(&mut self, key: String) -> Emit {
+        self.upload_generation += 1;
+        self.upload_key = Some(key.clone());
+        Emit::Run(StreamEffect::StatusInterest { plus: true, key, generation: self.upload_generation })
     }
 
     pub(super) fn upload_read(&mut self, row: UploadRowRead, revision: i64, fx: &mut Vec<Emit>) {
@@ -261,7 +267,7 @@ impl Delivery {
             (Ok(Some(upload)), Some(transfer)) => BlobStatus { wait_reason: upload.wait_reason.clone(), local_url: upload.local_url.clone(), ..transfer.clone() },
             (Ok(None), Some(transfer)) => BlobStatus { wait_reason: None, ..transfer.clone() },
         };
-        let blob = BlobStatus { key: None, ..blob };
+        let blob = BlobStatus { generation: None, ..blob };
         let blob = if matches!(blob.status, crate::owners::write::upload::UploadStatus::Done | crate::owners::write::upload::UploadStatus::Failed) && self.blob.is_some() { BlobStatus { progress: self.blob.as_ref().map_or(0, |last| last.progress), ..blob } } else { blob };
         if !self.sink_open() || self.blob.as_ref() == Some(&blob) {
             return;

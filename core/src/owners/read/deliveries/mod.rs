@@ -187,12 +187,12 @@ pub struct BlobStatus {
     pub total_bytes: u64,
     pub attempts: u32,
     pub batch_progress: Option<u64>,
-    /// The transfer key the status came from; the stream of a singleton row accepts only the key it selected.
-    pub key: Option<String>,
+    /// The generation of the stream binding the status answers; the stream of a singleton row accepts only its current one.
+    pub generation: Option<u64>,
 }
 
 impl BlobStatus {
-    pub fn keyed(self, key: String) -> Self { Self { key: Some(key), ..self } }
+    pub fn bound(self, generation: u64) -> Self { Self { generation: Some(generation), ..self } }
 
     pub fn with(self, figures: &crate::owners::write::transfer::Figures) -> Self {
         Self { sent_bytes: figures.sent_bytes, total_bytes: figures.total_bytes, attempts: figures.attempts, batch_progress: figures.batch_share.map(u64::from), ..self }
@@ -207,7 +207,7 @@ impl BlobStatus {
             Shown::Failed { error } => (0, Some(error.clone())),
         };
         let (status, stage) = shown.status().unwrap_or((crate::owners::write::upload::UploadStatus::Done, None));
-        Self { status, stage, wait_reason: shown.wait_reason().and_then(|reason| crate::store::operation::enum_text(&reason)), progress, error, local_url: None, sent_bytes: 0, total_bytes: 0, attempts: 0, batch_progress: None, key: None }
+        Self { status, stage, wait_reason: shown.wait_reason().and_then(|reason| crate::store::operation::enum_text(&reason)), progress, error, local_url: None, sent_bytes: 0, total_bytes: 0, attempts: 0, batch_progress: None, generation: None }
     }
 }
 
@@ -275,7 +275,7 @@ pub enum StreamEffect {
     CloseSink,
     Cancelled { reply: ReplyId },
     ReaderClaimed { reply: ReplyId, claimed: bool },
-    StatusInterest { plus: bool, key: String },
+    StatusInterest { plus: bool, key: String, generation: u64 },
 }
 
 enum Emit {
@@ -402,6 +402,8 @@ struct Delivery {
     upload_row: Option<UploadRowRead>,
     /// The transfer key the stream holds the status interest of.
     upload_key: Option<String>,
+    /// The generation of the current status binding: every `StatusInterest` of the stream takes the next one.
+    upload_generation: u64,
     status_revision: i64,
     /// A read of the row of a `Blob` stream is in flight: a status that arrives meanwhile waits for it, so a value never mixes revisions.
     upload_inflight: bool,

@@ -611,7 +611,7 @@ fn xfer_outcome_wait() {
 fn xfer_interest() {
     let mut twin = Twin::new();
     let id = twin.uploading(KEY, 3);
-    let out = twin.post(TransferInput::StatusInterestPlus { key: KEY.into(), stream_id: 5 });
+    let out = twin.post(TransferInput::StatusInterestPlus { key: KEY.into(), stream_id: 5, generation: 0 });
     assert_eq!(out.statuses(), vec![(5, Shown::Uploading { progress: 0 })], "the first value answers the interest");
     twin.step_ok(id, 1, Some("u1"));
     let out = twin.commit();
@@ -623,13 +623,13 @@ fn xfer_interest() {
 fn xfer_interest_plus_stored_value() {
     let mut twin = Twin::new();
     twin.uploading(KEY, 3);
-    let out = twin.post(TransferInput::StatusInterestPlus { key: KEY.into(), stream_id: 5 });
+    let out = twin.post(TransferInput::StatusInterestPlus { key: KEY.into(), stream_id: 5, generation: 0 });
     assert_eq!(out.statuses(), vec![(5, Shown::Uploading { progress: 0 })], "the first reader gets the committed value");
     twin.hold_shown = true;
     let out = twin.online(false);
     assert_eq!((out.shown_batches().len(), out.statuses()), (1, Vec::new()), "the queued value waits for the Store, no reader sees it yet");
     let batch = out.shown_batches()[0];
-    let mid = twin.post(TransferInput::StatusInterestPlus { key: KEY.into(), stream_id: 6 });
+    let mid = twin.post(TransferInput::StatusInterestPlus { key: KEY.into(), stream_id: 6, generation: 0 });
     assert_eq!(mid.statuses(), vec![(6, Shown::Uploading { progress: 0 })], "a reader joining while the value is in flight gets the last committed value, not the pending write");
     let committed = twin.commit_shown(batch);
     assert_eq!(committed.statuses(), vec![(5, Shown::Queued { progress: 0 }), (6, Shown::Queued { progress: 0 })], "Committed hands the new value to every subscriber once");
@@ -639,10 +639,10 @@ fn xfer_interest_plus_stored_value() {
 #[test]
 fn xfer_status_by_key() {
     let mut twin = Twin::new();
-    let out = twin.post(TransferInput::StatusInterestPlus { key: KEY.into(), stream_id: 5 });
+    let out = twin.post(TransferInput::StatusInterestPlus { key: KEY.into(), stream_id: 5, generation: 0 });
     assert_eq!(out.statuses(), vec![(5, Shown::Gone)]);
     let id = twin.uploading(KEY, 3);
-    twin.post(TransferInput::StatusInterestPlus { key: "Moment:other:upload".into(), stream_id: 6 });
+    twin.post(TransferInput::StatusInterestPlus { key: "Moment:other:upload".into(), stream_id: 6, generation: 0 });
     twin.step_ok(id, 1, None);
     let out = twin.commit();
     assert!(out.statuses().contains(&(5, Shown::Uploading { progress: 33 })));
@@ -653,7 +653,7 @@ fn xfer_status_by_key() {
 fn xfer_interest_minus_unknown() {
     let mut twin = Twin::new();
     let id = twin.uploading(KEY, 3);
-    twin.post(TransferInput::StatusInterestPlus { key: KEY.into(), stream_id: 5 });
+    twin.post(TransferInput::StatusInterestPlus { key: KEY.into(), stream_id: 5, generation: 0 });
     let out = twin.post(TransferInput::StatusInterestMinus { key: KEY.into(), stream_id: 9 });
     assert!(Twin::quiet(&out), "{out:?}");
     twin.step_ok(id, 1, None);

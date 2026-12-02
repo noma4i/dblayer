@@ -18,7 +18,7 @@ fn blob_view() -> View {
 fn opened() -> DeliveriesState {
     let mut state = DeliveriesState::new(EPOCH, DeliveryPeers { windows: Address::<Windows>::new(0), feed: Address::<Feed>::new(1) });
     let effects = Deliveries::step(&mut state, DeliveryInput::Open { stream: STREAM, view: blob_view(), epoch: EPOCH, identity: true, valid: true, revision: 0, deferred: None }, crate::runtime::Time(0));
-    assert!(effects.iter().any(|effect| matches!(effect, Effect::Run(DeliveryEffect::Stream { effect: StreamEffect::StatusInterest { plus: true, key }, .. }) if key == "Chat:r1:photo")));
+    assert!(effects.iter().any(|effect| matches!(effect, Effect::Run(DeliveryEffect::Stream { effect: StreamEffect::StatusInterest { plus: true, key, .. }, .. }) if key == "Chat:r1:photo")));
     state
 }
 
@@ -79,4 +79,30 @@ fn a_blob_stream_revision_never_goes_back() {
     Deliveries::step(&mut state, DeliveryInput::TransferStatus { stream: STREAM, revision: 6, blob: d::BlobStatus::of(&Shown::Uploading { progress: 40 }) }, crate::runtime::Time(0));
     let shown = statuses(&state);
     assert_eq!(shown.last().map(|(revision, blob)| (*revision, blob.status)), Some((8, crate::owners::write::upload::UploadStatus::Uploading)), "the new state shows at the newest revision seen: {shown:?}");
+}
+
+#[test]
+fn a_row_upload_status_rejects_the_previous_subscription_when_a_key_returns() {
+    let mut state = DeliveriesState::new(EPOCH, DeliveryPeers { windows: Address::<Windows>::new(0), feed: Address::<Feed>::new(1) });
+    let view = View { kind: Kind::RowUpload, ..blob_view() };
+    let mut step = |input| Deliveries::step(&mut state, input, crate::runtime::Time(0));
+    let initial = reads(step(DeliveryInput::Open { stream: STREAM, view, epoch: EPOCH, identity: true, valid: true, revision: 0, deferred: None }));
+    let snapshot = |read_id, revision, key: &str| DeliveryInput::ReadDone {
+        stream: STREAM, read_id, revision, position: 0, relevant: Some((revision, 0)), touching: Vec::new(),
+        data: d::ReadData::RowUpload { key: key.into(), upload: None },
+    };
+    let binding = |effects: Vec<Effect<Deliveries>>| effects.into_iter().find_map(|effect| match effect {
+        Effect::Run(DeliveryEffect::Stream { effect: StreamEffect::StatusInterest { plus: true, generation, .. }, .. }) => Some(generation),
+        _ => None,
+    }).expect("the stream attaches to the selected key");
+    let first = binding(step(snapshot(initial[0], 1, "Chat:singleton:photo")));
+    let on_row = reads(step(commit(&["r1"])));
+    binding(step(snapshot(on_row[0], 5, "Chat:r1:photo")));
+    let back = reads(step(commit(&["r1"])));
+    let current = binding(step(snapshot(back[0], 6, "Chat:singleton:photo")));
+
+    step(DeliveryInput::TransferStatus { stream: STREAM, revision: 2, blob: d::BlobStatus::of(&Shown::Uploading { progress: 72 }).bound(first) });
+    assert!(statuses(&state).is_empty(), "the stale binding publishes nothing");
+    Deliveries::step(&mut state, DeliveryInput::TransferStatus { stream: STREAM, revision: 6, blob: d::BlobStatus::of(&Shown::Queued { progress: 0 }).bound(current) }, crate::runtime::Time(0));
+    assert_eq!(statuses(&state), [(6, d::BlobStatus::of(&Shown::Queued { progress: 0 }))]);
 }

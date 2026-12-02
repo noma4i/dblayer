@@ -124,12 +124,12 @@ pub(super) fn add(builder: &mut RuntimeBuilder, wiring: &Arc<Wiring>, ports: &Po
             DeliveryEffect::Stream { effect: StreamEffect::ReaderClaimed { reply, claimed }, .. } => {
                 deliveries_wiring.outcomes.settle(OutcomeId::from_raw(reply), LifeReply::Reader { claimed });
             }
-            DeliveryEffect::Stream { stream, effect: StreamEffect::StatusInterest { plus, key } } => {
+            DeliveryEffect::Stream { stream, effect: StreamEffect::StatusInterest { plus, key, generation } } => {
                 let owned = deliveries_wiring.addresses().is_some_and(|addresses| addresses.transfer.is_some());
                 match (plus, owned) {
-                    (true, true) => deliveries_wiring.to_transfer(TransferInput::StatusInterestPlus { key, stream_id: stream }),
+                    (true, true) => deliveries_wiring.to_transfer(TransferInput::StatusInterestPlus { key, stream_id: stream, generation }),
                     (false, true) => deliveries_wiring.to_transfer(TransferInput::StatusInterestMinus { key, stream_id: stream }),
-                    (true, false) => deliveries_wiring.to_deliveries(DeliveryInput::TransferStatus { stream, blob: BlobStatus::of(&Shown::Gone), revision: 0 }),
+                    (true, false) => deliveries_wiring.to_deliveries(DeliveryInput::TransferStatus { stream, blob: BlobStatus::of(&Shown::Gone).bound(generation), revision: 0 }),
                     (false, false) => {}
                 }
             }

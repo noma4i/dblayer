@@ -5,6 +5,7 @@
 ### Fixed
 
 - Remove main-thread preference reads when Android uploads start.
+- Show and cancel restored singleton uploads on their current rows.
 
 ## 6.52.1 - 2026-11-27
 

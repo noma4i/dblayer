@@ -182,7 +182,7 @@ impl Delivery {
         }
         Some(match self.view.kind {
             Kind::Events => Emit::WantMinus,
-            Kind::Blob | Kind::RowUpload => Emit::Run(StreamEffect::StatusInterest { plus: false, key: self.upload_key.take()? }),
+            Kind::Blob | Kind::RowUpload => Emit::Run(StreamEffect::StatusInterest { plus: false, key: self.upload_key.take()?, generation: self.upload_generation }),
             Kind::Requests => Emit::RequestsMinus,
             _ => Emit::InterestMinus,
         })
