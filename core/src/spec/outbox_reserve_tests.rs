@@ -129,6 +129,38 @@ fn out_previous_final_mutation_distinguishes_a_restored_pair_from_row_removal() 
 }
 
 #[test]
+fn out_failed_pair_direct_replacement_requires_terminal_failure() {
+    for pending in [None, Some((41, 1))] {
+        let mut twin = Twin::bare();
+        declare(&mut twin);
+        raw(&mut twin, OutboxInput::Online(Online(false)));
+        raw(&mut twin, OutboxInput::Restored {
+            ops: vec![crate::owners::write::outbox::StoredOp {
+                op: model_op("r", Policy::Keep, true), error_mark: true, pending, ..stored(4, "r")
+            }],
+            pending_lost: false,
+        });
+        raw(&mut twin, OutboxInput::RestoreReady { epoch: EPOCH });
+        let target = ReserveTarget::Transfer(12);
+        let (sends, _) = raw(&mut twin, OutboxInput::ReserveReplacement {
+            epoch: EPOCH, target, transfer_id: 1, cycle_id: 1, terminal_failure: true,
+        });
+        if pending.is_some() {
+            assert!(matches!(sends.as_slice(), [Sent::Transfer(TransferInput::ReplacementReserved {
+                target: ReserveTarget::Transfer(12), result: Err(Fault::PreviousUploadRunning),
+            })]), "{sends:?}");
+        } else {
+            assert!(matches!(sends.as_slice(), [Sent::Transfer(TransferInput::ReplacementReserved {
+                target: ReserveTarget::Transfer(12), result: Ok((_, Some(operation))),
+            })] if operation.op_id == 4 && !operation.release_pending), "{sends:?}");
+            let (sends, _) = raw(&mut twin, OutboxInput::FinishReplacement { target, committed: false });
+            assert!(sends.is_empty(), "{sends:?}");
+        }
+        assert_eq!(twin.state().stage_of(4), Some(Stage::Failed));
+    }
+}
+
+#[test]
 fn out_reserve_op_while_restoring() {
     let mut twin = Twin::bare();
     let (sends, _) = raw(&mut twin, OutboxInput::ReserveOp { epoch: EPOCH, target: ReserveTarget::Transfer(5) });
@@ -385,7 +417,7 @@ fn out_failed_group_member_replaced_leaves_alone() {
     twin.post(OutboxInput::Refused { op_id: group, temporary: false, detail: "refused".into() });
     twin.committed(group);
     assert_eq!(twin.stage(group), Some(St::Failed));
-    twin.post(OutboxInput::ReserveReplacement { epoch: EPOCH, target: ReserveTarget::Transfer(77), transfer_id: 12, cycle_id: 4 });
+    twin.post(OutboxInput::ReserveReplacement { epoch: EPOCH, target: ReserveTarget::Transfer(77), transfer_id: 12, cycle_id: 4, terminal_failure: false });
     let membership = StoreOp::IntentOrigin { op_id: group, origin: IntentOrigin::TransferGroup { batch_id: 9, transfer_ids: vec![11] } };
     assert_eq!((twin.batch_ops(), twin.stage(group)), (vec![membership, StoreOp::RemoveUploadByTransferId { transfer_id: 12 }], Some(St::Failed)), "only member 12 leaves, the shared operation is not rolled back: {:?}", twin.store_ops);
     let batch = twin.stores[0].0;
