@@ -114,6 +114,41 @@ fn xfer_initial_direct_admission_returns_cancel_to_the_restored_cross_key_transf
 }
 
 #[test]
+fn xfer_direct_admission_during_completion_orders_the_final_intent() {
+    use crate::owners::write::transfer::CancelTarget;
+    for replace in [false, true] {
+        let mut twin = Twin::new();
+        let old = twin.uploading(KEY, 1);
+        twin.step_ok(old, 1, Some("file"));
+        twin.commit();
+        twin.commit();
+        assert_eq!(twin.stage(old), TransferStage::Completing);
+        twin.completed(old);
+        let reply = twin.reply();
+        let queued = twin.post(TransferInput::AcceptDirect {
+            epoch: EPOCH, item: Box::new(item(KEY, 1)), target: CancelTarget::Exact(KEY.into()), reply,
+        });
+        assert!(queued.outbox.is_empty() && queued.replies(reply).is_empty(), "{queued:?}");
+
+        let ready = twin.commit();
+        assert_eq!(ready.submits(), 0, "{ready:?}");
+        let target = ready.outbox.iter().find_map(|input| match input {
+            OutboxInput::ReserveReplacement { target, .. } => Some(*target),
+            _ => None,
+        }).expect("the stored unsent intent uses the local replacement");
+        let result = if replace { Ok((8, None)) } else { Err(Fault::InFlight) };
+        let decision = twin.post(TransferInput::ReplacementReserved { target, result });
+        if replace {
+            assert_eq!(decision.submits(), 0);
+            assert_eq!(twin.commit().submits(), 0);
+        } else {
+            assert_eq!(Twin::fault(&decision, reply), Some(Fault::InFlight));
+            assert_eq!(decision.submits(), 1, "{decision:?}");
+        }
+    }
+}
+
+#[test]
 fn xfer_preparation_replacement_settles_the_old_copy_at_the_store_boundary() {
     use crate::owners::write::transfer::{CancelTarget, TransferEffect};
     for rejection in [None, Some(RejectReason::Storage("locked".into())), Some(RejectReason::NoSession)] {
