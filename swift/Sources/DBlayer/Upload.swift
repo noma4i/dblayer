@@ -47,7 +47,7 @@ public struct StagedUpload<Model: DBModel>: Sendable {
 
   nonisolated(nonsending) public func cancelUpload() async throws -> Bool {
     try await DB.ordered(database, epoch: epoch) { root, database, epoch in
-      try await database.cancelUpload(epoch: epoch, model: Model.modelName, rowId: id, action: action)
+      try await database.cancelStaged(epoch: epoch, model: Model.modelName, rowId: id, action: action)
     }
   }
 }

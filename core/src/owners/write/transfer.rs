@@ -1087,7 +1087,10 @@ impl TransferState {
             TransferInput::StatusInterestMinus { key, stream_id } => self.interest_minus(&key, stream_id),
             TransferInput::Committed(committed) => self.committed(now, (committed.batch, committed.revision, committed.shown), fx),
             TransferInput::Rejected(rejected) => self.rejected(now, rejected, fx),
-            TransferInput::Cancel { key, reply } => self.cancel(now, &key, reply, true, fx),
+            TransferInput::Cancel { key, reply } => {
+                let open = match key { CancelTarget::Exact(exact) => exact, CancelTarget::Singleton { singleton, row } => if self.open_id(&singleton).is_some() { singleton } else { row } };
+                self.cancel(now, &open, reply, true, fx)
+            }
             TransferInput::SupplySource { epoch, key, source, reply } => self.supply_source(epoch, &key, source, reply, fx),
             TransferInput::Commit { epoch, key, request, reply } => self.commit(now, epoch, &key, request, reply, fx),
             TransferInput::StagedDimensions { key, reply: rep } => {

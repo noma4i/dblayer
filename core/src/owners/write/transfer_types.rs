@@ -21,6 +21,14 @@ pub const ATTEMPT_LIMIT: u32 = 50;
 pub(super) const RETRY_TIMER: u64 = 1 << 32;
 
 pub type Key = String;
+
+/// What a cancellation addresses: one exact key, or the singleton key of the type ahead of the key of the current singleton row.
+#[derive(Clone, Debug)]
+pub enum CancelTarget { Exact(Key), Singleton { singleton: Key, row: Key } }
+
+impl From<Key> for CancelTarget { fn from(key: Key) -> Self { Self::Exact(key) } }
+
+impl From<&str> for CancelTarget { fn from(key: &str) -> Self { Self::Exact(key.to_string()) } }
 pub type TransferId = u64;
 pub use crate::owners::session::AttemptId;
 pub type CycleId = u64;
@@ -357,7 +365,7 @@ pub enum TransferInput {
     StatusInterestMinus { key: Key, stream_id: StreamId },
     Committed(Committed),
     Rejected(Rejected),
-    Cancel { key: Key, reply: ReplyId },
+    Cancel { key: CancelTarget, reply: ReplyId },
     SupplySource { epoch: Epoch, key: Key, source: SuppliedSource, reply: ReplyId },
     Commit { epoch: Epoch, key: Key, request: CommitRequest, reply: ReplyId },
     /// The width and height a staged upload measured: `commit_staged` writes them with the row (D-413).
@@ -937,7 +945,7 @@ impl TransferState {
             TransferInput::AcceptBatch { epoch, mut items, joint, reply } => { for item in &mut items { item.key = key(std::mem::take(&mut item.key)); } TransferInput::AcceptBatch { epoch, items, joint, reply } }
             TransferInput::StatusInterestPlus { key: asked, stream_id } => TransferInput::StatusInterestPlus { key: key(asked), stream_id },
             TransferInput::StatusInterestMinus { key: asked, stream_id } => TransferInput::StatusInterestMinus { key: key(asked), stream_id },
-            TransferInput::Cancel { key: asked, reply } => TransferInput::Cancel { key: key(asked), reply },
+            TransferInput::Cancel { key: asked, reply } => TransferInput::Cancel { key: match asked { CancelTarget::Exact(exact) => CancelTarget::Exact(key(exact)), CancelTarget::Singleton { singleton, row } => CancelTarget::Singleton { singleton: key(singleton), row: key(row) } }, reply },
             TransferInput::SupplySource { epoch, key: asked, source, reply } => TransferInput::SupplySource { epoch, key: key(asked), source, reply },
             TransferInput::Commit { epoch, key: asked, request, reply } => TransferInput::Commit { epoch, key: key(asked), request, reply },
             TransferInput::UploadMinted { transfer_id, attempt_id, upload_id, key: asked } => TransferInput::UploadMinted { transfer_id, attempt_id, upload_id, key: key(asked) },

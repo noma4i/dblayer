@@ -29,7 +29,7 @@ class StagedUpload<Model : DBModel> internal constructor(private val database: D
     /** Removes the transfer and its files. Returns the value of the core. */
     suspend fun discard(): Boolean = offCallerInOrder(database) { it.discardStaged(epoch, decoder.modelName, id, action) }
 
-    suspend fun cancelUpload(): Boolean = offCallerInOrder(database) { it.cancelUpload(epoch, decoder.modelName, id, action) }
+    suspend fun cancelUpload(): Boolean = offCallerInOrder(database) { it.cancelStaged(epoch, decoder.modelName, id, action) }
 }
 
 data class UploadItem(

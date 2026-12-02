@@ -12,7 +12,7 @@ use crate::store::Planned;
 use crate::owners::life::LifeReply;
 use crate::owners::store::IntentEffects;
 use crate::owners::write::outbox::{NewOp, OpSource, OutboxOutcome, Receipt};
-use crate::owners::write::transfer::{batch_size_admitted, BatchItem, CommitRequest, Joint, Renumber, Source, SuppliedSource, TransferAnswer, SIGNED_ID_SENTINEL};
+use crate::owners::write::transfer::{batch_size_admitted, BatchItem, CancelTarget, CommitRequest, Joint, Renumber, Source, SuppliedSource, TransferAnswer, SIGNED_ID_SENTINEL};
 use crate::owners::write::upload_codec::StepsBody;
 use crate::schema::ActionDeclaration;
 use crate::transport::GraphQLRequest;
@@ -45,6 +45,15 @@ fn invalid(detail: impl Into<String>) -> DbError { DbError::Invalid { detail: de
 fn key_of(model: &str, row: &str, action: &str) -> String { format!("{model}:{row}:{action}") }
 
 impl Database {
+    async fn cancel_target(&self, epoch: u64, target: CancelTarget) -> Result<bool, DbError> {
+        if self.uploads.is_none() { return Err(DbError::NotFound { detail: "cancel upload: there is no such operation".into() }); }
+        let waiter = self.life.cancel_upload(epoch, target);
+        match self.transfer_answer(waiter, "cancel upload").await? {
+            TransferAnswer::Cancelled(cancelled) => Ok(cancelled),
+            _ => Err(DbError::Internal { detail: "the owner answered a cancel with no result".into() }),
+        }
+    }
+
     fn upload_operations(&self) -> Result<&crate::owners::write::upload::UploadOperations, DbError> {
         self.uploads.as_ref().ok_or_else(|| invalid("upload operations are not declared: pass UploadOperations to open"))
     }
@@ -350,12 +359,16 @@ impl Database {
 
     pub async fn cancel_upload(&self, epoch: u64, model: String, row_id: String, action: String) -> Result<bool, DbError> { let this_db = self.clone(); super::database::on_core(self.scope(), async move {
         let (row, _) = this_db.operation_target(epoch, &model, &row_id, Some(&action), true).await?;
-        if this_db.uploads.is_none() { return Err(DbError::NotFound { detail: "cancel upload: there is no such operation".into() }); }
-        let waiter = this_db.life.cancel_upload(epoch, key_of(&model, &row, &action));
-        match this_db.transfer_answer(waiter, "cancel upload").await? {
-            TransferAnswer::Cancelled(cancelled) => Ok(cancelled),
-            _ => Err(DbError::Internal { detail: "the owner answered a cancel with no result".into() }),
-        }
+        let asked = model.clone();
+        let member = this_db.read_in_epoch(epoch, move |database| Ok(database.db.read(&[asked.as_str()], |reader| reader.singleton_member(&asked))?)).await?;
+        let exact = key_of(&model, &row, &action);
+        let target = if member.as_deref() == Some(row.as_str()) { CancelTarget::Singleton { singleton: key_of(&model, crate::schema::SINGLETON, &action), row: exact } } else { CancelTarget::Exact(exact) };
+        this_db.cancel_target(epoch, target).await
+    }).await? }
+
+    pub async fn cancel_staged(&self, epoch: u64, model: String, row_id: String, action: String) -> Result<bool, DbError> { let this_db = self.clone(); super::database::on_core(self.scope(), async move {
+        let (row, _) = this_db.operation_target(epoch, &model, &row_id, Some(&action), true).await?;
+        this_db.cancel_target(epoch, CancelTarget::Exact(key_of(&model, &row, &action))).await
     }).await? }
 
     pub async fn discard_staged(&self, epoch: u64, model: String, row_id: String, action: String) -> Result<bool, DbError> { let this_db = self.clone(); super::database::on_core(self.scope(), async move {
