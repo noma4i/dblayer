@@ -363,7 +363,13 @@ impl EffectRunner<SessionCalls> for SessionRunner {
                         Ok(secret) => secret,
                         Err(failure) => return back.reply(EpochStamp::Control, SessionInput::SecretMissing { request_id, attempt_id, lost: matches!(failure, SecretFailure::Lost) }),
                     };
-                    let sent = crate::runtime::send_in_cut(&gate, cut, || { gate.note(|| crate::transport::RequestRecord { operation: body["operationName"].as_str().unwrap_or_default().to_string(), variables_json: body["variables"].to_string(), reason }); exchange.send_once(crate::transport::encrypted::SendOnce { credential: credential.as_deref(), request_id: &wire, response_key: &key, sequence, path: &pending.path, body: &body, purpose, wire: crate::transport::WireIds::new(author_kind(&pending), request_id, attempt_id) }) }).await;
+                    let author = author_kind(&pending);
+                    let send = |correction: Option<crate::transport::encrypted::ClockSample>, attempt: u64| exchange.send_once(crate::transport::encrypted::SendOnce { credential: credential.as_deref(), request_id: &wire, response_key: &key, sequence, path: &pending.path, body: &body, purpose, wire: crate::transport::WireIds::new(author, request_id, attempt), correction });
+                    let mut sent = crate::runtime::send_in_cut(&gate, cut, || { gate.note(|| crate::transport::RequestRecord { operation: body["operationName"].as_str().unwrap_or_default().to_string(), variables_json: body["variables"].to_string(), reason }); send(None, attempt_id) }).await;
+                    if let Ok(Ok(crate::transport::encrypted::Sent::Marked(marked))) = sent {
+                        sent = crate::runtime::send_in_cut(&gate, cut, || send(Some(marked), crate::transport::WireIds::next_attempt())).await;
+                    }
+                    let sent = sent.map(|result| result.and_then(crate::transport::encrypted::Sent::settled));
                     if credential.is_some() {
                         let refusal = match &sent { Ok(Ok(answer)) if !logout || crate::transport::refusal_name(&answer.body).is_some() => Some(crate::transport::answer_kind::SessionRefusalInput::Answer(&answer.body)), Ok(Err(error)) => Some(crate::transport::answer_kind::SessionRefusalInput::Error(error)), _ => None };
                         if let Some(reason) = refusal.and_then(crate::transport::answer_kind::session_refusal) { gate.report_refusal(pending.epoch, reason); }

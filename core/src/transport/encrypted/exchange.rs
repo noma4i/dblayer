@@ -128,6 +128,19 @@ pub(crate) fn session_failure(error: crate::owners::session::SessionError) -> Tr
     }
 }
 
+/// The result of one `send_once`: the answer, or a marked refusal that the caller may resend once with a corrected `issuedAt`.
+pub(crate) enum Sent {
+    Answer(Answer),
+    Marked(super::ClockSample),
+}
+
+impl Sent {
+    /// The answer of a send that is not allowed to be marked again: a marked result there is the original HTTP 400.
+    pub(crate) fn settled(self) -> Result<Answer, TransportError> {
+        match self { Sent::Answer(answer) => Ok(answer), Sent::Marked(_) => Err(TransportError::Http { status: 400, body: String::new() }) }
+    }
+}
+
 /// One request of `send_once`.
 pub(crate) struct SendOnce<'a> {
     pub credential: Option<&'a str>,
@@ -138,6 +151,8 @@ pub(crate) struct SendOnce<'a> {
     pub body: &'a Value,
     pub purpose: crate::transport::NetworkPurpose,
     pub wire: crate::transport::WireIds,
+    /// `Some` on the corrected resend: it seals `issuedAt` from the refusal and its response is never marked again.
+    pub correction: Option<super::ClockSample>,
 }
 
 impl Exchange {
@@ -161,13 +176,17 @@ impl Exchange {
     pub(crate) fn logout_path(&self) -> &str { &self.config.endpoints.logout }
 
     /// One request of the executor of Session: seals `body` for `path` and posts it once. No retry and no state: the owner Session keeps both.
-    pub(crate) async fn send_once(&self, request: SendOnce<'_>) -> Result<Answer, TransportError> {
-        let SendOnce { credential, request_id, response_key, sequence, path, body, purpose, wire } = request;
+    pub(crate) async fn send_once(&self, request: SendOnce<'_>) -> Result<Sent, TransportError> {
+        let SendOnce { credential, request_id, response_key, sequence, path, body, purpose, wire, correction } = request;
         checked_path(path)?;
         let session = credential.map(|credential| RequestSession { credential: credential.into(), sequence });
-        let token = self.request_token(session, request_id, response_key, path, body)?;
+        let issued_at = match correction {
+            Some(sample) => sample.issued_at().ok_or_else(|| TransportError::Http { status: 400, body: String::new() })?,
+            None => self.clock.now().as_secs() as i64,
+        };
+        let token = self.request_token(session, request_id, response_key, path, body, issued_at)?;
         let wire = wire.labelled(body["operationName"].as_str().unwrap_or_default(), sequence.and_then(|sequence| u64::try_from(sequence).ok()));
-        self.post(path, token, request_id, response_key, (purpose, wire)).await
+        self.post(path, token, request_id, response_key, (purpose, wire), correction.is_none()).await
     }
 
     /// The declared session operations and `logout`, as the owner Session takes them.
@@ -178,13 +197,13 @@ impl Exchange {
     }
 
 
-    fn request_token(&self, session: Option<RequestSession>, request_id: &str, response_key: &str, path: &str, body: &Value) -> Result<String, TransportError> {
+    fn request_token(&self, session: Option<RequestSession>, request_id: &str, response_key: &str, path: &str, body: &Value, issued_at: i64) -> Result<String, TransportError> {
         let plain = RequestPlain {
             audience: self.audience.clone(),
             kid: self.key.pin().to_string(),
             path: path.to_string(),
             request_id: request_id.to_string(),
-            issued_at: self.clock.now().as_secs() as i64,
+            issued_at,
             response_key: response_key.to_string(),
             session,
             body: body.clone(),
@@ -197,9 +216,12 @@ impl Exchange {
     }
 
 
-    async fn post(&self, path: &str, token: String, request_id: &str, response_key: &str, (purpose, wire): (crate::transport::NetworkPurpose, crate::transport::WireIds)) -> Result<Answer, TransportError> {
+    async fn post(&self, path: &str, token: String, request_id: &str, response_key: &str, (purpose, wire): (crate::transport::NetworkPurpose, crate::transport::WireIds), may_correct: bool) -> Result<Sent, TransportError> {
         crate::lock::assert_no_library_lock("HttpExchange::post");
         let reply = self.http.post(path, token, purpose, wire).await?;
+        if let Some(sample) = reply.clock_correction(self.clock.as_ref()).filter(|_| may_correct) {
+            return Ok(Sent::Marked(sample));
+        }
         if reply.status != 200 {
             return Err(TransportError::Http { status: reply.status, body: reply.body });
         }
@@ -207,6 +229,6 @@ impl Exchange {
         if opened.request_id != request_id {
             return Err(TransportError::Decode("the response belongs to another request".into()));
         }
-        Ok(Answer { sequence: opened.sequence, body: opened.body })
+        Ok(Sent::Answer(Answer { sequence: opened.sequence, body: opened.body }))
     }
 }

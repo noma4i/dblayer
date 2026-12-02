@@ -2,7 +2,7 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use crate::runtime::Clock;
-use super::{HttpReply, AppPlatform, ConfigCode, EncryptedConfig, HttpExchange, SecurityCode, ServerConfig, TransportError};
+use super::{AppPlatform, ConfigCode, EncryptedConfig, HttpExchange, SecurityCode, ServerConfig, TransportError};
 use super::jwe::{open_plain, random_token, seal_plain};
 use super::key::ServerKey;
 use crate::transport::retry::{RetryCalls, Retrying};
@@ -79,11 +79,9 @@ pub(crate) async fn fetch(config: &EncryptedConfig, release: &AppRelease<'_>, ht
         crate::lock::assert_no_library_lock("HttpExchange::post");
         let wire = crate::transport::WireIds::bootstrap();
         let mut reply = http.post(&config.endpoints.bootstrap, token, crate::transport::NetworkPurpose::Standard, wire.clone()).await;
-        if let Some(server_time) = reply.as_ref().ok().and_then(HttpReply::clock_correction) {
-            let observed = clock.monotonic_mark();
+        if let Some(sample) = reply.as_ref().ok().and_then(|reply| reply.clock_correction(clock)) {
             online.online().await;
-            let elapsed = i64::try_from(observed.elapsed().as_secs()).ok();
-            if let Some(issued_at) = elapsed.and_then(|elapsed| server_time.checked_add(elapsed)) {
+            if let Some(issued_at) = sample.issued_at() {
                 plain["issuedAt"] = issued_at.into();
                 let token = seal_plain(&key, request_text(&plain).as_bytes()).map_err(authentication)?;
                 crate::lock::assert_no_library_lock("HttpExchange::post");

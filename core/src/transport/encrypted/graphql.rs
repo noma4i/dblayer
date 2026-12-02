@@ -41,7 +41,17 @@ impl EncryptedTransport {
     async fn read(&self, path: &str, body: Value, wire: crate::transport::WireIds, epoch: Option<crate::runtime::Epoch>) -> Result<Answer, TransportError> {
         let credential = self.credential.read(&self.store)?;
         let (request_id, response_key) = (uuid::Uuid::new_v4().to_string(), random_token());
-        let result = self.exchange.send_once(super::SendOnce { credential: Some(&credential), request_id: &request_id, response_key: &response_key, sequence: None, path, body: &body, purpose: crate::transport::NetworkPurpose::Standard, wire }).await;
+        let send = |correction: Option<super::ClockSample>, wire: crate::transport::WireIds| self.exchange.send_once(super::SendOnce { credential: Some(&credential), request_id: &request_id, response_key: &response_key, sequence: None, path, body: &body, purpose: crate::transport::NetworkPurpose::Standard, wire, correction });
+        let (author, request) = (wire.author, wire.request_id);
+        let mut result = send(None, wire).await;
+        if let (Ok(super::Sent::Marked(sample)), Some(epoch)) = (&result, epoch) {
+            let sample = *sample;
+            result = match self.life.get().and_then(Weak::upgrade) {
+                Some(life) => crate::runtime::send_in_epoch(life.gate(), Some(epoch), || send(Some(sample), crate::transport::WireIds::new(author, request, crate::transport::WireIds::next_attempt()))).await,
+                None => Err(TransportError::Interrupted("the database closed".into())),
+            };
+        }
+        let result = result.and_then(super::Sent::settled);
         let refusal = match &result { Ok(answer) => crate::transport::answer_kind::SessionRefusalInput::Answer(&answer.body), Err(error) => crate::transport::answer_kind::SessionRefusalInput::Error(error) };
         if let (Some(epoch), Some(life), Some(reason)) = (epoch, self.life.get().and_then(Weak::upgrade), crate::transport::answer_kind::session_refusal(refusal)) { life.gate().report_refusal(epoch, reason); }
         result

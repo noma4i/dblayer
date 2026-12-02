@@ -15,7 +15,7 @@ pub(crate) mod jwe;
 pub(crate) mod key;
 mod origin;
 
-pub(crate) use exchange::SendOnce;
+pub(crate) use exchange::{SendOnce, Sent};
 pub(crate) use exchange::checked_path;
 pub use exchange::{Answer, EncryptedConfig, EncryptedEndpoints, EncryptedOperationClass, EncryptedSessionOperation, Exchange};
 pub use config::{AppPlatform, ConfigCode, Country, SecurityCode, ServerConfig};
@@ -31,12 +31,27 @@ pub struct HttpReply {
     pub server_time: Option<String>,
 }
 
+/// The server Unix seconds of a marked HTTP 400 and the monotonic mark of its receipt.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ClockSample {
+    server_seconds: i64,
+    mark: crate::runtime::MonotonicMark,
+}
+
+impl ClockSample {
+    /// The server seconds plus the whole seconds elapsed since receipt, `None` on overflow.
+    pub(crate) fn issued_at(&self) -> Option<i64> {
+        i64::try_from(self.mark.elapsed().as_secs()).ok().and_then(|elapsed| self.server_seconds.checked_add(elapsed))
+    }
+}
+
 impl HttpReply {
-    /// The server Unix seconds of an empty HTTP 400 that carries exactly one ASCII-decimal `X-Server-Time` value.
-    pub(crate) fn clock_correction(&self) -> Option<i64> {
+    /// The sample of an empty HTTP 400 that carries exactly one ASCII-decimal `X-Server-Time` value.
+    pub(crate) fn clock_correction(&self, clock: &dyn crate::runtime::Clock) -> Option<ClockSample> {
         let value = self.server_time.as_deref()?;
         if self.status != 400 || !self.body.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) { return None; }
-        value.parse::<i64>().ok().filter(|seconds| *seconds >= 1)
+        let server_seconds = value.parse::<i64>().ok().filter(|seconds| *seconds >= 1)?;
+        Some(ClockSample { server_seconds, mark: clock.monotonic_mark() })
     }
 }
 
