@@ -45,6 +45,75 @@ fn replacing() -> (Twin, TransferId, TransferId, Out) {
 fn finished_replacement(out: &Out, committed: bool) -> usize { out.outbox.iter().filter(|input| matches!(input, OutboxInput::FinishReplacement { committed: found, .. } if *found == committed)).count() }
 
 #[test]
+fn xfer_initial_direct_admission_keeps_the_next_start_and_cancel_in_order() {
+    use crate::owners::write::transfer::CancelTarget;
+    const TYPE_KEY: &str = "Message:singleton:send";
+    let projected = || CancelTarget::Singleton { singleton: TYPE_KEY.into(), row: KEY.into() };
+    for rejected in [None, Some(RejectReason::Storage("locked".into())), Some(RejectReason::NoSession)] {
+        let mut twin = Twin::new();
+        let first = twin.reply();
+        twin.post(TransferInput::AcceptDirect { epoch: EPOCH, item: Box::new(item(KEY, 1)), target: projected(), reply: first });
+        let old = twin.state().open_id(KEY).unwrap();
+        let second = twin.reply();
+        let held = twin.post(TransferInput::AcceptDirect { epoch: EPOCH, item: Box::new(item(TYPE_KEY, 1)), target: projected(), reply: second });
+        assert!(held.outbox.is_empty() && held.replies(second).is_empty(), "{held:?}");
+        let cancel = twin.reply();
+        assert!(twin.post(TransferInput::Cancel { key: projected(), reply: cancel }).replies(cancel).is_empty());
+        twin.post(TransferInput::OpReserved { target: ReserveTarget::Transfer(old), result: Ok(OP_ID) });
+        let first_settled = match &rejected { Some(reason) => twin.reject(reason.clone()), None => twin.commit() };
+        if rejected == Some(RejectReason::NoSession) {
+            for caller in [first, second, cancel] {
+                assert_eq!(Twin::fault(&first_settled, caller), Some(Fault::Ended(crate::ffi::EndCause::SessionEnded)), "{first_settled:?}");
+            }
+            assert!(!first_settled.outbox.iter().any(|input| matches!(input, OutboxInput::ReserveOp { .. } | OutboxInput::ReserveReplacement { .. })));
+            continue;
+        }
+        assert!(first_settled.replies(cancel).is_empty(), "{first_settled:?}");
+        let new = twin.state().open_id(TYPE_KEY).unwrap();
+        if rejected.is_none() {
+            assert!(first_settled.outbox.iter().any(|input| matches!(input, OutboxInput::ReserveReplacement { target: ReserveTarget::Transfer(id), .. } if *id == new)));
+            twin.post(TransferInput::ReplacementReserved { target: ReserveTarget::Transfer(new), result: Ok((8, None)) });
+        } else {
+            assert!(first_settled.outbox.iter().any(|input| matches!(input, OutboxInput::ReserveOp { target: ReserveTarget::Transfer(id), .. } if *id == new)));
+            twin.post(TransferInput::OpReserved { target: ReserveTarget::Transfer(new), result: Ok(8) });
+        }
+        assert_eq!(twin.commit().removed(), vec![TYPE_KEY.to_string()]);
+        assert_eq!(twin.commit().replies(cancel), vec![TransferAnswer::Cancelled(true)]);
+    }
+}
+
+#[test]
+fn xfer_initial_direct_admission_returns_cancel_to_the_restored_cross_key_transfer() {
+    use crate::owners::write::transfer::CancelTarget;
+    const TYPE_KEY: &str = "Message:singleton:send";
+    let projected = || CancelTarget::Singleton { singleton: TYPE_KEY.into(), row: KEY.into() };
+    for (old, new) in [(KEY, TYPE_KEY), (TYPE_KEY, KEY)] {
+        for store_reject in [false, true] {
+            let mut twin = Twin::offline();
+            twin.accepted(old, 1);
+            let reply = twin.reply();
+            let reserving = twin.post(TransferInput::AcceptDirect {
+                epoch: EPOCH, item: Box::new(item(new, 1)), target: projected(), reply,
+            });
+            let [OutboxInput::ReserveReplacement { target: ReserveTarget::Transfer(id), .. }] = reserving.outbox.as_slice() else { panic!("{reserving:?}") };
+            let target = ReserveTarget::Transfer(*id);
+            let cancel = twin.reply();
+            assert!(twin.post(TransferInput::Cancel { key: projected(), reply: cancel }).replies(cancel).is_empty());
+            let refused = if store_reject {
+                twin.post(TransferInput::ReplacementReserved { target, result: Ok((8, None)) });
+                twin.reject(RejectReason::Storage("locked".into()))
+            } else {
+                twin.post(TransferInput::ReplacementReserved { target, result: Err(Fault::InFlight) })
+            };
+            assert!(Twin::fault(&refused, reply).is_some(), "{refused:?}");
+            assert!(refused.replies(cancel).is_empty(), "{refused:?}");
+            assert_eq!(refused.removed(), vec![old.to_string()]);
+            assert_eq!(twin.commit().replies(cancel), vec![TransferAnswer::Cancelled(true)]);
+        }
+    }
+}
+
+#[test]
 fn xfer_preparation_replacement_settles_the_old_copy_at_the_store_boundary() {
     use crate::owners::write::transfer::{CancelTarget, TransferEffect};
     for rejection in [None, Some(RejectReason::Storage("locked".into())), Some(RejectReason::NoSession)] {
