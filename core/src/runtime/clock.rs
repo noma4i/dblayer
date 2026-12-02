@@ -1,8 +1,16 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+#[derive(Debug, Clone, Copy)]
+pub struct MonotonicMark(tokio::time::Instant);
+
+impl MonotonicMark {
+    pub(crate) fn elapsed(&self) -> Duration { self.0.elapsed() }
+}
+
 pub trait Clock: Send + Sync {
     fn now(&self) -> Duration;
+    fn monotonic_mark(&self) -> MonotonicMark { MonotonicMark(tokio::time::Instant::now()) }
     fn sleep_until(&self, deadline: Duration) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>>;
     fn on_advance(&self, _wake: Arc<dyn Fn() + Send + Sync>) {}
     fn armed(&self, _count: u64) {}

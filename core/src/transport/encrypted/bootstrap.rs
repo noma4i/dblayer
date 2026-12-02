@@ -80,7 +80,7 @@ pub(crate) async fn fetch(config: &EncryptedConfig, release: &AppRelease<'_>, ht
         let wire = crate::transport::WireIds::bootstrap();
         let mut reply = http.post(&config.endpoints.bootstrap, token, crate::transport::NetworkPurpose::Standard, wire.clone()).await;
         if let Some(server_time) = reply.as_ref().ok().and_then(HttpReply::clock_correction) {
-            let observed = tokio::time::Instant::now();
+            let observed = clock.monotonic_mark();
             online.online().await;
             let elapsed = i64::try_from(observed.elapsed().as_secs()).ok();
             if let Some(issued_at) = elapsed.and_then(|elapsed| server_time.checked_add(elapsed)) {

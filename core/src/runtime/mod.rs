@@ -25,7 +25,7 @@ mod test_clock;
 
 pub use append_log::AppendLog;
 pub use cell::EffectRunner;
-pub use clock::{Clock, ManualClock, SystemClock};
+pub use clock::{Clock, ManualClock, MonotonicMark, SystemClock};
 pub use counters::Counters;
 pub use duration::parse_duration;
 pub use freshness::selected_policy;
