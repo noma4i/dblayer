@@ -165,6 +165,8 @@ pub enum Fault {
     InFlight,
     /// A direct upload met a final mutation that the server holds: the previous upload keeps its request.
     PreviousUploadRunning,
+    /// The final answer of the previous upload is landing: the direct start waits for its removal.
+    Landing,
     Ended(crate::ffi::EndCause),
     /// The intent was dropped by the layout move: only `discard` ends it.
     RestoreFailed,

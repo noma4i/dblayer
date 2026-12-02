@@ -1128,7 +1128,7 @@ impl TransferState {
             TransferInput::OpReserved { target, result } => self.op_reserved(now, target, result, fx),
             TransferInput::ReplacementReserved { target, result } => {
                 let result = match target {
-                    ReserveTarget::Transfer(id) => match self.active_reservation_answered(id, result, fx) { Some(result) => result, None => return },
+                    ReserveTarget::Transfer(id) => match self.active_reservation_answered(now, id, result, fx) { Some(result) => result, None => return },
                     _ => result,
                 };
                 let (result, operation) = match result { Ok((id, operation)) => (Ok(id), operation), Err(fault) => (Err(fault), None) };

@@ -654,6 +654,10 @@ pub(super) struct Replacement {
     pub retry: bool,
     /// The results of the first file step of the old transfer that arrived while the replacement was pending, in input order.
     pub held: Vec<TransferInput>,
+    /// The direct start that created the new transfer, kept to wait on the old transfer when its final answer lands.
+    pub direct: Option<(Epoch, Box<BatchItem>, CancelTarget)>,
+    /// The old transfer's confirmed outcome committed: its key is released, an absent final operation is settled.
+    pub confirmed: bool,
 }
 
 #[derive(Clone, Debug)]

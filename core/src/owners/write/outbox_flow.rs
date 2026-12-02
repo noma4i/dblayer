@@ -520,6 +520,7 @@ impl OutboxState {
         let Some(operation) = self.ops.get(&op_id) else { return Err(Fault::NotFound) };
         let held = self.replacements.values().any(|old| *old == Some(op_id)) || self.active.values().any(|active| active.op_id == op_id) || self.waiting.contains_key(&op_id) || self.deferred.contains(&op_id) || self.removed.contains(&op_id);
         if held || matches!(operation.op.origin, OpSource::TransferGroup { .. }) { return Err(Fault::InFlight); }
+        if operation.stage == Stage::Landing && matches!(operation.op.origin, OpSource::Transfer { .. }) { return Err(Fault::Landing); }
         if operation.pending_owned { return Err(Fault::PreviousUploadRunning); }
         if operation.waiting_retry || operation.path_bounced { return Err(Fault::InFlight); }
         match operation.stage {

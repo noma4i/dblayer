@@ -107,7 +107,7 @@ impl TransferState {
                     Waiting::Asked { rep, ids, answer: Some(RetryAnswer::Current) } if matches!(transfer.stage, TransferStage::Failed | TransferStage::PersistingFailure | TransferStage::PersistingRetry) && ids.contains(&(id, transfer.cycle_id)) => Waiting::Retry(None, rep),
                     other => other,
                 };
-                if Self::defers_removal(transfer.stage, transfer.batch_id.is_some(), transfer.supply_back.is_some(), transfer.commit_reply.is_some()) || (matches!(command, Waiting::Direct { .. }) && self.upload_id_unsettled(transfer)) || matches!(command, Waiting::Asked { answer: None, .. }) || (transfer.stage == TransferStage::Removing && matches!(command, Waiting::Retry(..))) {
+                if Self::defers_removal(transfer.stage, transfer.batch_id.is_some(), transfer.supply_back.is_some(), transfer.commit_reply.is_some()) || (matches!(command, Waiting::Direct { .. }) && (self.upload_id_unsettled(transfer) || Self::awaits_final(transfer))) || matches!(command, Waiting::Asked { answer: None, .. }) || (transfer.stage == TransferStage::Removing && matches!(command, Waiting::Retry(..))) {
                     rest.push_front(command);
                     break;
                 }
@@ -466,6 +466,9 @@ impl TransferState {
                     self.orphans.insert(upload_id, transfer.key.clone());
                 }
             }
+            if matches!(removal, Removal::Confirmed { .. }) {
+                for replacement in self.replacements.values_mut().filter(|replacement| replacement.old == id) { replacement.confirmed = true; }
+            }
             match removal.clone() {
                 Removal::Cancel | Removal::Discarded => self.settle(id, OutboxOutcome::Discarded, fx),
                 Removal::Confirmed { revision, result, row_id } => self.settle(id, OutboxOutcome::Confirmed { revision, result, row_id }, fx),
@@ -478,7 +481,9 @@ impl TransferState {
             }
             self.finish(id, fx);
             self.batch_after_removal(now, id, fx);
+            let (key, held) = self.leave_commands(id);
             self.drop_transfer(id, fx);
+            if !held.is_empty() { self.replay_commands(now, key, None, held, fx); }
         }
         self.send_orphans(false, fx);
         self.start_in_order(now, fx);
@@ -541,6 +546,8 @@ impl TransferState {
         for id in answered {
             self.finish(id, fx);
             self.batch_after_removal(now, id, fx);
+            let (key, held) = self.leave_commands(id);
+            if !held.is_empty() { self.replay_commands(now, key, None, held, fx); }
         }
         self.start_in_order(now, fx);
     }

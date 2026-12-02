@@ -275,6 +275,15 @@ impl TransferState {
             && transfer.batch_id.is_none() && !transfer.held && !transfer.on_row && transfer.previous.is_none() && transfer.supply_back.is_none() && transfer.removal.is_none() && transfer.commands.is_empty()
     }
 
+    /// A direct start waits on a single transfer whose confirmed removal is in progress, or whose final mutation already holds a waiting direct start.
+    pub(super) fn awaits_final(transfer: &Transfer) -> bool {
+        (transfer.stage == TransferStage::Removing && matches!(transfer.removal, Some(Removal::Confirmed { .. }))) || (transfer.stage == TransferStage::Mutating && transfer.submitted)
+    }
+
+    fn completing_confirmed(transfer: &Transfer) -> bool {
+        Self::awaits_final(transfer) && (transfer.stage == TransferStage::Removing || transfer.commands.iter().any(|command| matches!(command, Waiting::Direct { .. })))
+    }
+
     /// A single transfer in the final mutation that no batch, staged handle, removal or command holds: a direct upload may reserve its request.
     fn final_mutation(transfer: &Transfer) -> bool {
         transfer.stage == TransferStage::Mutating && transfer.batch_id.is_none() && !transfer.held && !transfer.on_row && transfer.commit_reply.is_none() && transfer.previous.is_none() && transfer.supply_back.is_none() && transfer.removal.is_none() && transfer.commands.is_empty()
@@ -314,7 +323,7 @@ impl TransferState {
         };
         if let (Some(target), Some(Some(id))) = (&direct, old.first()) {
             let unsettled = self.transfers.get(id).is_some_and(|transfer| matches!(transfer.stage, TransferStage::Ready | TransferStage::Uploading | TransferStage::Completing) && self.upload_id_unsettled(transfer));
-            if let Some(transfer) = self.transfers.get_mut(id).filter(|transfer| (unsettled || matches!(transfer.stage, TransferStage::Reserving | TransferStage::Accepting | TransferStage::PersistingCopy | TransferStage::PersistingPrepared | TransferStage::PersistingAttempt | TransferStage::PersistingPart | TransferStage::PersistingComplete | TransferStage::PersistingFailure | TransferStage::PersistingRetry | TransferStage::PersistingBatchIntent)) && transfer.batch_id.is_none() && !transfer.held && !transfer.on_row) {
+            if let Some(transfer) = self.transfers.get_mut(id).filter(|transfer| (unsettled || Self::completing_confirmed(transfer) || matches!(transfer.stage, TransferStage::Reserving | TransferStage::Accepting | TransferStage::PersistingCopy | TransferStage::PersistingPrepared | TransferStage::PersistingAttempt | TransferStage::PersistingPart | TransferStage::PersistingComplete | TransferStage::PersistingFailure | TransferStage::PersistingRetry | TransferStage::PersistingBatchIntent)) && transfer.batch_id.is_none() && !transfer.held && !transfer.on_row) {
                 transfer.commands.push(Waiting::Direct { epoch, item: Box::new(items.remove(0)), target: target.clone(), rep });
                 self.removal_pending.insert(*id);
                 return Some(*id);
@@ -324,6 +333,8 @@ impl TransferState {
             reply(fx, rep, TransferAnswer::Err(Fault::InFlight));
             return None;
         }
+        let active_final = old.first().copied().flatten().and_then(|id| self.transfers.get(&id)).is_some_and(|transfer| transfer.submitted && Self::final_mutation(transfer));
+        let direct_request = direct.as_ref().filter(|_| active_final).and_then(|target| items.first().map(|item| (epoch, Box::new(item.clone()), target.clone())));
         let ids: Vec<TransferId> = items.into_iter().map(|item| {
             self.create(item, group, now, TransferStage::Reserving)
         }).collect();
@@ -337,7 +348,7 @@ impl TransferState {
                 if paused { self.pause_step(old, fx); }
                 let expected = self.stage_of(old).unwrap_or(TransferStage::Failed);
                 let phase = if direct.is_some() && (expected == TransferStage::Failed || self.transfers.get(&old).is_some_and(|transfer| transfer.submitted && Self::final_mutation(transfer))) { ReplacementPhase::Awaiting } else { ReplacementPhase::Queued };
-                self.replacements.insert(id, Replacement { old, operation: None, phase, expected, release, paused, init, retry, held: Vec::new() });
+                self.replacements.insert(id, Replacement { old, operation: None, phase, expected, release, paused, init, retry, held: Vec::new(), direct: direct_request.clone(), confirmed: false });
                 if phase == ReplacementPhase::Awaiting { continue; }
                 if stepping || init || retry || parked { self.stage_removal(old, Removal::Discarded); } else { self.remove_with(old, Removal::Discarded, fx); }
                 if let Some(transfer) = self.transfers.get_mut(&old) { transfer.prior = Some(expected); }
@@ -416,7 +427,7 @@ impl TransferState {
     }
 
     /// The answer of Outbox for a replacement that waits for a grant: `None` ignores it, `Some` goes on to the reservation of the new transfer. A grant moves the old transfer from its expected stage (`Mutating` or `Failed`) to `Removing` only while the same new transfer is `Reserving` and the old one is still in that stage, any other grant goes back to Outbox. A stale grant of a new transfer that still waits is refused through the shared rejection cleanup, which returns the grant to Outbox.
-    pub(super) fn active_reservation_answered(&mut self, new: TransferId, result: Result<(super::outbox::OpId, Option<super::outbox::ReplacementOperation>), Fault>, fx: &mut Fx) -> Option<Result<(super::outbox::OpId, Option<super::outbox::ReplacementOperation>), Fault>> {
+    pub(super) fn active_reservation_answered(&mut self, now: Time, new: TransferId, result: Result<(super::outbox::OpId, Option<super::outbox::ReplacementOperation>), Fault>, fx: &mut Fx) -> Option<Result<(super::outbox::OpId, Option<super::outbox::ReplacementOperation>), Fault>> {
         let Some(replacement) = self.replacements.get(&new).cloned() else { return Some(result) };
         match replacement.phase {
             ReplacementPhase::Queued => return Some(result),
@@ -424,6 +435,11 @@ impl TransferState {
             ReplacementPhase::Awaiting => {}
         }
         let admitting = self.stage_of(new) == Some(TransferStage::Reserving);
+        let settled = matches!(result, Err(Fault::NotFound)) && replacement.expected == TransferStage::Mutating && (replacement.confirmed || self.transfers.get(&replacement.old).is_some_and(|transfer| transfer.stage == TransferStage::Removing && matches!(transfer.removal, Some(Removal::Confirmed { .. }))));
+        if admitting && replacement.phase == ReplacementPhase::Awaiting && (matches!(result, Err(Fault::Landing)) || settled) && replacement.direct.is_some() {
+            self.hold_successor(now, new, fx);
+            return None;
+        }
         match result {
             Ok(granted) if admitting && self.stage_of(replacement.old) == Some(replacement.expected) => {
                 self.remove_with(replacement.old, Removal::Discarded, fx);
@@ -442,6 +458,23 @@ impl TransferState {
                 self.replacements.remove(&new);
                 None
             }
+        }
+    }
+
+    /// The old upload is landing its final answer, or its confirmed outcome already left Outbox: the new direct start leaves its provisional transfer and waits on the old one, or admits at once when the old key is gone.
+    fn hold_successor(&mut self, now: Time, new: TransferId, fx: &mut Fx) {
+        let Some(Replacement { old, direct: Some((epoch, item, target)), .. }) = self.replacements.remove(&new) else { return };
+        fx.push(Effect::Send(Outbound::new(self.peers.outbox, OutboxInput::FinishReplacement { target: ReserveTarget::Transfer(new), committed: false })));
+        let rep = self.transfers.get_mut(&new).and_then(|transfer| transfer.accept_reply.take());
+        let (key, mut commands) = self.leave_commands(new);
+        self.drop_transfer(new, fx);
+        let Some(rep) = rep else { return Self::settle_commands(commands, &Fault::Internal, fx) };
+        commands.insert(0, Waiting::Direct { epoch, item, target, rep });
+        if self.stage_of(old).is_some_and(|stage| stage != TransferStage::Done) {
+            if let Some(transfer) = self.transfers.get_mut(&old) { transfer.commands.extend(commands); }
+            self.removal_pending.insert(old);
+        } else {
+            self.replay_commands(now, key, None, commands, fx);
         }
     }
 
