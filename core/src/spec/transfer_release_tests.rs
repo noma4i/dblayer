@@ -132,3 +132,50 @@ fn xfer_prop_held_step_answer_before_declaration() {
         assert_eq!(twin.stage(1), TransferStage::PersistingAttempt, "{order:?}: the answered pair lets the declared transfer write its attempt");
     }
 }
+
+#[test]
+fn xfer_direct_replacement_keeps_the_restored_file_request_until_commit() {
+    use crate::owners::contract::RejectReason;
+    use crate::owners::write::outbox::{OutboxInput, ReserveTarget};
+    use crate::owners::write::transfer::CancelTarget;
+    use crate::owners::write::{upload::UploadStage, wire::step_request_id};
+
+    for commit in [false, true] {
+        let mut old = saved(1);
+        let request_id = step_request_id(old.transfer_id, old.cycle_id, UploadStage::Create, 1);
+        old.pending_step = Some(request_id);
+        let (mut twin, opened) = opened(old, true);
+        assert!(opened.steps().is_empty());
+        let reply = twin.reply();
+        let reserving = twin.post(TransferInput::AcceptDirect {
+            epoch: EPOCH, item: Box::new(item(KEY, 1)), target: CancelTarget::Exact(KEY.into()), reply,
+        });
+        let [OutboxInput::ReserveReplacement { target: ReserveTarget::Transfer(new), .. }] = reserving.outbox.as_slice() else { panic!("{reserving:?}") };
+        let reserved = twin.post(TransferInput::ReplacementReserved { target: ReserveTarget::Transfer(*new), result: Ok((*new, None)) });
+        use crate::owners::session::{AuthorOutcome, SessionError};
+        let outcome = if commit {
+            AuthorOutcome::Error {
+                class: crate::owners::contract::ErrorClass::Permanent,
+                error: SessionError::Http { status: 422 },
+                pending_retained: false,
+            }
+        } else {
+            AuthorOutcome::Dropped
+        };
+        let answered = twin.post(TransferInput::StepAnswer { request_id, outcome });
+        assert!(all(&[&reserving, &reserved, &answered]).is_empty());
+        assert!(answered.steps().is_empty() && answered.batches.is_empty());
+        if commit {
+            let accepted = twin.commit();
+            assert_eq!(accepted.releases(), vec![request_id]);
+            assert!(accepted.batches.iter().flat_map(|batch| &batch.ops).any(|op| {
+                *op == crate::owners::store::StoreOp::RemoveAnswer { request_id }
+            }), "the terminal answer is retired only after the replacement commits");
+            assert!(accepted.orphans_written().is_empty());
+        } else {
+            let rolled_back = twin.reject(RejectReason::Storage("locked".into()));
+            assert!(rolled_back.releases().is_empty());
+            assert_eq!(twin.commit().steps().len(), 1, "the old request owns the answer and resumes after rejection");
+        }
+    }
+}
