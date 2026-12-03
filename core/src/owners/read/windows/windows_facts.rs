@@ -299,7 +299,7 @@ impl Facts {
         chain.models.extend(answer.dependency_models.iter().cloned());
         match chain.phase {
             MediaPhase::MarkerCheck { up_to } => {
-                let Some(found) = answer.marker.clone() else { return self.fail(invalid_response()) };
+                let Some(found) = answer.marker.clone() else { return self.fail(invalid_response("marker-missing: phase=MarkerCheck".into())) };
                 chain.latest = found.sequence;
                 let prefix = !chain.stale && self.marker.as_ref().is_some_and(|saved| saved.values == found.values && saved.sequence == up_to);
                 if prefix && found.sequence == up_to {
@@ -322,17 +322,22 @@ impl Facts {
                     chain.phase = MediaPhase::Confirm { up_to: chain.latest };
                     chain.cursor = None;
                 } else {
-                    match &answer.cursor {
-                        Some(next) if chain.cursor.as_ref() != Some(next) => chain.cursor = Some(next.clone()),
-                        _ => return self.fail(invalid_response()),
+                    let present = answer.cursor.is_some();
+                    let advanced = present && answer.cursor != chain.cursor;
+                    if !advanced {
+                        let label = if present { "cursor-repeated" } else { "cursor-missing" };
+                        let phase = if chain.phase == MediaPhase::Full { "Full" } else { "Tail" };
+                        return self.fail(invalid_response(format!("{label}: phase={phase} rows={} hasNextPage={} cursorPresent={present} cursorAdvanced={advanced}", answer.rows.len(), answer.more)));
                     }
+                    chain.cursor = answer.cursor.clone();
                 }
                 self.chain_request(context, load, chain)
             }
             MediaPhase::Confirm { .. } => {
-                let Some(found) = answer.marker.clone() else { return self.fail(invalid_response()) };
+                let Some(found) = answer.marker.clone() else { return self.fail(invalid_response("marker-missing: phase=Confirm".into())) };
                 let counted: i64 = found.values.iter().filter(|(field, _)| field.as_str() != "revision").map(|(_, count)| *count).sum();
-                if counted == chain.base + i64::try_from(chain.ids.len()).unwrap_or(i64::MAX) {
+                let collected = chain.base + i64::try_from(chain.ids.len()).unwrap_or(i64::MAX);
+                if counted == collected {
                     return self.land_chain(load, &chain, Marker { sequence: chain.latest, values: found.values }, false);
                 }
                 if may_retry(ErrorClass::Server, load.attempts + 1) {
@@ -343,7 +348,7 @@ impl Facts {
                     self.emit(Emit::Retry { request: load.request, attempt: load.attempts, class: ErrorClass::Server });
                     return Handled;
                 }
-                self.fail(invalid_response())
+                self.fail(invalid_response(format!("count-mismatch: phase=Confirm declared={counted} collected={collected}")))
             }
         }
     }
@@ -501,4 +506,4 @@ impl Facts {
     }
 }
 
-fn invalid_response() -> crate::ffi::DbError { crate::ffi::DbError::Invalid { detail: "the response of the window is invalid".into() } }
+fn invalid_response(detail: String) -> crate::ffi::DbError { crate::ffi::DbError::Invalid { detail } }
