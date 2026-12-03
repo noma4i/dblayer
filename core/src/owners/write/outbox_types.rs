@@ -293,11 +293,11 @@ pub enum OutboxInput {
     Expire { model: String, row: String, due: Time },
     ArmExpiry { model: String, row: String, revision: u64, deadline: u64 },
     DisarmExpiry { model: String, row: String },
-    /// The server removed the rows of these operations: they end `Discarded` with no `Mutate` and no rollback.
     ArmReset { reset: crate::owners::store::EphemeralReset },
     ResetField { reset: crate::owners::store::EphemeralReset },
+    /// An authoritative delete removed these intents and recorded `NOT_FOUND` for them: they end with it, with no `Mutate` and no rollback.
     RowsGone { ops: Vec<OpId> },
-    /// The server deleted a row (event or NOT_FOUND answer), cascade children included: every operation of it ends `Discarded`.
+    /// The server deleted a row (event or NOT_FOUND answer), cascade children included: every operation of it ends (P-OUT-19).
     RowRemoved { model: String, row_id: String, revision: u64 },
     /// The temporary ids a commit of any author replaced `(model, temp, real)` or ended: the operations that wait for their fate go out with the real id or end by P-OUT-57.
     AliasFacts { swaps: Vec<(String, String, String)>, ended: Vec<(String, String)> },

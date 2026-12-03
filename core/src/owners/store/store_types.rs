@@ -369,8 +369,8 @@ pub enum StoreEffect {
     Observed { epoch: Epoch, batch: BatchId, payloads: Vec<String> },
     ArmExpiry { epoch: Epoch, model: String, row_id: String, revision: u64, deadline: u64 },
     DisarmExpiry { epoch: Epoch, model: String, row_id: String },
-    /// The server removed rows: their operations left the queue in the batch.
     ArmReset { epoch: Epoch, reset: EphemeralReset },
+    /// An authoritative delete removed these writes of the app and recorded their `NOT_FOUND` outcome in the batch.
     OperationsGone { epoch: Epoch, ops: Vec<u64> },
     RowsRemoved { epoch: Epoch, rows: Vec<(String, String)>, revision: u64 },
     AliasFacts { epoch: Epoch, swaps: Vec<(String, String, String)>, ended: Vec<(String, String)> },

@@ -478,7 +478,7 @@ impl OutboxState {
             written.push(op_id);
         }
         if kind == CommitKind::RemoveRow {
-            ops.extend(Self::outcome_records(operation, &OutboxOutcome::Discarded, false));
+            ops.extend(Self::outcome_records(operation, &Self::removal_outcome(operation), false));
             written.push(op_id);
         }
         if kind == CommitKind::Rollback {
@@ -1031,7 +1031,7 @@ impl OutboxState {
             OutboxInput::ArmExpiry { model, row, revision, deadline } => self.arm_expiry(model, row, revision, deadline, fx),
             OutboxInput::ArmReset { reset } => self.arm_reset(reset, fx),
             OutboxInput::ResetField { reset } => self.reset_field(reset, fx),
-            OutboxInput::RowsGone { ops } => self.rows_gone(now, ops, fx),
+            OutboxInput::RowsGone { ops } => self.rows_gone(ops, fx),
             OutboxInput::RowRemoved { model, row_id, revision } => self.row_removed(&model, &row_id, revision, fx),
             OutboxInput::AliasFacts { swaps, ended } => {
                 for (model, temp, real) in swaps { self.swap_row(&model, &temp, &real); }

@@ -52,6 +52,12 @@ pub fn of_graphql(message: String, extensions: Option<GraphqlExtensions>) -> Str
     text(&OperationFailure { kind: FailureKind::Rejected, message, extensions })
 }
 
+/// The server removed the row a pending write targets: the one outcome error of that removal.
+pub fn target_not_found() -> String {
+    let fields = std::collections::HashMap::from([("reasonCode".to_string(), "\"NOT_FOUND\"".to_string())]);
+    of_graphql("the server removed the row of the operation".into(), Some(GraphqlExtensions { code: Some("NOT_FOUND".into()), transaction_disposition: None, fields }))
+}
+
 /// The error of a step of a transfer: the refusal of the server keeps its message and extensions, a failure of the connection keeps its class.
 pub fn of_transport(error: &TransportError) -> String {
     match error {

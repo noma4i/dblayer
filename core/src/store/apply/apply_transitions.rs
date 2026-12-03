@@ -1,4 +1,5 @@
 use super::*;
+use crate::owners::write::operation_status::Operation;
 
 pub(super) fn apply_transitions(
     connection: &Connection,
@@ -81,17 +82,46 @@ pub(super) fn apply_transitions(
                     Some(status) => connection.query_row(include_str!("../sql/apply_transitions/apply_transitions_select_op.sql"), params![seq, status.as_sql()], |row| row.get(0))?,
                     None => true,
                 };
+                let write = if matches { app_write(connection, *seq)? } else { None };
                 let removed = if matches { delete_operation(connection, *seq)? } else { 0 };
                 if removed == 0 {
                     result.unknown_operation_acks += 1;
                 } else {
                     result.operations.insert(*seq);
                     wrote = true;
+                    if let Some((model, cycle_id)) = write {
+                        record_not_found(connection, (*seq, cycle_id), &model, now_ms)?;
+                        result.removed_operations.insert(*seq);
+                    }
                 }
             }
         }
     }
     Ok(wrote)
+}
+
+/// P-OUT-19: a server destroy of a row removes the pending writes of the app on it, unless the batch itself completes them.
+pub(super) fn remove_writes_of_destroyed(connection: &Connection, plan: &mut BatchPlan, closing: &[i64]) -> Result<(), StoreError> {
+    let keys: BTreeSet<(String, String)> = plan.entity_ops.iter().filter(|op| matches!(op, EntityOp::Destroy { reason: DestroyReason::Server, .. })).map(|op| { let row = op.row_ref(); (row.model.to_string(), row.id.to_string()) }).collect();
+    for sequence in crate::store::operation::row_operation_sequences(connection, &keys)? {
+        let completed = closing.contains(&sequence) || plan.operation_transitions.iter().any(|transition| matches!(transition, OperationTransition::Close { seq, .. } | OperationTransition::Remove { seq, .. } if *seq == sequence));
+        if !completed && app_write(connection, sequence)?.is_some() { plan.operation_transitions.push(OperationTransition::Remove { seq: sequence, expected: None }); }
+    }
+    Ok(())
+}
+
+/// The model and the cycle of a write of the app other than `destroy`.
+fn app_write(connection: &Connection, seq: i64) -> Result<Option<(String, i64)>, StoreError> {
+    let found: Option<(String, i64)> = connection.query_row(include_str!("../sql/apply_transitions/app_write.sql"), params![seq], |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
+    Ok(found.and_then(|(action_key, cycle_id)| Operation::split_action_key(&action_key).filter(|(_, action)| action != "destroy").map(|(model, _)| (model, cycle_id))))
+}
+
+fn record_not_found(connection: &Connection, (seq, cycle_id): (i64, i64), model: &str, now_ms: i64) -> Result<(), StoreError> {
+    let id = u64::try_from(seq).map_err(|_| StoreError::Constraint("operation id is negative".into()))?;
+    let cycle_id = u64::try_from(cycle_id).map_err(|_| StoreError::Constraint("cycle id is negative".into()))?;
+    let outcome = crate::owners::write::outbox::OutboxOutcome::Rejected { error: crate::owners::write::failure::target_not_found() };
+    crate::store::upload_ops::put_outcome(connection, (crate::owners::store::OutcomeOwner::Operation, id, cycle_id), model, &outcome, (0, now_ms))?;
+    Ok(())
 }
 
 pub(crate) fn acknowledge(connection: &Connection, result: &mut CommitResult, seq: i64, written: usize) -> Result<bool, StoreError> {

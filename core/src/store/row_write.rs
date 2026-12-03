@@ -134,13 +134,13 @@ impl RowWrite<'_> {
         if self.event.is_some() { return Err(StoreError::Poisoned("a batch plan applies while a feed event lands".into())); }
         let lands_rows = envelope.entity_ops.iter().any(|op| matches!(op, EntityOp::Upsert { .. })) || !envelope.scope_ops.is_empty();
         let hidden = if lands_rows { super::apply::hidden_rows(self.connection, &envelope.operation_transitions)? } else { Default::default() };
-        let result = super::apply::apply_envelope_at(self.connection, self.models, envelope, (self.now, self.revision, self.generation), Some(self.originals), Some((&mut self.current, &hidden, &mut EventUndo::default())))?;
+        let result = super::apply::apply_envelope_at(self.connection, self.models, envelope, &self.closing, (self.now, self.revision, self.generation), Some(self.originals), Some((&mut self.current, &hidden, &mut EventUndo::default())))?;
         for operation in &envelope.entity_ops {
             if let EntityOp::Destroy { model, id, reason } = operation {
                 if reason.writes_tombstone() { self.feed_tombstones.entry(model.to_string()).or_default().insert(id.to_string(), self.revision); }
             }
         }
-        if !envelope.operation_transitions.is_empty() { self.feed_fields.clear(); self.feed_hidden = None; }
+        if !envelope.operation_transitions.is_empty() || !result.removed_operations.is_empty() { self.feed_fields.clear(); self.feed_hidden = None; }
         Ok(result)
     }
 

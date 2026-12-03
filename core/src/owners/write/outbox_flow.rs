@@ -263,18 +263,18 @@ impl OutboxState {
         self.store(op_id, CommitKind::Rollback, fx);
     }
 
-    /// The server removed the row: each of its open operations ends `Discarded`, a request on its way is released.
-    pub(super) fn rows_gone(&mut self, now: u64, ops: Vec<OpId>, fx: &mut Effects<Outbox>) {
+    /// An authoritative delete removed these intents and recorded `NOT_FOUND` for them in its transaction: each operation leaves with its row.
+    pub(super) fn rows_gone(&mut self, ops: Vec<OpId>, fx: &mut Effects<Outbox>) {
         for op_id in ops {
-            let Some(operation) = self.ops.get(&op_id) else { continue };
-            if matches!(operation.stage, Stage::Done | Stage::Landing | Stage::RollingBack(_) | Stage::Submitting) { continue; }
-            if operation.sent {
-                if let Some(session) = self.peers.session { fx.push(Effect::Send(Outbound::new(session, SessionInput::Cancel { req_id: operation.request_id }))); }
-            }
-            if let Some(operation) = self.ops.get_mut(&op_id) { operation.recorded = false; }
-            self.finish(now, op_id, OutboxOutcome::Discarded, false, fx);
-            self.record_outcome(op_id, &OutboxOutcome::Discarded, fx);
+            if self.ops.get(&op_id).is_some_and(|operation| operation.stage != Stage::Done) { self.leave_with_row(op_id, fx); }
         }
+    }
+
+    fn leave_with_row(&mut self, op_id: OpId, fx: &mut Effects<Outbox>) {
+        self.protect_request(op_id, Fault::InFlight, fx);
+        self.removed.insert(op_id);
+        self.waiting.remove(&op_id);
+        self.remove_row_operation(op_id, fx);
     }
 
     /// An operation that ended with no terminal batch writes the record of its outcome; it leaves the memory when the batch commits.
@@ -309,10 +309,7 @@ impl OutboxState {
                     continue;
                 }
             }
-            self.protect_request(op_id, Fault::InFlight, fx);
-            self.removed.insert(op_id);
-            self.waiting.remove(&op_id);
-            self.remove_row_operation(op_id, fx);
+            self.leave_with_row(op_id, fx);
         }
     }
 

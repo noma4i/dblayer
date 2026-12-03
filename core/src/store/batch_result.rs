@@ -61,6 +61,7 @@ pub(super) fn consolidate(connection: &Connection, models: &BTreeMap<String, Mod
         combined.stale_windows.extend(result.stale_windows);
         combined.ended_temps.extend(result.ended_temps);
         combined.operations.extend(result.operations);
+        combined.removed_operations.extend(result.removed_operations);
         combined.uploads_changed |= result.uploads_changed;
         combined.queue_operations.extend(result.queue_operations);
         combined.replaced.extend(result.replaced);

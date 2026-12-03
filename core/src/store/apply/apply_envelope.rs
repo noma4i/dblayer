@@ -4,6 +4,7 @@ pub(in super::super) fn apply_envelope_at(
     connection: &Connection,
     models: &BTreeMap<String, ModelInfo>,
     planned: &BatchPlan,
+    closing: &[i64],
     (now_ms, revision, generation): (i64, i64, Generation),
     mut originals: Option<&mut BTreeMap<RowRef, Option<Map<String, Value>>>>,
     mut feed_cache: Option<(&mut Prefetched, &HiddenRows, &mut EventUndo)>,
@@ -33,6 +34,7 @@ pub(in super::super) fn apply_envelope_at(
     super::super::follow_cascade::follow_destroys(connection, models, &mut followed)?;
     followed.reduce_repeats();
     followed.validate()?;
+    remove_writes_of_destroyed(connection, &mut followed, closing)?;
     let envelope = &followed;
     if let Some(originals) = originals.as_deref_mut() {
         let reader = Reader::new(connection, models);

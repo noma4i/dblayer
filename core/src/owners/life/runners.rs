@@ -218,7 +218,7 @@ impl EffectRunner<StoreWriter> for StoreRunner {
                 wiring.to_transfer_at(EpochStamp::Epoch(epoch), TransferInput::AliasFacts { swaps: swaps.clone() });
                 wiring.to_outbox_at(EpochStamp::Epoch(epoch), OutboxInput::AliasFacts { swaps, ended });
             }
-            StoreEffect::OperationsGone { epoch, ops } => wiring.to_local_writes_at(EpochStamp::Epoch(epoch), OutboxInput::RowsGone { ops }),
+            StoreEffect::OperationsGone { epoch, ops } => wiring.to_outbox_at(EpochStamp::Epoch(epoch), OutboxInput::RowsGone { ops }),
             StoreEffect::Cleared { erase_id, .. } => wiring.to_lifecycle(LifecycleInput::Cleared { erase_id }),
             StoreEffect::ClearFailed { erase_id, error } => wiring.to_lifecycle(LifecycleInput::ClearFailed { erase_id, error }),
             StoreEffect::Saved { publication_id } => wiring.to_lifecycle(LifecycleInput::Saved { publication_id }),

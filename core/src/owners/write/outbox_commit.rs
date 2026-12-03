@@ -37,13 +37,21 @@ impl OutboxState {
         }
     }
 
-    /// The operation of a row the server removed ends `Discarded`: its removal landed, or the Store refused it as invalid data (P-OUT-60).
-    fn discard_removed(&mut self, now: u64, op_id: OpId, fx: &mut Effects<Outbox>) {
+    /// The outcome of an operation whose row the server removed: a write of the app is `Rejected` with `NOT_FOUND`, a `destroy` and a transfer are `Discarded`.
+    pub(super) fn removal_outcome(operation: &QueuedOperation) -> OutboxOutcome {
+        if operation.op.origin != OpSource::Api || operation.op.action == "destroy" { return OutboxOutcome::Discarded; }
+        OutboxOutcome::Rejected { error: super::failure::target_not_found() }
+    }
+
+    /// The operation of a row the server removed ends: its removal landed, or the Store refused it as invalid data (P-OUT-60).
+    fn end_removed(&mut self, now: u64, op_id: OpId, fx: &mut Effects<Outbox>) -> OutboxOutcome {
         self.removed.remove(&op_id);
         self.removing.remove(&op_id);
         if let Some(session) = self.peers.session { fx.push(Effect::Send(Outbound::new(session, SessionInput::Release { req_id: self.ops[&op_id].request_id }))); }
         self.answer_waiters(op_id, &OutboxAnswer::Err(Fault::Ended(crate::ffi::EndCause::Discarded)), fx);
-        self.finish(now, op_id, OutboxOutcome::Discarded, true, fx);
+        let outcome = Self::removal_outcome(&self.ops[&op_id]);
+        self.finish(now, op_id, outcome.clone(), true, fx);
+        outcome
     }
 
     pub(super) fn operation_committed(&mut self, now: u64, op_id: OpId, kind: CommitKind, (revision, shown): (i64, Vec<Option<crate::store::Row>>), fx: &mut Effects<Outbox>) {
@@ -64,7 +72,8 @@ impl OutboxState {
             return;
         }
         if kind == CommitKind::RemoveRow && self.removed.contains(&op_id) {
-            return self.discard_removed(now, op_id, fx);
+            self.end_removed(now, op_id, fx);
+            return;
         }
         if self.removed.contains(&op_id) {
             self.remove_row_operation(op_id, fx);
@@ -280,8 +289,8 @@ impl OutboxState {
                 RejectReason::Storage(_) => self.storage_retry(op_id, fx),
                 RejectReason::Invalid(_) if kind == CommitKind::RemoveRow => {
                     if let Some(operation) = self.ops.get_mut(&op_id) { operation.recorded = false; }
-                    self.discard_removed(now, op_id, fx);
-                    self.record_outcome(op_id, &OutboxOutcome::Discarded, fx);
+                    let outcome = self.end_removed(now, op_id, fx);
+                    self.record_outcome(op_id, &outcome, fx);
                 }
                 RejectReason::Invalid(_) => self.remove_row_operation(op_id, fx),
             }

@@ -184,7 +184,7 @@ impl Store {
             super::windows::mark_stale(&transaction, &stale_parents, &[], &[])?;
         }
         stale_parents.extend(named_gone.into_iter().filter(|model| !stale_parents.contains(model)).collect::<Vec<_>>());
-        let removed_operations: Vec<u64> = if batch.author == BatchAuthor::Feed { results.iter().flat_map(|result| result.operations.iter()).filter_map(|seq| u64::try_from(*seq).ok()).collect() } else { Vec::new() };
+        let removed_operations: Vec<u64> = results.iter().flat_map(|result| result.removed_operations.iter()).filter_map(|seq| u64::try_from(*seq).ok()).collect();
         let removed_rows: Vec<(String, String)> = results.iter().flat_map(|result| result.server_removed.iter()).map(|row| (row.model.to_string(), row.id.to_string())).collect();
         let mut ended_temps: Vec<(String, String)> = Vec::new();
         let reader = Reader::new(&transaction, &inner.models);

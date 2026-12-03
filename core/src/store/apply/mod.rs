@@ -169,8 +169,8 @@ fn attempt(store: &Store, inner: &Inner, envelope: &BatchPlan, now_ms: i64) -> R
 fn apply_transaction(store: &Store, inner: &Inner, transaction: rusqlite::Transaction<'_>, envelope: &BatchPlan, now_ms: i64, revision: i64, capture: bool) -> Result<(CommitResult, u32), StoreError> {
     let mut originals = BTreeMap::new();
     let capture_rows = capture && inner.cloud_scope.as_ref().and_then(|attachment| attachment.capture_domain()).is_some();
-    let first = apply_envelope_at(&transaction, &inner.models, envelope, (now_ms, revision, inner.generation), capture_rows.then_some(&mut originals), None)?;
-    let apply = |plan: BatchPlan| apply_envelope_at(&transaction, &inner.models, &plan, (now_ms, revision, inner.generation), capture_rows.then_some(&mut originals), None);
+    let first = apply_envelope_at(&transaction, &inner.models, envelope, &[], (now_ms, revision, inner.generation), capture_rows.then_some(&mut originals), None)?;
+    let apply = |plan: BatchPlan| apply_envelope_at(&transaction, &inner.models, &plan, &[], (now_ms, revision, inner.generation), capture_rows.then_some(&mut originals), None);
     let (derived, _, _) = super::follow_pointer::settle_parents(&Reader::new(&transaction, &inner.models), &inner.models, std::slice::from_ref(&first), apply)?;
     let outcome = match derived { Some(derived) => super::batch_result::consolidate(&transaction, &inner.models, &BTreeMap::new(), vec![first, derived], revision)?, None => first };
     super::cloud_waiting::mark_changed(&transaction, inner.cloud_scope.as_ref().and_then(|attachment| attachment.capture_domain()), &outcome)?;
