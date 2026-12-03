@@ -1,5 +1,12 @@
 # Changelog
 
+## 6.54.2 - 2026-12-04
+
+### Fixed
+
+- Return typed NOT_FOUND when the server removes a pending write's target.
+- Distinguish invalid media markers, cursors, and confirmation counts.
+
 ## 6.54.1 - 2026-12-03
 
 ### Fixed
