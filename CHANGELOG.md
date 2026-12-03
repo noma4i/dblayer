@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 6.54.3 - 2026-12-04
 
 ### Fixed
 
