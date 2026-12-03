@@ -410,7 +410,17 @@ fn out_persisting_attempt_committed_offline() {
 fn out_server_removed_row_all_stages() {
     for stage in [St::WaitingDeclaration, St::Submitting, St::Queued, St::Sending, St::PersistingAttempt, St::Landing, St::RollingBack(RWhy::Rejected), St::MarkingFailed, St::MarkingRetry, St::Failed] {
         let ctx = if stage == St::Queued { offline() } else { ready() };
-        let (mut twin, id) = reach(stage, &ctx);
+        let (mut twin, id) = if stage == St::RollingBack(RWhy::Rejected) {
+            let (mut twin, id) = reach(St::Sending, &ctx);
+            twin.post(OutboxInput::Refused { op_id: id, temporary: false, detail: "forbidden".into() });
+            let follower = twin.submit("r", Policy::Rollback, false);
+            twin.committed(follower);
+            twin.follower = Some(follower);
+            assert_eq!(twin.stage(id), Some(stage));
+            (twin, id)
+        } else {
+            reach(stage, &ctx)
+        };
         if stage == St::MarkingRetry {
             let mut receipt = twin.receipt(id, EPOCH);
             receipt.cycle_id = twin.state().ops[&id].cycle_id;
@@ -418,7 +428,7 @@ fn out_server_removed_row_all_stages() {
         }
         let input = OutboxInput::RowRemoved { model: "Moment".into(), row_id: "r".into(), revision: 20 };
         let before = twin.post(input.clone());
-        assert!(!answers(&before, WAITER).contains(&OutboxAnswer::Outcome(OutboxOutcome::Discarded)), "{stage:?}");
+        assert!(answers(&before, WAITER).is_empty(), "{stage:?}");
         if matches!(stage, St::Submitting | St::PersistingAttempt | St::Landing | St::RollingBack(_) | St::MarkingFailed | St::MarkingRetry) {
             twin.committed(id);
         }
@@ -430,12 +440,17 @@ fn out_server_removed_row_all_stages() {
             let receipt = twin.receipt(id, EPOCH);
             answers(&twin.post(OutboxInput::Outcome { receipt, reply: WAITER , discard_on_failure: false}), WAITER)
         } else { answers(&effects, WAITER) };
-        assert_eq!(answers, [OutboxAnswer::Outcome(OutboxOutcome::Discarded)], "{stage:?}");
-        assert_eq!(twin.stage(id), Some(St::Done));
+        let recorded = twin.sent_ops().into_iter().rev().find_map(|op| match op {
+            StoreOp::Outcome { owner: crate::owners::store::OutcomeOwner::Operation, id: owner_id, outcome, .. } if owner_id == id => Some(outcome),
+            _ => None,
+        }).expect("the removal batch records the receipt outcome");
+        assert!(matches!(&recorded, OutboxOutcome::Rejected { error } if crate::owners::write::failure::parse(error).extensions.is_some_and(|ext| ext.code.as_deref() == Some("NOT_FOUND"))), "{stage:?}: {recorded:?}");
+        assert_eq!(answers, [OutboxAnswer::Outcome(recorded)], "{stage:?}");
+        assert_eq!(twin.stage(id), Some(St::Done), "{stage:?}");
     }
 }
 
-/// P-OUT-60: the Store refuses the removal batch of an operation whose row the server removed as invalid data: the batch is not written again, the operation ends `Discarded`.
+/// P-OUT-60: a refused removal batch records the missing-target outcome without retrying removal.
 #[test]
 fn out_removed_row_invalid_is_not_retried() {
     let mut wrong = Vec::new();
@@ -449,9 +464,9 @@ fn out_removed_row_invalid_is_not_retried() {
             let receipt = twin.receipt(id, EPOCH);
             answers(&twin.post(OutboxInput::Outcome { receipt, reply: WAITER, discard_on_failure: false }), WAITER)
         } else { answers(&effects, WAITER) };
-        let records: Vec<bool> = refused.iter().map(|ops| matches!(ops.as_slice(), [crate::owners::store::StoreOp::Outcome { owner: crate::owners::store::OutcomeOwner::Operation, outcome: OutboxOutcome::Discarded, .. }])).collect();
-        let got = (records, timers(&effects), answered, twin.stage(id));
-        let want = (vec![true], 0, vec![OutboxAnswer::Outcome(OutboxOutcome::Discarded)], Some(St::Done));
+        let records: Vec<bool> = refused.iter().map(|ops| matches!(ops.as_slice(), [StoreOp::Outcome { owner: crate::owners::store::OutcomeOwner::Operation, outcome: OutboxOutcome::Rejected { error }, .. }] if crate::owners::write::failure::parse(error).extensions.is_some_and(|ext| ext.code.as_deref() == Some("NOT_FOUND")) && answered == [OutboxAnswer::Outcome(OutboxOutcome::Rejected { error: error.clone() })])).collect();
+        let got = (records, timers(&effects), twin.stage(id));
+        let want = (vec![true], 0, Some(St::Done));
         if got != want {
             wrong.push(format!("{stage:?}: (record batches, timers, answers, stage) = {got:?}, the spec asks {want:?}"));
         }

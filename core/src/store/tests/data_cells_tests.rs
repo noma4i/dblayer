@@ -103,6 +103,33 @@ fn out_missing_destroy_server_removal() {
 }
 
 #[test]
+fn a_missing_parent_destroy_keeps_the_child_receipt_not_found_after_a_late_answer() {
+    use crate::owners::store::{IntentEffects, IntentOrigin, OutcomeOwner};
+    use crate::owners::write::outbox::OutboxOutcome;
+
+    let db = open_moments();
+    let intent = |op_id, model: &str, action: &str| StoreOp::Intent {
+        created_at: 0, attempts: 1, cycle_id: 1, op_id, model: model.into(), row_id: "m1".into(),
+        action: action.into(), payload: "{}".into(), effects: IntentEffects::default(), origin: IntentOrigin::Api,
+    };
+    write(&db, BatchAuthor::Outbox, Vec::new(), vec![intent(6, "vibes", "react"), intent(7, "moments", "destroy")]);
+    let confirmed = |id, model: &str| StoreOp::Outcome {
+        owner: OutcomeOwner::Operation, id, cycle_id: 1, model: model.into(),
+        outcome: OutboxOutcome::Confirmed { revision: 0, result: None, row_id: Some("m1".into()) },
+    };
+    write(&db, BatchAuthor::Outbox, Vec::new(), vec![
+        StoreOp::RemoveServerRows { model: "moments".into(), ids: vec!["m1".into()] },
+        StoreOp::RemoveIntent { op_id: 7 }, confirmed(7, "moments"),
+    ]);
+    let read_child = || db.read_outcome(OutcomeOwner::Operation, 6, 1).unwrap();
+    let removed = read_child();
+    write(&db, BatchAuthor::Outbox, Vec::new(), vec![StoreOp::RemoveIntent { op_id: 6 }, confirmed(6, "vibes")]);
+    assert!(matches!(&removed, Some(OutboxOutcome::Rejected { error }) if crate::owners::write::failure::parse(error).extensions.is_some_and(|ext| ext.code.as_deref() == Some("NOT_FOUND"))), "{removed:?}");
+    assert_eq!(read_child(), removed);
+    assert!(matches!(db.read_outcome(OutcomeOwner::Operation, 7, 1).unwrap(), Some(OutboxOutcome::Confirmed { .. })));
+}
+
+#[test]
 fn out_server_removed_row() {
     let db = open_moments();
     let effects = crate::owners::store::IntentEffects { rows: vec![crate::owners::store::EffectRow { model: "moments".into(), row_id: "m1".into(), values: json!({"id": "m1", "userId": "u1", "text": "edit"}).to_string() }], ..Default::default() };
@@ -118,6 +145,8 @@ fn out_server_removed_row() {
     assert_eq!(removed, vec![("moments".to_string(), "m1".to_string()), ("vibes".to_string(), "m1".to_string())], "the Outbox learns the removed row and its cascade child, whatever the stage of its operations");
     assert_eq!(open(&db), 0);
     assert_eq!(moment_text(&db), Value::Null);
+    let outcome = db.read_outcome(crate::owners::store::OutcomeOwner::Operation, 7, 1).unwrap();
+    assert!(matches!(&outcome, Some(crate::owners::write::outbox::OutboxOutcome::Rejected { error }) if crate::owners::write::failure::parse(error).extensions.is_some_and(|extensions| extensions.code.as_deref() == Some("NOT_FOUND"))), "the removal transaction records the receipt before Outbox handles the notice: {outcome:?}");
 }
 
 /// R12, P-STORE-23: a server delete repeated for a row already removed, by an event or by a server removal of an answer, moves neither the tombstone number nor the revision.
