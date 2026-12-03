@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Keep the server outcome of a sent write whose target is removed.
+
 ## 6.54.2 - 2026-12-04
 
 ### Fixed

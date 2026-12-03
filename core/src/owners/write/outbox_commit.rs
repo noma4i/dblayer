@@ -39,7 +39,7 @@ impl OutboxState {
 
     /// The outcome of an operation whose row the server removed: a write of the app is `Rejected` with `NOT_FOUND`, a `destroy` and a transfer are `Discarded`.
     pub(super) fn removal_outcome(operation: &QueuedOperation) -> OutboxOutcome {
-        if operation.op.origin != OpSource::Api || operation.op.action == "destroy" { return OutboxOutcome::Discarded; }
+        if !Self::api_write(&operation.op) { return OutboxOutcome::Discarded; }
         OutboxOutcome::Rejected { error: super::failure::target_not_found() }
     }
 

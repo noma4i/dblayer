@@ -22,7 +22,7 @@ iOS 17, macOS 14, or Android 13 (API 33) or newer.
 - Use `membership list: { contains: :lists }` and `insert_on: :server` for event-driven node membership.
 - **Partial child updates.** Parent fields copied through `sets` keep their values when the child omits those fields. Explicit null clears them.
 - **Sync state on every record.** Each record knows if the server has seen it: `synced`, `pending`, `sending` or `failed`. Build spinners, retry buttons and unsent banners on it, and query by it.
-- **Offline writes.** Create, update and destroy are applied optimistically and queued. The queue survives restarts, is sent in order, rolled back on a final failure and replaces temporary ids with server ids.
+- **Offline writes.** Create, update and destroy are applied optimistically and queued. The queue survives restarts, is sent in order, rolled back on a final failure and replaces temporary ids with server ids. An update or action whose request is already admitted for sending keeps its server result when the server [deletes its row](docs/writing-data.md#rolling-back).
 - **GraphQL without glue code.** Register your operations and point models at them. Responses of queries, mutations and subscription events are normalized into rows by one set of rules. Refetching after mutations, reconnects and app resume is automatic.
 - **Typed GraphQL inputs.** Generated Swift and Kotlin types support recursive inputs and one-of choices, preserving omitted fields and explicit nulls.
 - **No flicker.** One change is one commit. Observers see cascades, replacements and id swaps as a single transition, in order. Pull-to-refresh replaces data in one commit with no empty state in between.

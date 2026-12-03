@@ -105,9 +105,14 @@ pub(super) fn remove_writes_of_destroyed(connection: &Connection, plan: &mut Bat
     let keys: BTreeSet<(String, String)> = plan.entity_ops.iter().filter(|op| matches!(op, EntityOp::Destroy { reason: DestroyReason::Server, .. })).map(|op| { let row = op.row_ref(); (row.model.to_string(), row.id.to_string()) }).collect();
     for sequence in crate::store::operation::row_operation_sequences(connection, &keys)? {
         let completed = closing.contains(&sequence) || plan.operation_transitions.iter().any(|transition| matches!(transition, OperationTransition::Close { seq, .. } | OperationTransition::Remove { seq, .. } if *seq == sequence));
-        if !completed && app_write(connection, sequence)?.is_some() { plan.operation_transitions.push(OperationTransition::Remove { seq: sequence, expected: None }); }
+        if !completed && app_write(connection, sequence)?.is_some() && !crate::store::session_state::operation_owns_request(connection, sequence)? { plan.operation_transitions.push(OperationTransition::Remove { seq: sequence, expected: None }); }
     }
     Ok(())
+}
+
+/// P-OUT-19: a write of the app whose request or answer is stored stays through a server removal of its row.
+pub(crate) fn keeps_request(connection: &Connection, seq: i64) -> Result<bool, StoreError> {
+    Ok(app_write(connection, seq)?.is_some() && crate::store::session_state::operation_owns_request(connection, seq)?)
 }
 
 /// The model and the cycle of a write of the app other than `destroy`.
@@ -116,7 +121,7 @@ fn app_write(connection: &Connection, seq: i64) -> Result<Option<(String, i64)>,
     Ok(found.and_then(|(action_key, cycle_id)| Operation::split_action_key(&action_key).filter(|(_, action)| action != "destroy").map(|(model, _)| (model, cycle_id))))
 }
 
-fn record_not_found(connection: &Connection, (seq, cycle_id): (i64, i64), model: &str, now_ms: i64) -> Result<(), StoreError> {
+pub(in crate::store) fn record_not_found(connection: &Connection, (seq, cycle_id): (i64, i64), model: &str, now_ms: i64) -> Result<(), StoreError> {
     let id = u64::try_from(seq).map_err(|_| StoreError::Constraint("operation id is negative".into()))?;
     let cycle_id = u64::try_from(cycle_id).map_err(|_| StoreError::Constraint("cycle id is negative".into()))?;
     let outcome = crate::owners::write::outbox::OutboxOutcome::Rejected { error: crate::owners::write::failure::target_not_found() };

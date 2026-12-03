@@ -137,6 +137,10 @@ pub fn store_answer(connection: &Connection, request_id: u64, operation: Option<
     Ok(())
 }
 
+pub fn operation_owns_request(connection: &Connection, seq: i64) -> rusqlite::Result<bool> {
+    connection.query_row(include_str!("sql/session_state/operation_owns_request.sql"), [seq], |row| row.get(0))
+}
+
 pub fn release_pending_owner(connection: &Connection, req_id: u64) -> rusqlite::Result<()> {
     let req_id = i64::try_from(req_id).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(0, i64::MAX))?;
     connection.execute(include_str!("sql/session_state/release_pending_owner.sql"), [req_id])?;

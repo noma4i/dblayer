@@ -71,10 +71,15 @@ pub(super) fn apply_common(writer: &mut RowWrite<'_>, op: &StoreOp, index: usize
             results.push(writer.transitions(vec![crate::store::OperationTransition::Requeue { seq }])?);
         }
         StoreOp::Pending { pending, .. } => {
-            if let Some(row) = super::reset::row_op(op) { super::reset::apply_row_ops(writer.connection, vec![row])?; }
-            if let Some(crate::transport::RequestOwner::Operation { seq }) = pending.owner {
-                results.push(writer.transitions(vec![crate::store::OperationTransition::Sending { seq }])?);
+            let owner = match pending.owner { Some(crate::transport::RequestOwner::Operation { seq }) => Some(seq), _ => None };
+            if let Some(seq) = owner {
+                use rusqlite::OptionalExtension;
+                if writer.connection.query_row(include_str!("sql/batch_common/op_exists.sql"), [seq], |_| Ok(())).optional()?.is_none() {
+                    return Err(StoreError::Constraint("the operation of the request was removed".into()));
+                }
             }
+            if let Some(row) = super::reset::row_op(op) { super::reset::apply_row_ops(writer.connection, vec![row])?; }
+            if let Some(seq) = owner { results.push(writer.transitions(vec![crate::store::OperationTransition::Sending { seq }])?); }
         }
         StoreOp::Planned { effects } => results.push(super::intent_write::planned(writer, effects)?),
         StoreOp::IntentOrigin { op_id, origin } => {
@@ -85,6 +90,11 @@ pub(super) fn apply_common(writer: &mut RowWrite<'_>, op: &StoreOp, index: usize
         }
         StoreOp::Show { .. } => {}
         StoreOp::Intent { op_id, model, row_id, action, payload, effects, origin, attempts, cycle_id, created_at } => {
+            let targeted = matches!(origin, crate::owners::store::IntentOrigin::Api) && action != "create" && action != "destroy" && row_id != crate::schema::SINGLETON;
+            if targeted && removed_by_server(writer, model, row_id)? {
+                results.push(refused_intent(writer, model, (*op_id, *cycle_id))?);
+                return Ok(true);
+            }
             results.push(super::intent_write::intent(writer, *op_id, (model, row_id, action), payload, effects, (false, *created_at))?);
             if !super::upload_ops::put_intent_origin(writer.connection, *op_id, origin)? { return Err(StoreError::Constraint("the intent was not written".into())); }
             let seq = i64::try_from(*op_id).map_err(|_| StoreError::Constraint("operation id is too large".into()))?;
@@ -146,6 +156,25 @@ pub(super) fn apply_common(writer: &mut RowWrite<'_>, op: &StoreOp, index: usize
         }
     }
     Ok(true)
+}
+
+/// The target of a write is gone by a server delete: the tombstone of an optimistic destroy does not count (D-245).
+fn removed_by_server(writer: &mut RowWrite<'_>, model: &str, row_id: &str) -> Result<bool, StoreError> {
+    use rusqlite::OptionalExtension;
+    let asked = crate::identity::RowId::new(row_id).map_err(|error| StoreError::Constraint(error.to_string()))?;
+    let target = super::readers::resolve_in(&super::Reader::new(writer.connection, writer.models), model, &asked)?;
+    if writer.stored(model, target.as_str())?.is_some() { return Ok(false); }
+    Ok(writer.connection.query_row(concat!(include_str!("sql/server_tombstones.sql"), "\n", include_str!("sql/batch_common/server_tombstone.sql")), [model, target.as_str()], |_| Ok(())).optional()?.is_some())
+}
+
+/// P-OUT-19: the intent is not written, its `NOT_FOUND` outcome is, and the Outbox hears that the operation is gone.
+fn refused_intent(writer: &mut RowWrite<'_>, model: &str, (op_id, cycle_id): (u64, u64)) -> Result<CommitResult, StoreError> {
+    let seq = i64::try_from(op_id).map_err(|_| StoreError::Constraint("operation id is too large".into()))?;
+    let cycle_id = i64::try_from(cycle_id).map_err(|_| StoreError::Constraint("cycle id is too large".into()))?;
+    super::apply::record_not_found(writer.connection, (seq, cycle_id), model, writer.now)?;
+    let mut result = CommitResult::noop(uuid::Uuid::new_v4());
+    result.removed_operations.insert(seq);
+    Ok(result)
 }
 
 fn touch_transfer(writer: &mut RowWrite<'_>, (transfer_id, cycle_id): (u64, u64), results: &mut Vec<CommitResult>) -> Result<(), StoreError> {

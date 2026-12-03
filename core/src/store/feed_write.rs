@@ -21,7 +21,10 @@ pub(super) fn server_delete_plan(connection: &rusqlite::Connection, models: &BTr
     super::follow_cascade::descendants(models, &reader, owner, &mut HashSet::from([owner.clone()]), &mut children)?;
     let entity_ops: Vec<EntityOp> = crate::owners::write::plan_cascade::cascade_destroys(owner, &children, true).into_iter().map(|row| EntityOp::Destroy { model: row.model, id: row.id, reason: DestroyReason::Server }).collect();
     let keys: BTreeSet<(String, String)> = entity_ops.iter().map(|op| (op.row_ref().model.to_string(), op.row_ref().id.to_string())).collect();
-    let transitions = crate::store::operation::row_operation_sequences(connection, &keys)?.into_iter().map(|seq| crate::store::OperationTransition::Remove { seq, expected: None }).collect();
+    let mut transitions = Vec::new();
+    for seq in crate::store::operation::row_operation_sequences(connection, &keys)? {
+        if !super::apply::keeps_request(connection, seq)? { transitions.push(crate::store::OperationTransition::Remove { seq, expected: None }); }
+    }
     Ok((entity_ops, transitions))
 }
 

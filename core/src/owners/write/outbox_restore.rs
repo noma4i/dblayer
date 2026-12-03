@@ -107,7 +107,9 @@ impl OutboxState {
     pub(super) fn restored(&mut self, now: u64, stored: Vec<StoredOp>, pending_lost: bool, fx: &mut Effects<Outbox>) {
         let mut stored = stored;
         stored.sort_by_key(|item| item.op_id);
-        for item in stored {
+        for mut item in stored {
+            let api_write = Self::api_write(&item.op);
+            if api_write && (item.pending.is_some() || item.answered.is_some()) { item.removed_rows.clear(); }
             if item.removed_rows.is_empty() || item.restore_failed.is_some() || (self.complete && !self.declarations.contains(&(item.op.model.clone(), item.op.action.clone()))) {
                 self.classify(now, item, pending_lost, fx);
                 continue;
@@ -126,6 +128,7 @@ impl OutboxState {
             }
             self.waiting.insert(op_id, (item, pending_lost));
             for (model, row_id, revision) in rows { self.row_removed(&model, &row_id, revision, fx); }
+            if api_write { self.leave_with_row(op_id, fx); }
         }
     }
 

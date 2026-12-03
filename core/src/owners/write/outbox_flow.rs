@@ -270,7 +270,10 @@ impl OutboxState {
         }
     }
 
-    fn leave_with_row(&mut self, op_id: OpId, fx: &mut Effects<Outbox>) {
+    /// A write of the app other than `destroy`: the Store alone ends it on a server removal (`RowsGone`), because it keeps an admitted request (P-OUT-19).
+    pub(super) fn api_write(op: &NewOp) -> bool { op.origin == OpSource::Api && op.action != "destroy" }
+
+    pub(super) fn leave_with_row(&mut self, op_id: OpId, fx: &mut Effects<Outbox>) {
         self.protect_request(op_id, Fault::InFlight, fx);
         self.removed.insert(op_id);
         self.waiting.remove(&op_id);
@@ -309,7 +312,7 @@ impl OutboxState {
                     continue;
                 }
             }
-            self.leave_with_row(op_id, fx);
+            if !Self::api_write(&self.ops[&op_id].op) { self.leave_with_row(op_id, fx); }
         }
     }
 
