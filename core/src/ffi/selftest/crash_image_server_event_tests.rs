@@ -39,7 +39,7 @@ async fn a_file_cut_at_any_commit_of_a_server_delete_of_a_row_with_an_open_opera
     crate::test_wait::settled(&rig, "the delete shows", || rig.database.peek_row_now(epoch, "Message".into(), MESSAGE.into()).unwrap().is_none()).await;
     held.release();
     let outcome = bound(rig.database.confirmed(receipt, false)).await;
-    assert!(matches!(&outcome, Err(crate::ffi::DbError::Rejected { kept: false, failure }) if failure.extensions.as_ref().and_then(|ext| ext.code.as_deref()) == Some("NOT_FOUND")), "P-OUT-19: the operation of a row the server deleted ends with typed NOT_FOUND: {outcome:?}");
+    assert!(matches!(&outcome, Err(crate::ffi::DbError::Rejected { kept: false, failure }) if failure.extensions.as_ref().and_then(|ext| ext.code.as_deref()) == Some("REFUSED")), "P-OUT-19: the admitted operation retains its server refusal: {outcome:?}");
     rig.settle().await;
     assert!(rig.database.peek_row_now(epoch, "Message".into(), MESSAGE.into()).unwrap().is_none(), "the refusal of the update does not bring back a row the server deleted");
     let (capture, files) = base.end(&live);

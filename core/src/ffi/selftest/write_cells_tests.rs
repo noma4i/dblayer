@@ -228,7 +228,7 @@ async fn a_write_to_a_server_removed_row_confirms_as_typed_not_found() {
         rig.login_ios("A").await;
         rig.land("Chat", chat_row("c1", 0)).await;
         let epoch = rig.database.session_epoch();
-        let answer = json!({"errors":[{"message":"the target no longer exists","extensions":{"code":"NOT_FOUND","reasonCode":"NOT_FOUND"}}]});
+        let answer = json!({"errors":[{"message":"the target no longer exists","extensions":{"code":"NOT_FOUND","reasonCode":"CHAT_NOT_FOUND"}}]});
         let held = rig.world.hold_then("ChatMarkRead", Fault::Answer(answer));
         let receipt = bound(rig.database.act(epoch, "Chat".into(), "c1".into(), "mark_read".into(), "{}".into(), "{}".into())).await.unwrap();
         held.entered().await;
@@ -238,9 +238,8 @@ async fn a_write_to_a_server_removed_row_confirms_as_typed_not_found() {
         let remove = || rig.land_unsettled("Chat", json!({"id":"c1","deleted":true}));
         let first = if delete_first {
             remove().await;
-            let result = bound(confirming).await.unwrap();
             held.release();
-            result
+            bound(confirming).await.unwrap()
         } else {
             held.release();
             let result = bound(confirming).await.unwrap();
@@ -250,7 +249,7 @@ async fn a_write_to_a_server_removed_row_confirms_as_typed_not_found() {
         rig.settle().await;
         let later = bound(rig.database.confirmed(receipt, true)).await;
         for result in [first, later] {
-            assert!(matches!(result, Err(DbError::Rejected { kept: false, ref failure }) if failure.extensions.as_ref().is_some_and(|extensions| extensions.code.as_deref() == Some("NOT_FOUND") && extensions.fields.get("reasonCode").map(String::as_str) == Some("\"NOT_FOUND\""))), "delete_first={delete_first}: {result:?}");
+            assert!(matches!(result, Err(DbError::Rejected { kept: false, ref failure }) if failure.extensions.as_ref().is_some_and(|extensions| extensions.code.as_deref() == Some("NOT_FOUND") && extensions.fields.get("reasonCode").map(String::as_str) == Some("\"CHAT_NOT_FOUND\""))), "delete_first={delete_first}: {result:?}");
         }
         rig.database.close_now();
     }

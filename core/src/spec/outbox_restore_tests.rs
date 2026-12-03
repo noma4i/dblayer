@@ -344,13 +344,19 @@ fn out_restore_failed_precedes_removed_row() {
 }
 
 #[test]
-fn out_restore_removed_row_removes_saved_answer() {
+fn out_restore_removed_row_preserves_saved_answer_until_landing() {
     let mut twin = Twin::bare();
     declare(&mut twin);
     let item = StoredOp { answered: Some((41, StoredAnswer::Ok("{}".into()))), removed_rows: vec![("Moment".into(), "r".into(), 20)], ..stored(7, "r") };
     let effects = restore(&mut twin, vec![item]);
-    assert_eq!((twin.stores.len(), sends(&effects)), (1, 0), "{effects:?}");
-    assert_eq!(twin.batch_ops(), vec![StoreOp::RemoveIntent { op_id: 7 }, StoreOp::ReleasePendingOwner { request_id: 41 }, StoreOp::RemoveAnswer { request_id: 41 }]);
+    assert_eq!((twin.stores.len(), sends(&effects)), (0, 0), "{effects:?}");
+    ready(&mut twin);
+    let awaiting = twin.post(OutboxInput::Outcome { receipt: Receipt { epoch: EPOCH, op_id: 7, cycle_id: 1, revision: 0, optimistic: None }, reply: 50, discard_on_failure: false });
+    assert!(answers(&awaiting, 50).is_empty());
+    let landing = twin.respond(7);
+    assert_eq!((kinds(&landing), sends(&landing)), (vec![CommitKind::Land], 0));
+    assert!(has_op!(twin, StoreOp::RemoveAnswer { request_id: 41 }));
     let completed = twin.committed(7);
-    assert_eq!((twin.stage(7), sends(&completed)), (Some(St::Done), 0));
+    assert!(matches!(answers(&completed, 50).as_slice(), [OutboxAnswer::Outcome(OutboxOutcome::Confirmed { .. })]));
+    assert_eq!(sends(&completed), 0);
 }

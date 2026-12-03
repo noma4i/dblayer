@@ -104,6 +104,31 @@ async fn flow_connection_accept() {
     rig.database.close_now();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sent_block_confirms_after_its_target_is_removed() {
+    let rig = rig().await;
+    rig.login_ios("A").await;
+    rig.land("User", json!({"id":"u5", "name":"Eve"})).await;
+    let database = &rig.database;
+    let epoch = database.session_epoch();
+    let answer = rig.world.hold_then("BlockUser", Fault::Answer(json!({"data":{"blockUser":{"id":"u5"}}})));
+    let receipt = bound(database.act(epoch, "User".into(), "u5".into(), "block".into(), "{}".into(), "{}".into())).await.unwrap();
+    answer.entered().await;
+    let queued = bound(database.act(epoch, "User".into(), "u5".into(), "unblock".into(), "{}".into(), "{}".into())).await.unwrap();
+    let gone = rig.land_unsettled("User", json!({"id":"u5", "deleted":true})).await;
+    assert!(matches!(gone, crate::ffi::ReadValue::Event { id, before: Some(_), after: None, .. } if id == "u5"));
+    let rejected = bound(database.confirmed(queued, true)).await;
+    assert!(matches!(&rejected, Err(crate::ffi::DbError::Rejected { failure, kept: false }) if failure.extensions.as_ref().and_then(|ext| ext.code.as_deref()) == Some("NOT_FOUND")), "the queued write loses its target: {rejected:?}");
+    answer.release();
+    let confirmed = bound(database.confirmed(receipt.clone(), true)).await;
+    assert!(matches!(&confirmed, Ok(value) if value.value.is_none()), "the accepted block confirms after removal: {confirmed:?}");
+    assert!(bound(database.confirmed(receipt, true)).await.unwrap().value.is_none());
+    let requests = rig.world.log();
+    let attempts = |operation| requests.iter().filter(|entry| entry.operation == operation).count();
+    assert_eq!((attempts("BlockUser"), attempts("UnblockUser")), (1, 0));
+    database.close_now();
+}
+
 /// P-APP-20: a block changes the blocked list only after the answer, an unblock takes the user out after its answer, a refused block changes nothing.
 #[tokio::test(flavor = "multi_thread")]
 async fn flow_user_block() {

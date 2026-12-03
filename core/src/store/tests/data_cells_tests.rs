@@ -133,7 +133,8 @@ fn a_missing_parent_destroy_keeps_the_child_receipt_not_found_after_a_late_answe
 fn out_server_removed_row() {
     let db = open_moments();
     let effects = crate::owners::store::IntentEffects { rows: vec![crate::owners::store::EffectRow { model: "moments".into(), row_id: "m1".into(), values: json!({"id": "m1", "userId": "u1", "text": "edit"}).to_string() }], ..Default::default() };
-    write(&db, BatchAuthor::Outbox, Vec::new(), vec![StoreOp::Intent { created_at: 0, attempts: 1, cycle_id: 1, op_id: 7, model: "moments".into(), row_id: "m1".into(), action: "update".into(), payload: "{}".into(), effects, origin: crate::owners::store::IntentOrigin::Api }]);
+    let intent = |op_id| StoreOp::Intent { created_at: 0, attempts: 1, cycle_id: 1, op_id, model: "moments".into(), row_id: "m1".into(), action: "update".into(), payload: "{}".into(), effects: effects.clone(), origin: crate::owners::store::IntentOrigin::Api };
+    write(&db, BatchAuthor::Outbox, Vec::new(), vec![intent(7)]);
     let open = |db: &Store| db.lock().connection.query_row("SELECT COUNT(*) FROM op", [], |row| row.get::<_, i64>(0)).unwrap();
     assert_eq!(open(&db), 1);
     let event = json!({"op": "delete", "id": "m1"}).to_string();
@@ -147,6 +148,12 @@ fn out_server_removed_row() {
     assert_eq!(moment_text(&db), Value::Null);
     let outcome = db.read_outcome(crate::owners::store::OutcomeOwner::Operation, 7, 1).unwrap();
     assert!(matches!(&outcome, Some(crate::owners::write::outbox::OutboxOutcome::Rejected { error }) if crate::owners::write::failure::parse(error).extensions.is_some_and(|extensions| extensions.code.as_deref() == Some("NOT_FOUND"))), "the removal transaction records the receipt before Outbox handles the notice: {outcome:?}");
+
+    let late = StoreBatch { author: BatchAuthor::Outbox, id: 3, stamp: crate::runtime::EpochStamp::Epoch(1), rows: Vec::new(), intents: 0, credential: None, ops: vec![intent(8)] };
+    let written = db.write_batch(&late, db.files(), None).unwrap();
+    assert_eq!(written.removed_operations, vec![8]);
+    assert_eq!((open(&db), moment_text(&db)), (0, Value::Null), "an intent admitted after removal must not restore its row");
+    assert_eq!(db.read_outcome(crate::owners::store::OutcomeOwner::Operation, 8, 1).unwrap(), outcome);
 }
 
 /// R12, P-STORE-23: a server delete repeated for a row already removed, by an event or by a server removal of an answer, moves neither the tombstone number nor the revision.
