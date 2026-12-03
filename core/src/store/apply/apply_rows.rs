@@ -402,8 +402,10 @@ pub(super) fn join_heads(
     connection: &Connection,
     models: &BTreeMap<String, ModelInfo>,
     heads: &[(ScopeRef, crate::identity::RowId)],
+    own: Option<&ScopeRef>,
     scopes: &mut BTreeSet<ScopeRef>,
     members: &mut BTreeSet<RowRef>,
+    stale_windows: &mut BTreeSet<ScopeRef>,
 ) -> Result<bool, StoreError> {
     let reader = Reader::new(connection, models);
     let mut grouped = BTreeMap::<ScopeRef, Vec<String>>::new();
@@ -416,14 +418,20 @@ pub(super) fn join_heads(
         first.insert(scope.clone(), reader.scope_first_key(scope.model.as_str(), scope.key.as_str())?);
     }
     let mut ops = Vec::new();
+    let mut joined = BTreeMap::<&ScopeRef, Vec<crate::identity::RowId>>::new();
     for (scope, row) in heads {
         let Some(members) = existing.get_mut(scope) else { return Err(StoreError::Constraint("head scope is missing".into())); };
         if !members.insert(row.to_string()) { continue; }
         let order_key = crate::value::fractional_between(None, first.get(scope).and_then(Option::as_deref)).map_err(|error| StoreError::Constraint(error.to_string()))?;
         first.insert(scope.clone(), Some(order_key.clone()));
         ops.push(ScopeOp::Append { scope: scope.clone(), row: row.clone(), order_key });
+        if Some(scope) != own && models.get(scope.model.as_str()).is_some_and(|info| info.spec.relations.iter().any(|relation| relation.sequence_freshness.is_some())) { joined.entry(scope).or_default().push(row.clone()); }
     }
     let wrote = apply_scope_ops(connection, models, &ops, None, scopes, members)?;
+    for (scope, rows) in joined {
+        let Some(info) = models.get(scope.model.as_str()) else { continue };
+        if super::super::sequence_head::cover(connection, info, scope, &rows)? { stale_windows.insert(scope.clone()); }
+    }
     Ok(wrote)
 }
 

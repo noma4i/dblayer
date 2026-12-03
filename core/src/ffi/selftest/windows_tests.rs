@@ -148,6 +148,77 @@ async fn sequence_freshness_opens_only_when_the_saved_members_cover_the_parent()
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn sequenced_thread_repairs_a_gap_and_reads_the_new_cursor_in_declared_order() {
+    use super::flow_fixtures::{add_chat, chat_row};
+    use super::rig_events::events;
+    use serde_json::{json, Value};
+
+    const OPERATION: &str = "SequencedThread";
+    const DOCUMENT: &str = "query SequencedThread($chatId: ID!, $first: Int, $after: String) { thread(chatId: $chatId, first: $first, after: $after) { nodes { id chatId text at seq } pageInfo { hasNextPage endCursor } } }";
+    let message = |seq: u32| json!({"id":format!("m{seq}"),"chatId":"1","text":"message","at":seq,"seq":seq});
+    let page = |sequences: [u32; 2], cursor: Option<&str>| {
+        json!({"data":{"thread":{"nodes":sequences.map(message),"pageInfo":{"hasNextPage":cursor.is_some(),"endCursor":cursor}}}})
+    };
+    let ordered_ids = |rows: &StateRows| rows.rows.0.lock().unwrap().iter().map(|row| row.id.clone()).collect::<Vec<_>>();
+
+    for reopen in [true, false] {
+        let rig = Rig::encrypted_edited(false, false, false, events(|models| {
+            add_chat(models);
+            let model = models.as_array_mut().unwrap().iter_mut().find(|model| model["key"] == "Message").unwrap();
+            let thread = model["relations"].as_array_mut().unwrap().iter_mut().find(|relation| relation["name"] == "thread").unwrap();
+            thread["remote"]["operation"] = json!(OPERATION);
+            thread["remote"]["shape"] = serde_json::to_value(RemoteShape::Connection { direction: PageDirection::Forward, coverage: Coverage::Page, max_pages: None, cursor: None }).unwrap();
+            thread["remote"]["selects_page_info"] = json!(true);
+            thread["remote"]["page_size"] = json!(2);
+            thread["order_stable"] = json!(true);
+            thread["sort"] = json!({"fields":[{"column":"seq","direction":"asc"}]});
+            thread["joins_events"] = json!(true);
+            thread["sequence_freshness"] = json!({"association":"chat","parent_field":"lastSequenceNumber","member_field":"seq"});
+        })).await;
+        let (query, params) = if reopen { (r#"{"model":"Message","relation":"thread","params":{"chatId":"1"}}"#, r#"{"chatId":"1"}"#) } else { (r#"{"model":"Message","relation":"thread","params":{"chatId":1}}"#, r#"{"chatId":1}"#) };
+        rig.login_ios("A").await;
+        rig.database.register_operations(json!([{"name":OPERATION,"document":DOCUMENT}]).to_string()).await.unwrap();
+        rig.land("Chat", chat_row("1", 0)).await;
+        rig.world.answer_with(OPERATION, page([4, 3], Some("old")));
+        let rows = Arc::new(StateRows::default());
+        let live = rig.database.watch_query(query, rows.clone());
+        bound(live.wait_for_initial_load()).await.unwrap();
+        let more = || rig.database.load_more(rig.database.session_epoch(), "Message".into(), Some("thread".into()), params.into());
+        rig.world.answer_with(OPERATION, page([2, 1], None));
+        assert!(matches!(bound(more()).await.unwrap(), LoadMoreResult::Loaded { .. }));
+        rig.settle().await;
+        assert_eq!(*rows.has_more.lock().unwrap(), Some(false));
+        if reopen {
+            live.cancel();
+            rig.settle().await;
+        }
+        rig.clock.advance(1_000);
+        rig.world.answer_with(OPERATION, page([7, 6], Some("new")));
+        rig.land("Message", message(7)).await;
+        let (live, rows) = if reopen {
+            let rows = Arc::new(StateRows::default());
+            let live = rig.database.watch_query(query, rows.clone());
+            bound(live.wait_for_initial_load()).await.unwrap();
+            (live, rows)
+        } else {
+            (live, rows)
+        };
+        rig.settle().await;
+        let requests = || rig.world.log().into_iter().filter(|entry| entry.operation == OPERATION).map(|entry| serde_json::from_str::<Value>(&entry.body).unwrap()["variables"]["after"].clone()).collect::<Vec<_>>();
+        assert_eq!(requests(), [Value::Null, json!("old"), Value::Null], "reopen={reopen}");
+        assert_eq!(*rows.has_more.lock().unwrap(), Some(true), "reopen={reopen}");
+
+        rig.world.answer_with(OPERATION, page([5, 4], Some("older")));
+        assert!(matches!(bound(more()).await.unwrap(), LoadMoreResult::Loaded { .. }));
+        rig.settle().await;
+        assert_eq!(requests(), [Value::Null, json!("old"), Value::Null, json!("new")], "reopen={reopen}");
+        assert_eq!(ordered_ids(&rows), ["m1", "m2", "m3", "m4", "m5", "m6", "m7"], "reopen={reopen}");
+        live.cancel();
+        rig.database.close_now();
+    }
+}
+
 /// C13, I08, I10: page 1 loads, then a load-more and a refresh overlap and their answers arrive in both orders. Afterwards the rows hold no duplicate, a reset follows, and a new window of the same key reads one fresh page with no error.
 #[tokio::test(flavor = "multi_thread")]
 async fn overlapping_load_more_and_refresh_in_both_answer_orders_leave_a_consistent_chain_and_a_clean_reset() {

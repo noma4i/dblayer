@@ -222,6 +222,7 @@ pub type MembersComplete = Arc<dyn Fn(&WindowKey) -> bool + Send + Sync>;
 /// Whether the `.dbl` declares `media` (a marker and a tail) for the relation of a key.
 pub type HasLocalOrder = Arc<dyn Fn(&WindowKey) -> bool + Send + Sync>;
 pub type HasMedia = Arc<dyn Fn(&WindowKey) -> bool + Send + Sync>;
+pub type SequenceScope = Arc<dyn Fn(&WindowKey) -> Option<String> + Send + Sync>;
 
 /// Whether the `.dbl` declares `refresh: foreground` for the relation of a key.
 pub type OnForeground = Arc<dyn Fn(&WindowKey) -> bool + Send + Sync>;
@@ -248,6 +249,8 @@ pub struct WindowsState {
     pub(super) lifetimes: Lifetimes,
     pub(super) media: HasMedia,
     pub(super) local_order: HasLocalOrder,
+    pub(super) sequence_scope: SequenceScope,
+    pub(super) sequence: BTreeMap<(String, String), BTreeSet<WindowKey>>,
     pub(super) next_read: u64,
     pub(super) on_foreground: OnForeground,
     pub(super) foreground_seen: u64,
@@ -279,7 +282,7 @@ pub struct WindowsPeers {
 impl WindowsState {
     /// `online` is the value of the first addressed `Online`, `None` before it.
     pub fn new(epoch: Epoch, online: Option<bool>, peers: WindowsPeers) -> Self {
-        Self { epoch, online, online_seq: 0, saving: false, generation: 0, preload: Vec::new(), preload_gates: BTreeMap::new(), open_gates: BTreeSet::new(), operations_awaited: false, identity: false, ended: None, sources: BTreeSet::new(), request_ids: RequestIds::Process, next_attempt: 1, windows: BTreeMap::new(), max_pages: Arc::new(|_| u32::MAX), members_complete: Arc::new(|_| false), lifetimes: Arc::new(|_| (300_000, 300_000)), media: Arc::new(|_| false), local_order: Arc::new(|_| false), next_read: 1, on_foreground: Arc::new(|_| false), foreground_seen: 0, store_seen: 0, peers, held_nowait: Vec::new(), reserved: BTreeSet::new(), held_loads: BTreeMap::new(), held_leaves: Vec::new(), #[cfg(test)] rested: None }
+        Self { epoch, online, online_seq: 0, saving: false, generation: 0, preload: Vec::new(), preload_gates: BTreeMap::new(), open_gates: BTreeSet::new(), operations_awaited: false, identity: false, ended: None, sources: BTreeSet::new(), request_ids: RequestIds::Process, next_attempt: 1, windows: BTreeMap::new(), max_pages: Arc::new(|_| u32::MAX), members_complete: Arc::new(|_| false), lifetimes: Arc::new(|_| (300_000, 300_000)), media: Arc::new(|_| false), local_order: Arc::new(|_| false), sequence_scope: Arc::new(|_| None), sequence: BTreeMap::new(), next_read: 1, on_foreground: Arc::new(|_| false), foreground_seen: 0, store_seen: 0, peers, held_nowait: Vec::new(), reserved: BTreeSet::new(), held_loads: BTreeMap::new(), held_leaves: Vec::new(), #[cfg(test)] rested: None }
     }
 
     #[cfg(test)]
@@ -335,6 +338,11 @@ impl WindowsState {
         self
     }
 
+    pub fn with_sequence_scope(mut self, sequence_scope: SequenceScope) -> Self {
+        self.sequence_scope = sequence_scope;
+        self
+    }
+
     pub fn with_media(mut self, media: HasMedia) -> Self {
         self.media = media;
         self
@@ -386,6 +394,12 @@ impl WindowsState {
         self.rest(key);
         if let Some(window) = self.windows.remove(key) {
             self.store_seen = self.store_seen.max(window.machine.landed_revision);
+            if let Some(scope) = (self.sequence_scope)(key) {
+                if let Some(keys) = self.sequence.get_mut(&(key.model.clone(), scope.clone())) {
+                    keys.remove(key);
+                    if keys.is_empty() { self.sequence.remove(&(key.model.clone(), scope)); }
+                }
+            }
         }
     }
 
@@ -404,6 +418,7 @@ impl WindowsState {
     fn create(&mut self, key: &WindowKey, read_id: u64, now: i64) {
         let ids = (&mut self.request_ids, &mut self.next_attempt);
         let window = Window::new(key.model.clone(), WindowBasis { epoch: self.epoch, online: self.online, online_seq: self.online_seq, saving: self.saving, generation: self.generation }, ((self.max_pages)(key), (self.members_complete)(key), (self.lifetimes)(key), (self.media)(key), (self.local_order)(key), key.reads_node()), read_id, ids, now);
+        if let Some(scope) = (self.sequence_scope)(key) { self.sequence.entry((key.model.clone(), scope)).or_default().insert(key.clone()); }
         self.windows.insert(key.clone(), window);
     }
 }
@@ -689,6 +704,12 @@ impl StateOwner for Windows {
                     Self::on(state, &key, Ev::Stale { cause }, now, &mut out);
                 }
             }
+            WindowsInput::Gap { scopes, revision } => {
+                let named: Vec<WindowKey> = scopes.iter().filter_map(|scope| state.sequence.get(scope)).flatten().cloned().collect();
+                for key in named {
+                    Self::on(state, &key, Ev::Stale { cause: StaleCause::Change { revision: Some(revision) } }, now, &mut out);
+                }
+            }
             WindowsInput::RetryDue { request } => Self::by_request(state, request, Ev::RetryDue { request }, now, &mut out),
             WindowsInput::GapDue { key } => Self::on(state, &key, Ev::GapDue, now, &mut out),
             WindowsInput::PreloadKeys { keys } => {
@@ -778,6 +799,7 @@ impl StateOwner for Windows {
                 state.epoch = started.epoch;
                 state.generation = started.generation;
                 state.windows.clear();
+                state.sequence.clear();
                 state.open_gates.clear();
                 state.online = None;
                 state.online_seq = 0;

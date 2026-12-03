@@ -56,7 +56,7 @@ pub(super) fn read_window(connection: &Connection, key: &str) -> Result<Option<W
 
 pub(super) fn read_marker(connection: &Connection, key: &str) -> Result<Option<crate::store::WindowMarker>, StoreError> {
     let mut statement = connection.prepare_cached(include_str!("sql/windows/read_marker.sql"))?;
-    let rows = statement.query_map(params![key], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?)))?;
+    let rows = statement.query_map(params![key, super::sequence_head::HEAD_FIELD], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?)))?;
     let mut marker: Option<crate::store::WindowMarker> = None;
     for row in rows {
         let (sequence, field, value) = row?;

@@ -31,7 +31,7 @@ fn reads(effects: Vec<Effect<Deliveries>>) -> Vec<u64> {
 
 fn commit(rows: &[&str]) -> DeliveryInput {
     let table = table_name("Chat");
-    DeliveryInput::Committed(CommittedBroadcast { revision: 5, position: 0, tables: vec![table.clone()], rows: Some(rows.iter().map(|row| (table.clone(), row.to_string())).collect::<BTreeSet<_>>()), models: Models::Set(BTreeSet::from(["Chat".to_string()])) }.for_deliveries())
+    DeliveryInput::Committed(CommittedBroadcast { revision: 5, position: 0, tables: vec![table.clone()], rows: Some(rows.iter().map(|row| (table.clone(), row.to_string())).collect::<BTreeSet<_>>()), models: Models::Set(BTreeSet::from(["Chat".to_string()])), stale_windows: Vec::new() }.for_deliveries())
 }
 
 fn statuses(state: &DeliveriesState) -> Vec<(i64, d::BlobStatus)> {

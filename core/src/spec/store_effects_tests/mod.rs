@@ -170,7 +170,7 @@ impl Twin {
     fn notice_of(&self, id: u64, revision: u64) -> crate::owners::contract::CommittedBroadcast {
         let rows = self.committing.get(&id).cloned().unwrap_or_default();
         let models: BTreeSet<String> = rows.iter().map(|(model, _)| model.clone()).collect();
-        crate::owners::contract::CommittedBroadcast { revision, tables: models.iter().map(|model| format!("row_{model}")).collect(), rows: Some(rows.into_iter().map(|(model, row)| (format!("row_{model}"), row)).collect()), models: Models::Set(models), position: 0 }
+        crate::owners::contract::CommittedBroadcast { revision, tables: models.iter().map(|model| format!("row_{model}")).collect(), rows: Some(rows.into_iter().map(|(model, row)| (format!("row_{model}"), row)).collect()), models: Models::Set(models), position: 0, stale_windows: Vec::new() }
     }
 
     fn state(&self) -> &StoreState { self.det.state(self.addr).expect("the owner state") }

@@ -311,6 +311,8 @@ pub struct PreloadSource {
 }
 
 impl RelationSpec {
+    pub fn keeps_tail(&self) -> bool { matches!(self.sort, Sort::Fields(_)) && self.sequence_freshness.is_none() }
+
     /// The declared sort of a paginated relation whose members persist that order: the read follows the membership keys.
     pub(crate) fn ranked_order(&self) -> Option<&[SortField]> {
         match (&self.sort, self.remote.as_ref().map(|remote| &remote.shape)) {

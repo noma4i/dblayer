@@ -42,12 +42,12 @@ impl CommittedBroadcast {
         let tables: Vec<String> = models.iter().map(|model| table_name(model)).chain(queue).collect();
         let mut rows = super::changed_log::table_rows(result);
         rows.retain(|(table, _)| tables.contains(table));
-        Self { revision: u64::try_from(result.revision.unwrap_or_default()).unwrap_or_default(), tables, models: Models::Set(models.into_iter().map(str::to_string).collect()), position: result.position, rows: Some(rows) }
+        Self { revision: u64::try_from(result.revision.unwrap_or_default()).unwrap_or_default(), tables, models: Models::Set(models.into_iter().map(str::to_string).collect()), position: result.position, rows: Some(rows), stale_windows: result.stale_windows.iter().map(|scope| (scope.model.to_string(), scope.key.as_str().to_string())).collect() }
     }
 
     /// The notice of a reset of `models`, or of every model.
     pub(crate) fn of_reset(revision: u64, models: Option<&[String]>) -> Self {
-        Self { revision, tables: models.into_iter().flatten().map(|model| table_name(model)).collect(), models: models.map_or(Models::All, |models| Models::Set(models.iter().cloned().collect())), position: 0, rows: None }
+        Self { revision, tables: models.into_iter().flatten().map(|model| table_name(model)).collect(), models: models.map_or(Models::All, |models| Models::Set(models.iter().cloned().collect())), position: 0, rows: None, stale_windows: Vec::new() }
     }
 }
 

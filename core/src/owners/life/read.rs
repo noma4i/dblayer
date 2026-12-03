@@ -12,7 +12,7 @@ use crate::owners::network::NetworkInput;
 use crate::owners::read::deliveries::{BlobStatus, DeliveriesState, Deliveries, DeliveryEffect, DeliveryInput, DeliveryPeers, PullAnswer, StreamEffect, StreamId, View};
 use crate::owners::read::feed::{Feed, FeedEffect, FeedInput, FeedPeers, FeedState};
 use crate::owners::read::windows::{Goal, Windows, WindowEffect, WindowKey, WindowsEffect, WindowsInput, WindowsPeers, WindowsState};
-use crate::owners::read::{channels_of, has_local_order, has_media, lifetimes, max_pages, members_complete, preload_keys, preload_sources, refreshes_on_foreground, DbSnapshots, DeliveryIo, FeedIo, Rest, SchemaFeedCodec, SchemaWindowCodec, WindowIo};
+use crate::owners::read::{channels_of, has_local_order, has_media, lifetimes, max_pages, members_complete, preload_keys, preload_sources, refreshes_on_foreground, sequence_scope, DbSnapshots, DeliveryIo, FeedIo, Rest, SchemaFeedCodec, SchemaWindowCodec, WindowIo};
 use crate::owners::store::{StoreReply, StoreWriter};
 use crate::owners::write::transfer::{Shown, TransferInput};
 use crate::runtime::{Address, Back, EffectRunner, Epoch, EpochStamp, Outcome, OutcomeId, RuntimeBuilder, Waiter};
@@ -70,7 +70,7 @@ pub(super) fn add(builder: &mut RuntimeBuilder, wiring: &Arc<Wiring>, ports: &Po
         Vec::new()
     });
     let gates = db.specs().iter().flat_map(|(model, spec)| spec.relations.iter().filter_map(move |relation| relation.preload_when.as_ref().map(|gate| ((model.clone(), relation.name.clone()), (gate.of.clone(), gate.field.clone()))))).collect();
-    let state = WindowsState::new(0, None, WindowsPeers { store, deliveries: deliveries_at }).with_preload(preload).with_preload_gates(gates).with_operations_awaited().with_sources(preload_sources(&db)).with_lifetimes(lifetimes(db.clone())).with_max_pages(max_pages(db.clone())).with_members_complete(members_complete(db.clone())).with_media(has_media(db.clone())).with_local_order(has_local_order(db.clone())).with_foreground(refreshes_on_foreground(db.clone()));
+    let state = WindowsState::new(0, None, WindowsPeers { store, deliveries: deliveries_at }).with_preload(preload).with_preload_gates(gates).with_operations_awaited().with_sources(preload_sources(&db)).with_lifetimes(lifetimes(db.clone())).with_max_pages(max_pages(db.clone())).with_members_complete(members_complete(db.clone())).with_media(has_media(db.clone())).with_local_order(has_local_order(db.clone())).with_sequence_scope(sequence_scope(db.clone())).with_foreground(refreshes_on_foreground(db.clone()));
     let windows_wiring = wiring.clone();
     let (derive_db, derive_executor, derive_handle, derive_wiring) = (db.clone(), ports.executor.clone(), handle.clone(), wiring.clone());
     let read_db = db.clone();
@@ -177,11 +177,13 @@ pub(super) fn add(builder: &mut RuntimeBuilder, wiring: &Arc<Wiring>, ports: &Po
     let commit_wiring = wiring.clone();
     db.on_commit(move |notice| {
         commit_wiring.to_cloud(crate::owners::cloud::CloudInput::Wake);
+        let notice_gaps = notice.stale_windows.clone();
         let windows = match &notice.models { Models::All => Vec::new(), Models::Set(models) => models.iter().cloned().collect() };
         let committed = notice.for_deliveries();
         let revision = committed.revision;
         commit_wiring.to_deliveries(DeliveryInput::Committed(committed));
         commit_wiring.to_windows(WindowsInput::StoreCommitted { models: windows, revision });
+        if !notice_gaps.is_empty() { commit_wiring.to_windows(WindowsInput::Gap { scopes: notice_gaps, revision }); }
     }).unwrap_or_else(|error| wiring.fault(error.to_string()));
     ReadAt { windows: windows_at, deliveries: deliveries_at, feed: feed_at }
 }

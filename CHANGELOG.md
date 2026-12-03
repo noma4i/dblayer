@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Repair gaps in sequence-fresh threads and continue from the new first-page cursor in declared order.
+
 ## 6.54.0 - 2026-12-03
 
 ### Changed

@@ -77,6 +77,7 @@ pub(crate) mod replace;
 mod scopes;
 mod search;
 mod shape;
+mod sequence_head;
 mod stable;
 pub(crate) mod swap;
 mod tombstones;

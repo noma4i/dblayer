@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Map, Value};
 
-use super::windows::{AnswerPage, HasLocalOrder, HasMedia, Lifetimes, Marker, MaxPages, MembersComplete, OnForeground, PageRows, RequestKind, WindowKey, WindowKind};
+use super::windows::{AnswerPage, HasLocalOrder, HasMedia, Lifetimes, SequenceScope, Marker, MaxPages, MembersComplete, OnForeground, PageRows, RequestKind, WindowKey, WindowKind};
 use super::WindowCodec;
 use crate::store::Store;
 use crate::identity::RowId;
@@ -273,9 +273,18 @@ pub fn members_complete(db: std::sync::Arc<Store>) -> MembersComplete {
     })
 }
 
+pub fn sequence_scope(db: std::sync::Arc<Store>) -> SequenceScope {
+    Arc::new(move |key| {
+        let Ok(WindowKind::Relation { relation, params }) = key.kind() else { return None };
+        let spec = db.spec(&key.model).ok()?;
+        spec.relations.iter().find(|candidate| candidate.name == relation)?.sequence_freshness.as_ref()?;
+        spec.selection_key(&relation, &params).ok().map(|scope| scope.as_str().to_string())
+    })
+}
+
 pub fn has_local_order(db: std::sync::Arc<Store>) -> HasLocalOrder {
     Arc::new(move |key| match key.kind() {
-        Ok(WindowKind::Relation { relation, .. }) => db.spec(&key.model).ok().and_then(|spec| spec.relations.iter().find(|candidate| candidate.name == relation)).is_some_and(|declared| matches!(declared.sort, crate::schema::Sort::Fields(_))),
+        Ok(WindowKind::Relation { relation, .. }) => db.spec(&key.model).ok().and_then(|spec| spec.relations.iter().find(|candidate| candidate.name == relation)).is_some_and(|declared| declared.keeps_tail()),
         Ok(WindowKind::Nodes { .. }) | Err(_) => false,
     })
 }

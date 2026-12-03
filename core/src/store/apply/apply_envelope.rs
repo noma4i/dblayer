@@ -228,7 +228,7 @@ fn write_followed(
         &visible
     };
     wrote |= apply_scope_ops(connection, models, &moves, None, &mut result.scopes, &mut result.members)?;
-    wrote |= join_heads(connection, models, &heads, &mut result.scopes, &mut result.members)?;
+    wrote |= join_heads(connection, models, &heads, envelope.window.as_ref().map(|window| &window.scope), &mut result.scopes, &mut result.members, &mut result.stale_windows)?;
     wrote |= apply_scope_ops(connection, models, scope_ops, envelope.tail_scope.as_ref(), &mut result.scopes, &mut result.members)?;
     if let Some((scope, fields)) = &envelope.rank_scope {
         let ranked = super::super::replace::rank_ops(&Reader::new(connection, models), scope, fields).map_err(|error| StoreError::Constraint(error.to_string()))?;

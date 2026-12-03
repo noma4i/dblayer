@@ -122,12 +122,18 @@ pub(super) fn land(writer: &mut RowWrite<'_>, page: &WindowPage<'_>) -> Result<C
     envelope.entity_ops = related_rows(writer, &related, &planned, page.base_revision)?;
     envelope.entity_ops.extend(plan.entity_ops);
     envelope.scope_ops = plan.scope_ops;
-    if continuation { envelope.tail_scope = Some(scope.clone()); }
+    let sequence = declared.sequence_freshness.as_ref();
+    if continuation {
+        match sequence {
+            Some(_) => envelope.rank_scope = declared.ranked_order().map(|fields| (scope.clone(), fields.to_vec())),
+            None => envelope.tail_scope = Some(scope.clone()),
+        }
+    }
     envelope.edge_writes = edge_writes(&scope, &declared.edge_fields, &accepted, &edges);
-    let (pages, keep_tail) = crate::owners::read::windows::landed_tail(stored.as_ref().and_then(|window| u32::try_from(window.pages).ok()).unwrap_or_default(), page.page, page.replace_all, local_order.is_some() || declared.media.is_some());
+    let (pages, keep_tail) = crate::owners::read::windows::landed_tail(stored.as_ref().and_then(|window| u32::try_from(window.pages).ok()).unwrap_or_default(), page.page, page.replace_all, declared.keeps_tail() || declared.media.is_some());
     let cursor = if keep_tail { stored.as_ref().and_then(|window| window.cursor.clone()) } else { page.cursor.map(str::to_string) };
     envelope.window = Some(WindowSave {
-        marker: None, stale_since: None, key, scope, has_next: cursor.is_some(), cursor,
+        marker: sequence.filter(|_| first).map(|sequence| super::sequence_head::of_page(sequence, &accepted)), stale_since: None, key, scope, has_next: cursor.is_some(), cursor,
         total: page.total.or(stored.as_ref().filter(|_| remote.total_from.is_some()).and_then(|window| window.total)),
         pages: i64::from(pages),
         anchor: if keep_tail { stored.as_ref().and_then(|window| window.anchor.clone()) } else { incoming_ids(&accepted).last().map(ToString::to_string).or_else(|| stored.as_ref().filter(|_| !first).and_then(|window| window.anchor.clone())) }, issued, applied, cleared_at: first.then_some(page.landed_at),

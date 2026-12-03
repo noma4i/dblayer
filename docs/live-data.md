@@ -146,7 +146,7 @@ val secondary = Projected(scope.stream(Chat.list("SECONDARY")), Chat, screenScop
 
 Each additional page preserves the current list and appends only new IDs. Repeated IDs can update row and edge values in place. The new rows and updates appear together. A page made entirely of repeats still advances the cursor.
 
-With sequence-based freshness, a stream opens from SQLite when a confirmed member of the saved window covers the stored parent sequence. An empty window, an unknown sequence, or a newer parent starts a first-page request. Existing reconnect and explicit refresh rules still apply.
+With sequence-based freshness, a stream opens from SQLite when the coverage head saved by the first page reaches the stored parent sequence and the window holds a confirmed member. An empty window, an unknown head, or a newer parent starts a first-page request. Rows that join a loaded window extend the head only through adjacent sequences. A row beyond a gap keeps the head below it and marks the window stale: an open stream reloads page 1 at once, a closed window reloads on its next open. Page 1 starts a new chain with its own cursor, and later pages place rows in the declared order. Existing reconnect and explicit refresh rules still apply.
 
 The first page and refresh can reconcile membership and apply the declared sort. Use refresh when the list needs the latest server order or sort values.
 

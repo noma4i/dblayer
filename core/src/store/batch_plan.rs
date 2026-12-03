@@ -367,6 +367,7 @@ pub struct CommitResult {
     pub parents: std::collections::BTreeSet<RowRef>,
     /// The parent models whose windows are stale: a confirmed delete closed the child the parent named.
     pub stale: BTreeSet<String>,
+    pub stale_windows: BTreeSet<ScopeRef>,
 }
 
 impl CommitResult {
@@ -390,6 +391,7 @@ impl CommitResult {
             position: 0,
             parents: Default::default(),
             stale: BTreeSet::new(),
+            stale_windows: BTreeSet::new(),
         }
     }
 

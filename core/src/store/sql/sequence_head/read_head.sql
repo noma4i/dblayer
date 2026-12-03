@@ -1,0 +1,1 @@
+SELECT value FROM window_marker WHERE window_key = ?1 AND field = ?2 ORDER BY generation DESC LIMIT 1

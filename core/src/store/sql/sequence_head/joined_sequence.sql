@@ -1,0 +1,1 @@
+SELECT {sequence} FROM {child} WHERE {id} = ?1 AND ({permanent}) = 1 AND {sequence} IS NOT NULL

@@ -1,1 +1,1 @@
-SELECT sequence, field, value FROM window_marker WHERE window_key = ?1
+SELECT sequence, field, value FROM window_marker WHERE window_key = ?1 AND field <> ?2

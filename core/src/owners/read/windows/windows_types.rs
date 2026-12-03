@@ -273,6 +273,7 @@ pub enum WindowsInput {
     Committed(Committed),
     Rejected(Rejected),
     Stale { model: String, keys: StaleKeys, cause: StaleCause },
+    Gap { scopes: Vec<(String, String)>, revision: i64 },
     RetryDue { request: RequestId },
     /// The end of the gap of `key` (P-WIN-37).
     GapDue { key: WindowKey },

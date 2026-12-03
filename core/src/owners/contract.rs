@@ -98,6 +98,7 @@ pub struct CommittedBroadcast {
     pub tables: Vec<String>,
     pub rows: ChangedRows,
     pub models: Models,
+    pub stale_windows: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
