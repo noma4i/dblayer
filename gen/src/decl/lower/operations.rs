@@ -471,8 +471,11 @@ pub(super) fn operation_line(cx: &mut Cx, call: &Call, decl: &mut OperationDecl)
             let rows = line.opt(cx, "rows").and_then(|pair| symbol(cx, &pair.value, "`rows`"));
             let with_pair = line.opt(cx, "with");
             let with = symbol_pairs(cx, with_pair, "`with`");
-            let order = line.opt(cx, "order").and_then(|pair| symbol(cx, &pair.value, "`order`"));
-            let orders: Vec<String> = match line.opt(cx, "orders") {
+            let order_pair = line.opt(cx, "order");
+            let order = order_pair.and_then(|pair| symbol(cx, &pair.value, "`order`"));
+            let orders_pair = line.opt(cx, "orders");
+            let unordered = call.word == "leaves_scope" && rows.as_deref() == Some("id") && with_pair.is_none() && order_pair.is_none() && orders_pair.is_none();
+            let orders: Vec<String> = match orders_pair {
                 Some(pair) => match &pair.value.item {
                     Value::Array(items) => items.iter().filter_map(|item| string(cx, item, "an order")).collect(),
                     _ => {
@@ -483,11 +486,12 @@ pub(super) fn operation_line(cx: &mut Cx, call: &Call, decl: &mut OperationDecl)
                 None => Vec::new(),
             };
             line.finish(cx);
-            let (model, rows, order) = (require(cx, &line, "model", model), require(cx, &line, "rows", rows), require(cx, &line, "order", order));
-            if orders.is_empty() {
+            let (model, rows) = (require(cx, &line, "model", model), require(cx, &line, "rows", rows));
+            let order = if unordered { None } else { require(cx, &line, "order", order) };
+            if !unordered && orders.is_empty() {
                 cx.fail(line.pos, format!("`{}` needs `orders:`", call.word));
             }
-            if let (Some(scope), Some(model), Some(rows), Some(order)) = (scope, model, rows, order) {
+            if let (Some(scope), Some(model), Some(rows), true) = (scope, model, rows, unordered || order.is_some()) {
                 decl.scope_effects.push(ScopeEffectDecl { pos: line.pos, joins: call.word == "joins_scope", scope, model, rows, with, order, orders });
             }
         }

@@ -46,17 +46,20 @@ fn effect_ids(effect: &ScopeEffect, args: &Row) -> Result<Vec<String>, PlanError
     Ok(ids)
 }
 
-/// The rows of `effect.rows` join or leave the list of every order of the effect, each once. A row that is not in the base joins nothing.
+/// The rows of `effect.rows` join or leave the list of every order of the effect, each once. A row that is not in the base joins nothing. An effect without orders takes the receiver and the list without parameters.
 pub fn scope_changes(view: &dyn PlanView, target: &ModelSpec, effect: &ScopeEffect, owner_id: &str, args: &Row) -> Result<Vec<ListChange>, PlanError> {
-    let ids = effect_ids(effect, args)?;
+    let (ids, orderings): (Vec<String>, Vec<Row>) = match &effect.order_param {
+        Some(name) => (effect_ids(effect, args)?, effect.orders.iter().map(|order| Row::from_iter([(name.clone(), Value::String(order.clone()))])).collect()),
+        None => (vec![owner_id.to_string()], vec![Row::new()]),
+    };
     let mut changes = Vec::new();
-    for order in &effect.orders {
+    for ordering in orderings {
         let mut params = Map::new();
         for (name, source) in &effect.with {
             let value = if source == "id" { Value::String(owner_id.to_string()) } else { args.get(source).cloned().ok_or_else(|| PlanError(format!("the argument {source} of the scope effect is missing")))? };
             params.insert(name.clone(), value);
         }
-        params.insert(effect.order_param.clone(), Value::String(order.clone()));
+        params.extend(ordering);
         let list = target.selection_key(&effect.scope, &params).map_err(|error| PlanError(error.to_string()))?;
         let mut last = view.last_key(&effect.model, list.as_str())?;
         for id in &ids {

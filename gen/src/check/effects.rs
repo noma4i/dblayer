@@ -121,8 +121,20 @@ pub(super) fn check_closed_effects(node: &ModelDecl, all: &[ModelDecl], operatio
             continue;
         };
         let known = |name: &str| scope.parameters.iter().any(|parameter| parameter.name == name);
-        if !known(&effect.order) {
-            report(effect.pos, format!("scope `{}` has no parameter `{}`", effect.scope, effect.order));
+        let Some(order) = &effect.order else {
+            if target.name != node.name {
+                report(effect.pos, format!("`leaves_scope` without `order:` detaches the receiver: `model:` must be `{}`", node.name));
+            }
+            if !scope.parameters.is_empty() {
+                report(effect.pos, format!("`leaves_scope` without `order:` needs a scope without parameters, scope `{}` has parameters", effect.scope));
+            }
+            if !scope.is_remote() || scope.node.is_some() {
+                report(effect.pos, format!("`leaves_scope` without `order:` needs a remote scope with stored membership, scope `{}` has none", effect.scope));
+            }
+            continue;
+        };
+        if !known(order) {
+            report(effect.pos, format!("scope `{}` has no parameter `{order}`", effect.scope));
         }
         for (name, source) in &effect.with {
             if !known(name) {
@@ -132,7 +144,7 @@ pub(super) fn check_closed_effects(node: &ModelDecl, all: &[ModelDecl], operatio
                 report(effect.pos, format!("`with` reads `:{source}`, which is not `:id` or a declared parameter"));
             }
         }
-        let missing: Vec<&str> = scope.parameters.iter().filter(|parameter| parameter.name != effect.order && parameter.default.is_none() && !effect.with.iter().any(|(name, _)| name == &parameter.name)).map(|parameter| parameter.name.as_str()).collect();
+        let missing: Vec<&str> = scope.parameters.iter().filter(|parameter| parameter.name != *order && parameter.default.is_none() && !effect.with.iter().any(|(name, _)| name == &parameter.name)).map(|parameter| parameter.name.as_str()).collect();
         if !missing.is_empty() {
             report(effect.pos, format!("scope `{}` needs `with:` for {}", effect.scope, missing.join(", ")));
         }

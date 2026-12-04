@@ -507,7 +507,7 @@ pub struct ScopeEffectDecl {
     pub model: String,
     pub rows: String,
     pub with: Vec<(String, String)>,
-    pub order: String,
+    pub order: Option<String>,
     pub orders: Vec<String>,
 }
 

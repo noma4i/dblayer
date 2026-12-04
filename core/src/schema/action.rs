@@ -112,7 +112,7 @@ pub enum ScopeEffectKind {
     Leave,
 }
 
-/// `rows` names an argument that holds the ids. `with` binds each parameter of the scope to `id` (the receiver) or to an argument. The parameter `order_param` takes each value of `orders`, so one effect changes every sort order of the list.
+/// `rows` names an argument that holds the ids. `with` binds each parameter of the scope to `id` (the receiver) or to an argument. The parameter `order_param` takes each value of `orders`, so one effect changes every sort order of the list. Without `order_param` the receiver leaves the one list of a scope without parameters.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScopeEffect {
     pub kind: ScopeEffectKind,
@@ -120,7 +120,8 @@ pub struct ScopeEffect {
     pub scope: String,
     pub rows: String,
     pub with: BTreeMap<String, String>,
-    pub order_param: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order_param: Option<String>,
     pub orders: Vec<String>,
 }
 
