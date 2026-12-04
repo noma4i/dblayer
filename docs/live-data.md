@@ -203,9 +203,10 @@ Opening a stream on a scope that has a `query` declaration loads it when its dat
 | ---- | ------- | -------------------- | ---------- |
 | a stream | when stale | yes, while read | a screen that shows the relation |
 | `load()` | when stale, none when fresh | no | rows that need their relation once |
-| `refresh()` | always | no | a user gesture (pull to refresh) |
+| `refresh()` | even when fresh, at least one second after the previous answer lands | no | a user gesture (pull to refresh) |
 
 `load()` makes the same decision as opening a stream: no request when the window is fresh, exactly 1 request when it is stale or never loaded. N parallel loads of one relation make 1 request.
+During that second, `refresh()` returns the previous outcome immediately and schedules no later request.
 `beginLoad()` starts the same load and returns the interest of the caller at once: `result()` waits for the end, `cancel()` gives up the interest. Callers of one relation share the request. It stops only when every caller cancelled, and the others get its result. `load()` is `beginLoad()` whose interest ends with the task or coroutine that waits. `loadAll()` waits for the same kind of request: cancelling its task or coroutine stops the pages that no other caller waits for.
 A window that owes a read after a mutation is read again once while a stream observes it. Without a reader the debt stays until the next read, also after the database is opened again.
 
