@@ -312,17 +312,24 @@ async fn the_pending_of_an_author_is_restored_with_its_request_id_and_owner() {
     let world = World::new();
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("session.sqlite");
-    let (req_id, owner) = (1 << 41, Some(crate::transport::RequestOwner::Operation { seq: 7 }));
+    let open = || Store::open_models(Some(&path), vec![crate::schema_fixtures::users_spec()], Arc::new(crate::runtime::SystemClock)).map(Arc::new).unwrap();
+    let (req_id, op_id) = (1 << 41, 7);
+    let owner = Some(crate::transport::RequestOwner::Operation { seq: op_id });
     {
-        let db = Store::open_models(Some(&path), Vec::new(), std::sync::Arc::new(crate::runtime::SystemClock)).map(std::sync::Arc::new).unwrap();
+        let db = open();
         let (client, life) = world.open(&db).await;
         sign_in(&client).await;
+        crate::store::fixtures::put(&db, "users", json!({"id":"u1"}));
+        db.write_queue_ops(&[crate::owners::store::StoreOp::Intent {
+            op_id: op_id as u64, model: "users".into(), row_id: "u1".into(), action: "update".into(), payload: "{}".into(),
+            effects: Default::default(), origin: crate::owners::store::IntentOrigin::Api, attempts: 1, cycle_id: 1, created_at: 0,
+        }]).unwrap();
         world.server.drop_next_request();
         drop(life.mutate_answered(owner.clone(), req_id, OTP.into(), json!({}).to_string(), 0));
         settled(&life, "the pending request was never stored", || rows(&db).1.is_some()).await;
         let _ = crate::test_wait::within(life.close().wait()).await;
     }
-    let db = Store::open_models(Some(&path), Vec::new(), std::sync::Arc::new(crate::runtime::SystemClock)).map(std::sync::Arc::new).unwrap();
+    let db = open();
     let client = Client::new(&config(), world.server.clone(), world.credentials.clone(), db.clone(), world.clock.clone(), Arc::new(crate::transport::MockTransport::new())).unwrap();
     let restored = super::session_runner::SessionRunner::stored(&client.exchange, &client.secret, &client.db).unwrap();
     let pending = restored.pending.expect("the pending is restored");
