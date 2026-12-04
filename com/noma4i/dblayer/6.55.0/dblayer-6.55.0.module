@@ -1,0 +1,224 @@
+{
+  "formatVersion": "1.1",
+  "component": {
+    "group": "com.noma4i",
+    "module": "dblayer",
+    "version": "6.55.0",
+    "attributes": {
+      "org.gradle.status": "release"
+    }
+  },
+  "createdBy": {
+    "gradle": {
+      "version": "9.8.1"
+    }
+  },
+  "variants": [
+    {
+      "name": "releaseVariantReleaseApiPublication",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-api"
+      },
+      "dependencies": [
+        {
+          "group": "androidx.compose.runtime",
+          "module": "runtime-annotation",
+          "version": {
+            "requires": "1.11.4"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlinx",
+          "module": "kotlinx-coroutines-core",
+          "version": {
+            "requires": "1.10.2"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlinx",
+          "module": "kotlinx-serialization-json",
+          "version": {
+            "requires": "1.7.3"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.4.21"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "dblayer-6.55.0.aar",
+          "url": "dblayer-6.55.0.aar",
+          "size": 27068233,
+          "sha512": "f8c9cc8f6415db927dd5593c71f6d1b8bea8a56ebc297e576822505342763917ef40669a868477bd98a407040b6d26b528b29f1b62937748e78acc1b87dfe3ed",
+          "sha256": "2582d0c756e4102c5e204c83931c89db287c038f1257510e42d01c6bffcc08b0",
+          "sha1": "8377633b6f76328579dff93bd2d55b940a183a8c",
+          "md5": "d39447aa359ad2cf0642a11afa7b20a2"
+        }
+      ]
+    },
+    {
+      "name": "releaseVariantReleaseRuntimePublication",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-runtime"
+      },
+      "dependencies": [
+        {
+          "group": "com.squareup.okhttp3",
+          "module": "okhttp",
+          "version": {
+            "requires": "5.5.0"
+          }
+        },
+        {
+          "group": "androidx.lifecycle",
+          "module": "lifecycle-process",
+          "version": {
+            "requires": "2.11.0"
+          }
+        },
+        {
+          "group": "net.java.dev.jna",
+          "module": "jna",
+          "version": {
+            "requires": "5.19.1"
+          },
+          "excludes": [
+            {
+              "group": "*",
+              "module": "*"
+            }
+          ],
+          "thirdPartyCompatibility": {
+            "artifactSelector": {
+              "name": "jna",
+              "type": "aar",
+              "extension": "aar"
+            }
+          }
+        },
+        {
+          "group": "androidx.compose.runtime",
+          "module": "runtime-annotation",
+          "version": {
+            "requires": "1.11.4"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlinx",
+          "module": "kotlinx-coroutines-core",
+          "version": {
+            "requires": "1.10.2"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlinx",
+          "module": "kotlinx-serialization-json",
+          "version": {
+            "requires": "1.7.3"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.4.21"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "dblayer-6.55.0.aar",
+          "url": "dblayer-6.55.0.aar",
+          "size": 27068233,
+          "sha512": "f8c9cc8f6415db927dd5593c71f6d1b8bea8a56ebc297e576822505342763917ef40669a868477bd98a407040b6d26b528b29f1b62937748e78acc1b87dfe3ed",
+          "sha256": "2582d0c756e4102c5e204c83931c89db287c038f1257510e42d01c6bffcc08b0",
+          "sha1": "8377633b6f76328579dff93bd2d55b940a183a8c",
+          "md5": "d39447aa359ad2cf0642a11afa7b20a2"
+        }
+      ]
+    },
+    {
+      "name": "releaseTestFixturesVariantReleaseApiPublication",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-api"
+      },
+      "dependencies": [
+        {
+          "group": "com.noma4i",
+          "module": "dblayer",
+          "version": {
+            "requires": "6.55.0"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "dblayer-6.55.0-test-fixtures.aar",
+          "url": "dblayer-6.55.0-test-fixtures.aar",
+          "size": 129259,
+          "sha512": "122eb0496b2bf6851608fc157ce25bffbd7d867652c6563faf6f4dc8412d48aea0145a79eecfdedd7df620a08cf92bf37ab6d1b4a4838f0167fa602cddc265f5",
+          "sha256": "f9e6ee465b0aab578bc7e5aae4e63bc1423cd5661056364b3a845eee3dbf9c0d",
+          "sha1": "92ddf017641083d46c2e50183cf19b9e4fa9b194",
+          "md5": "62effa36f81c398738202c759e58a6a3"
+        }
+      ],
+      "capabilities": [
+        {
+          "group": "com.noma4i",
+          "name": "dblayer-test-fixtures",
+          "version": "6.55.0"
+        }
+      ]
+    },
+    {
+      "name": "releaseTestFixturesVariantReleaseRuntimePublication",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-runtime"
+      },
+      "dependencies": [
+        {
+          "group": "com.noma4i",
+          "module": "dblayer",
+          "version": {
+            "requires": "6.55.0"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "dblayer-6.55.0-test-fixtures.aar",
+          "url": "dblayer-6.55.0-test-fixtures.aar",
+          "size": 129259,
+          "sha512": "122eb0496b2bf6851608fc157ce25bffbd7d867652c6563faf6f4dc8412d48aea0145a79eecfdedd7df620a08cf92bf37ab6d1b4a4838f0167fa602cddc265f5",
+          "sha256": "f9e6ee465b0aab578bc7e5aae4e63bc1423cd5661056364b3a845eee3dbf9c0d",
+          "sha1": "92ddf017641083d46c2e50183cf19b9e4fa9b194",
+          "md5": "62effa36f81c398738202c759e58a6a3"
+        }
+      ],
+      "capabilities": [
+        {
+          "group": "com.noma4i",
+          "name": "dblayer-test-fixtures",
+          "version": "6.55.0"
+        }
+      ]
+    }
+  ]
+}
