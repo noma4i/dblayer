@@ -79,15 +79,42 @@ pub(crate) fn window_identity(spec: &crate::schema::ModelSpec, model: &str, rela
     Ok((crate::store::ScopeRef::new(crate::identity::ModelKey::new(model), scope_key), key))
 }
 
-pub(super) fn query_window_keys(models: &BTreeMap<String, super::ModelInfo>, names: &[(String, String)]) -> Result<Vec<String>, StoreError> {
+/// The stored keys of the windows `names`: an exact key gives its one key, a selector every saved window of its relation that holds its params.
+pub(super) fn query_window_keys(connection: &Connection, models: &BTreeMap<String, super::ModelInfo>, names: &[(String, String)]) -> Result<Vec<String>, StoreError> {
     let mut keys = Vec::new();
     for (model, name) in names {
-        let crate::owners::read::windows::WindowKind::Relation { relation, params } = (crate::owners::read::windows::WindowKey { model: model.clone(), name: name.clone() }).kind().map_err(StoreError::Constraint)? else { continue };
+        let key = crate::owners::read::windows::WindowKey { model: model.clone(), name: name.clone() };
+        if let Some((relation, params)) = key.selected() {
+            let Some(info) = models.get(model) else { continue };
+            let wanted = info.spec.partial_selection_params(&relation, &params).map_err(|error| StoreError::Constraint(error.to_string()))?;
+            for window in family_windows(connection, &like_prefix(&family_prefix(model, &relation)))? {
+                let (_, saved) = window_params(&window)?;
+                if wanted.iter().all(|(name, value)| saved.get(name) == Some(value)) { keys.push(window); }
+            }
+            continue;
+        }
+        let crate::owners::read::windows::WindowKind::Relation { relation, params } = key.kind().map_err(StoreError::Constraint)? else { continue };
         let Some(info) = models.get(model) else { continue };
         let Some(remote) = info.spec.relations.iter().find(|declared| declared.name == relation).and_then(|declared| declared.remote.as_ref()) else { continue };
         keys.push(window_identity(&info.spec, model, &relation, remote, &params).map_err(|error| StoreError::Constraint(error.to_string()))?.1);
     }
     Ok(keys)
+}
+
+/// The saved window keys that match the `LIKE` pattern of a relation family.
+pub(super) fn family_windows(connection: &Connection, pattern: &str) -> Result<Vec<String>, StoreError> {
+    let mut statement = connection.prepare_cached(include_str!("sql/apply_rows/loaded_threshold_scopes.sql"))?;
+    let windows = statement.query_map([pattern], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+    Ok(windows)
+}
+
+/// The selection and its normalized params that a saved window key names.
+pub(super) fn window_params(window: &str) -> Result<(ListKey, BTreeMap<String, String>), StoreError> {
+    let (scope, _) = window.rsplit_once(':').ok_or_else(|| StoreError::Constraint(format!("malformed window key {window}")))?;
+    let key = ListKey::from_raw(scope);
+    let segments = key.decompose().ok_or_else(|| StoreError::Constraint(format!("malformed window key {window}")))?;
+    let params = segments.get(2).and_then(|text| serde_json::from_str(text).ok()).ok_or_else(|| StoreError::Constraint(format!("malformed window params {window}")))?;
+    Ok((key, params))
 }
 
 pub fn family_prefix(model: &str, relation: &str) -> String {

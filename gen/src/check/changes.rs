@@ -2,7 +2,7 @@ use dblayer::schema::{FieldKind, ModelSpec, NodeRead};
 use dblayer::value::ScalarKind;
 
 use super::{at, Found};
-use crate::decl::ModelDecl;
+use crate::decl::{ModelDecl, ParamBase};
 
 pub(super) fn check_changes(nodes: &[ModelDecl], models: &[ModelSpec], errors: &mut Vec<Found>) {
     let mut seen: std::collections::HashMap<(usize, &str, bool), (usize, usize, usize)> = std::collections::HashMap::new();
@@ -81,9 +81,17 @@ pub(super) fn check_changes(nodes: &[ModelDecl], models: &[ModelSpec], errors: &
                 }
             }
             let parameters: Vec<&str> = relation.text_params.iter().chain(&relation.by_columns).map(String::as_str).collect();
+            let declared = node.scopes.iter().find(|scope| scope.name == change.relation);
+            let defaulted = |name: &str| declared.is_some_and(|scope| scope.parameters.iter().any(|parameter| parameter.name == name && parameter.default.is_some()));
+            let takes_row_id = |name: &str| if relation.by_columns.iter().any(|column| column == name) {
+                matches!(model.column_scalar_kind(name), Some(ScalarKind::Str | ScalarKind::Id))
+            } else {
+                declared.is_some_and(|scope| scope.parameters.iter().any(|parameter| parameter.name == name && !parameter.ty.list && matches!(parameter.ty.base, ParamBase::String | ParamBase::Id)))
+            };
             match (&change.parameter, node_read) {
                 (Some(_), true) => report("node read takes its id parameter from the declared change id automatically".into()),
-                (Some(parameter), false) if parameters.len() != 1 || parameters[0] != parameter => report(format!("unknown or ambiguous parameter `{parameter}`")),
+                (Some(parameter), false) if !parameters.contains(&parameter.as_str()) || !parameters.iter().all(|other| other == parameter || defaulted(other)) => report(format!("unknown or ambiguous parameter `{parameter}`")),
+                (Some(parameter), false) if parameters.len() > 1 && !takes_row_id(parameter) => report("event ID parameter must be text or ID".into()),
                 (None, false) if !parameters.is_empty() => report("a parameter is required for this relation".into()),
                 _ => {}
             }

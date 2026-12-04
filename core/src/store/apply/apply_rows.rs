@@ -382,15 +382,10 @@ pub(super) fn loaded_threshold_scopes(connection: &Connection, info: &ModelInfo,
     if wanted.is_empty() { return Ok(keys); }
     let pattern = super::super::windows::like_prefix(&super::super::windows::family_prefix(info.spec.key.as_str(), &relation.name));
     if !cache.contains_key(&pattern) {
-        let mut statement = connection.prepare_cached(include_str!("../sql/apply_rows/loaded_threshold_scopes.sql"))?;
-        let windows = statement.query_map([&pattern], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
-        cache.insert(pattern.clone(), windows);
+        cache.insert(pattern.clone(), super::super::windows::family_windows(connection, &pattern)?);
     }
     for window in &cache[&pattern] {
-        let (scope, _) = window.rsplit_once(':').ok_or_else(|| constraint(format!("malformed window key {window}")))?;
-        let key = crate::identity::ListKey::from_raw(scope);
-        let segments = key.decompose().ok_or_else(|| constraint(format!("malformed window key {window}")))?;
-        let params: BTreeMap<String, String> = segments.get(2).and_then(|text| serde_json::from_str(text).ok()).ok_or_else(|| constraint(format!("malformed window params {window}")))?;
+        let (key, params) = super::super::windows::window_params(window)?;
         if wanted.iter().any(|partial| partial.iter().all(|(name, value)| params.get(name) == Some(value))) && relation.row_passes_thresholds(values, &params) {
             keys.insert(key);
         }

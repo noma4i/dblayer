@@ -138,7 +138,9 @@ impl SchemaFeedCodec {
         let Some(relation) = spec.relations.iter().find(|relation| relation.name == read.relation) else { return StaleKeys::none() };
         let parameter = if relation.node == Some(NodeRead::One) { Some(NODE_PARAM) } else { read.parameter.as_deref().or_else(|| relation.text_params.iter().chain(&relation.by_columns).next().map(String::as_str)) };
         let params = parameter.map(|parameter| Map::from_iter([(parameter.to_string(), json!(id.as_str()))])).unwrap_or_default();
-        StaleKeys::Set(BTreeSet::from([WindowKey::relation(model, &read.relation, &params)]))
+        let partial = read.parameter.is_some() && relation.node != Some(NodeRead::One) && relation.text_params.len() + relation.by_columns.len() > 1;
+        let key = if partial { WindowKey::matching(model, &read.relation, &params) } else { WindowKey::relation(model, &read.relation, &params) };
+        StaleKeys::Set(BTreeSet::from([key]))
     }
 
     fn listen_events(&self, channel: &str, data: &Value) -> Vec<FramedEvent> {

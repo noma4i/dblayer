@@ -9,6 +9,25 @@ pub struct WindowKey {
 
 impl WindowKey {
     pub(super) const NODES: &'static str = "nodes:";
+    const MATCHING: &'static str = "matching:";
+
+    /// The selector `(model, relation, params)`: it names every window of the relation whose params hold `params`. No window opens under it.
+    pub fn matching(model: &str, relation: &str, params: &serde_json::Map<String, serde_json::Value>) -> Self {
+        let exact = Self::relation(model, relation, params);
+        Self { name: format!("{}{}", Self::MATCHING, exact.name), ..exact }
+    }
+
+    /// The relation and the params of a selector; `None` for the key of a window.
+    pub fn selected(&self) -> Option<(String, serde_json::Map<String, serde_json::Value>)> {
+        let name = self.name.strip_prefix(Self::MATCHING)?.to_string();
+        let Ok(WindowKind::Relation { relation, params }) = (Self { model: self.model.clone(), name }).kind() else { return None };
+        Some((relation, params))
+    }
+
+    fn selects(&self, key: &WindowKey) -> bool {
+        let Some((relation, wanted)) = self.selected() else { return false };
+        self.model == key.model && matches!(key.kind(), Ok(WindowKind::Relation { relation: named, params }) if named == relation && wanted.iter().all(|(name, value)| params.get(name) == Some(value)))
+    }
 
     /// The key `(model, node, ids)`: the set of `ids`, sorted, so order and repeats of the call do not change it (P-WIN-36).
     pub fn nodes(model: &str, ids: &[&str]) -> Self {
@@ -223,7 +242,7 @@ impl StaleKeys {
     pub(super) fn names(&self, key: &WindowKey) -> bool {
         match self {
             Self::AllBut(kept) => !matches!(key.kind(), Ok(WindowKind::Relation { relation, .. }) if kept.contains(&relation)),
-            Self::Set(set) => set.contains(key),
+            Self::Set(set) => set.contains(key) || set.iter().any(|selector| selector.selects(key)),
             Self::Relations(relations) => matches!(key.kind(), Ok(WindowKind::Relation { relation, .. }) if relations.contains(&relation)),
         }
     }
