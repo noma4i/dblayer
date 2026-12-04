@@ -131,6 +131,16 @@ fn changed_by_resolves_remote_reads_and_rejects_ambiguous_targets() {
 }
 
 #[test]
+fn changed_by_binds_one_parameter_with_defaulted_siblings() {
+    let scope = |default: &str| format!("{CHANNEL}model Record do\n  attribute :title, :string\n  scope :members do\n    parameter :groupId, :string\n    parameter :order, Kind{default}\n    query \"Members\"\n    response shape: :list\n  end\n  changed_by \"GROUP\", via: :members, parameter: :groupId\nend\n");
+    assert!(check_source(&scope(", default: \"FIRST\"")).is_ok());
+    assert!(check_source(&scope("")).is_err());
+    let numeric = scope(", default: \"FIRST\"").replace("parameter :groupId, :string", "parameter :groupId, :int");
+    let errors = check_source(&numeric).unwrap_err();
+    assert!(errors.iter().any(|error| error.message.contains("event ID parameter must be text or ID")), "{errors:?}");
+}
+
+#[test]
 fn changed_by_needs_a_changes_subscription() {
     let errors = check_source("model Record do\n  attribute :title, :string\n  scope :read do\n    query \"Read\"\n  end\n  changed_by \"RECORD\", via: :read\nend\n").unwrap_err();
     assert!(errors.iter().any(|error| error.message.contains("changed_by requires a changes subscription")), "{errors:?}");

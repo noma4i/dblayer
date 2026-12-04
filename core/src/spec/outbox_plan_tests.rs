@@ -64,7 +64,7 @@ fn users() -> ModelSpec {
 }
 
 fn effect(kind: ScopeEffectKind) -> ScopeEffect {
-    ScopeEffect { kind, model: "users".into(), scope: "members".into(), rows: "userIds".into(), with: [("chatId".to_string(), "id".to_string())].into_iter().collect(), order_param: "order".into(), orders: vec!["A".into(), "B".into()] }
+    ScopeEffect { kind, model: "users".into(), scope: "members".into(), rows: "userIds".into(), with: [("chatId".to_string(), "id".to_string())].into_iter().collect(), order_param: Some("order".into()), orders: vec!["A".into(), "B".into()] }
 }
 
 fn list(order: &str) -> crate::identity::ListKey { users().selection_key("members", &object(json!({"chatId": "c1", "order": order}))).unwrap() }

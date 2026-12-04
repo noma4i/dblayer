@@ -24,7 +24,9 @@ fn specs(reads: Vec<Value>) -> Vec<ModelSpec> {
     let mut chats = chats_spec();
     let mut node = relation("node", &[crate::schema::NODE_PARAM]);
     node.node = Some(NodeRead::One);
-    chats.relations.extend([node, relation("list", &["list"]), relation("named", &["key", "other"]), RelationSpec::global("current")]);
+    let mut named = relation("named", &["key", "other"]);
+    named.text_defaults.insert("key".into(), "FIRST".into());
+    chats.relations.extend([node, relation("list", &["list"]), named, RelationSpec::global("current")]);
     chats.changes = reads.into_iter().map(read).collect();
     chats.change_feed = Some(ChangeFeed { subscription: "Changes".into(), root: "changes".into(), area: "topic".into(), kind: "action".into(), id: "recordId".into() });
     let mut messages = chat_messages_spec();
@@ -53,7 +55,8 @@ fn of_model<'a>(events: &'a [FramedEvent], model: &str) -> Vec<&'a FramedEvent> 
 fn feed_changed_by_two_forms() {
     let events = codec(vec![json!({"area":"CHAT", "relation":"node"}), json!({"area":"CHAT", "relation":"named", "parameter":"other"})]).events("Changes", frame("CHAT", "UPDATED", "c1"));
     assert_eq!(events.len(), 1, "one event of the model for two forms");
-    assert_eq!(events[0].reread, keys(&[key("node", json!({crate::schema::NODE_PARAM: "c1"})), key("named", json!({"other":"c1"}))]));
+    let params = Map::from_iter([("other".into(), json!("c1"))]);
+    assert_eq!(events[0].reread, keys(&[key("node", json!({crate::schema::NODE_PARAM: "c1"})), WindowKey::matching("chats", "named", &params)]));
     let observed = codec(vec![json!({"area":"CHAT", "relation":"node"}), json!({"area":"CHAT", "relation":"list", "observed":true})]).events("Changes", frame("CHAT", "UPDATED", "c1"));
     assert_eq!((observed.len(), &observed[0].reread), (1, &StaleKeys::all()), "an observed form widens the union to the model");
 }

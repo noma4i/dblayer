@@ -34,6 +34,23 @@ fn an_operation_cannot_combine_effects_or_name_an_unknown_scope() {
 }
 
 #[test]
+fn orderless_leaves_scope_uses_the_receiver_of_a_parameterless_scope() {
+    let declaration = |effect: &str| format!("model Record do\n  attribute :title, :string\n  scope :archived do\n    query \"Archived\"\n    paginate size: 2, direction: :forward\n  end\n  operation :unarchive do\n    mutation \"Unarchive\"\n    optimistic false\n    response :ignore\n    {effect}\n  end\nend\n");
+    assert!(check_source(&declaration("leaves_scope :archived, model: Record, rows: :id")).is_ok());
+    assert!(check_source(&declaration("joins_scope :archived, model: Record, rows: :id")).is_err());
+    assert!(check_source(&declaration("leaves_scope :archived, model: Record, rows: :other")).is_err());
+    let valid = declaration("leaves_scope :archived, model: Record, rows: :id");
+    let direct = valid.replace("    paginate size: 2, direction: :forward\n", "");
+    for unsupported in [
+        direct.replace("scope :archived do", "scope :archived, node: :many do"),
+        direct.replace("    query \"Archived\"\n", ""),
+    ] {
+        let errors = check_source(&unsupported).unwrap_err();
+        assert!(errors.iter().any(|error| error.message.contains("remote scope with stored membership")), "{errors:?}");
+    }
+}
+
+#[test]
 fn a_copy_sets_literals_and_sources_and_names_only_known_attributes() {
     use dblayer::schema::{CopyValue, EffectSource};
     let copy = |set: &str| format!("  operation :copy do\n    mutation \"CopyClub\"\n    parameter :target, :id\n    variables clubId: :id\n    optimistic false\n    copies_receiver_to :target, field: :name, set: {set}\n    response from: \"copyClub\"\n  end\n");

@@ -152,7 +152,7 @@ fn group_spec() -> crate::schema::ModelSpec {
             scope: "group_members".into(),
             rows: "userIds".into(),
             with: [("groupId".to_string(), "id".to_string())].into_iter().collect(),
-            order_param: "order".into(),
+            order_param: Some("order".into()),
             orders: vec!["JOINED".into(), "OWNER_FIRST".into()],
         });
         group.actions.push(action);

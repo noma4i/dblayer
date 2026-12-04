@@ -161,3 +161,5 @@ C64901	media-marker-null-parent	core	media_marker_distinguishes_a_null_parent_fr
 C65001	page-continuation-order	core	overlapping_pages_append_new_rows_without_moving_existing_rows	regression	-	public API
 C65101	sequence-freshness	core	sequence_freshness_opens_only_when_the_saved_members_cover_the_parent	green	-	public API
 C65401	sequence-gap-recovery	core	sequenced_thread_repairs_a_gap_and_reads_the_new_cursor_in_declared_order	regression	-	public API
+P-FEED-29-SCOPED	changed-by-window	core	a_named_change_rereads_only_the_bound_windows_and_their_saved_orders	regression	active and saved windows of one group across orders	public API
+P-OUT-28-UNORDERED	orderless-leave	core	an_orderless_leave_removes_a_later_page_member_and_restores_its_position_on_refusal	regression	later page, held write, refusal and acceptance	public API

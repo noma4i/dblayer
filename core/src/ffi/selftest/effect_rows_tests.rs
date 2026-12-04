@@ -322,6 +322,71 @@ async fn out_leave_rows_orders() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_orderless_leave_removes_a_later_page_member_and_restores_its_position_on_refusal() {
+    use crate::schema::{ActionDeclaration, Coverage, FieldSpec, ModelSpec, PageDirection, RelationSpec, RemoteShape, RootShape, ScopeEffect, ScopeEffectKind};
+    use crate::value::ScalarKind;
+    let mut model = ModelSpec::new("Record", vec![FieldSpec::scalar("id", ScalarKind::Id)]);
+    let mut archived = RelationSpec::global("archived");
+    archived.remote = Some(crate::schema_fixtures::remote("ArchivePage", RemoteShape::Connection { direction: PageDirection::Forward, coverage: Coverage::Page, max_pages: None, cursor: None }, "5.minutes"));
+    let mut other = archived.clone();
+    other.name = "other".into();
+    model.relations.extend([archived, other]);
+    let mut leave = ActionDeclaration::new("unarchive", RootShape::Upsert);
+    leave.ignore_response = true;
+    leave.mutation = Some("Unarchive".into());
+    leave.variables.insert("id".into(), "id".into());
+    leave.scope_effects.push(ScopeEffect { kind: ScopeEffectKind::Leave, model: "Record".into(), scope: "archived".into(), rows: "id".into(), with: Default::default(), order_param: None, orders: Vec::new() });
+    model.actions.push(leave);
+    let operations = json!([
+        {"name":"ArchivePage","document":"query ArchivePage($after: String) { archivePage(after: $after) { nodes { id } pageInfo { hasNextPage endCursor } } }"},
+        {"name":"Unarchive","document":"mutation Unarchive($id: ID!) { unarchive(id: $id) { id } }"}
+    ]);
+    let world = World::new("server", "A", true);
+    let page = |ids: &[&str], cursor: Option<&str>| {
+        let nodes: Vec<_> = ids.iter().map(|id| json!({"id": id})).collect();
+        json!({"data":{"archivePage":{"nodes":nodes,"pageInfo":{"hasNextPage":cursor.is_some(),"endCursor":cursor}}}})
+    };
+    world.answer_with("ArchivePage", page(&["r1", "r2"], Some("first")));
+    let success = json!({"data":{"unarchive":{"id":"r3"}}});
+    world.answer_with("Unarchive", success.clone());
+    let (database, transport) = super::delivery_reactivity_tests::feed_database_over(None, Arc::default(), world.clone(), serde_json::to_string(&vec![model]).unwrap(), operations).await;
+    let epoch = database.session_epoch();
+    bound(database.refresh(epoch, "Record".into(), Some("archived".into()), "{}".into())).await.unwrap();
+    world.answer_with("ArchivePage", page(&["r3", "r4"], None));
+    transport.clock.advance(1_000);
+    assert!(matches!(bound(database.load_more(epoch, "Record".into(), Some("archived".into()), "{}".into())).await.unwrap(), crate::ffi::LoadMoreResult::Loaded { .. }));
+    bound(database.refresh(epoch, "Record".into(), Some("other".into()), "{}".into())).await.unwrap();
+    let read = |scope: &'static str| {
+        let database = database.clone();
+        async move {
+            let query = crate::ffi::QuerySpec::json(json!({"model":"Record","relation":scope,"params":{}}).to_string());
+            bound(database.read_query(epoch, query)).await.unwrap().into_iter().map(|row| row.id).collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(read("archived").await, ["r1", "r2", "r3", "r4"]);
+    for accepted in [false, true] {
+        let result = if accepted { Fault::Answer(success.clone()) } else { Fault::Refuse { code: "FORBIDDEN", confirmed: true } };
+        let held = world.hold_then("Unarchive", result);
+        let receipt = bound(database.act(epoch, "Record".into(), "r3".into(), "unarchive".into(), "{}".into(), "{}".into())).await.unwrap();
+        held.entered().await;
+        assert_eq!(read("archived").await, ["r1", "r2", "r4"]);
+        assert_eq!(read("other").await, ["r3", "r4"]);
+        held.release();
+        let confirmed = bound(database.confirmed(receipt, false)).await;
+        if accepted {
+            assert!(confirmed.is_ok(), "{confirmed:?}");
+            assert_eq!(read("archived").await, ["r1", "r2", "r4"]);
+        } else {
+            assert!(matches!(confirmed, Err(crate::ffi::DbError::Rejected { kept: false, .. })));
+            assert_eq!(read("archived").await, ["r1", "r2", "r3", "r4"]);
+        }
+        assert!(bound(database.read_row(epoch, "Record".into(), "r3".into())).await.unwrap().is_some());
+        assert_eq!(read("other").await, ["r3", "r4"]);
+    }
+    bound(database.close_database()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn forward_returns_its_optimistic_value_before_the_server_answers() {
     let rig = Rig::encrypted().await;
     rig.world.seed_message("A", "m1", "hello", 1);

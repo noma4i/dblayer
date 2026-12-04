@@ -123,6 +123,58 @@ pub(super) async fn feed_database_over(path: Option<String>, held: Arc<crate::ff
     (database, transport)
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_named_change_rereads_only_the_bound_windows_and_their_saved_orders() {
+    use crate::schema::{Coverage, FieldSpec, ModelSpec, RelationSpec, RemoteShape, VariableSource};
+    use crate::value::ScalarKind;
+    let mut model = ModelSpec::new("Record", vec![FieldSpec::scalar("id", ScalarKind::Id)]);
+    let mut members = RelationSpec::global("members");
+    members.text_params = vec!["groupId".into(), "order".into()];
+    members.text_defaults.insert("order".into(), "FIRST".into());
+    let mut remote = crate::schema_fixtures::remote("Members", RemoteShape::List { coverage: Coverage::Complete }, "5.minutes");
+    for name in ["groupId", "order"] { remote.variables.insert(name.into(), VariableSource::Param { name: name.into() }); }
+    members.remote = Some(remote);
+    model.relations.push(members);
+    model.change_feed = Some(serde_json::from_value(json!({"subscription":"Changes","root":"changes","area":"area","kind":"kind","id":"id"})).unwrap());
+    model.changes = vec![serde_json::from_value(json!({"area":"GROUP","relation":"members","parameter":"groupId"})).unwrap()];
+    let operations = json!([
+        {"name":"Members","document":"query Members($groupId: String!, $order: String) { members(groupId: $groupId, order: $order) { id } }"},
+        {"name":"Changes","document":"subscription Changes { changes { area kind id } }"}
+    ]);
+    let world = World::new("server", "A", true);
+    world.answer_with("Members", json!({"data":{"members":[{"id":"r1"}]}}));
+    let (database, transport) = feed_database_over(None, Arc::default(), world.clone(), serde_json::to_string(&vec![model]).unwrap(), operations).await;
+    let query = |params| json!({"model":"Record", "relation":"members", "params":params}).to_string();
+    let observed = [json!({"groupId":"g1"}), json!({"groupId":"g1","order":"RECENT"}), json!({"groupId":"g2"})];
+    let mut readers = Vec::new();
+    for params in observed {
+        let rows = Arc::new(crate::ffi::tape::Rows::default());
+        let reader = database.watch_query(&query(params), rows.clone());
+        bound(reader.wait_for_initial_load()).await.unwrap();
+        readers.push((reader, rows));
+    }
+    let saved = json!({"groupId":"g1","order":"NAME"});
+    let epoch = database.session_epoch();
+    bound(database.refresh(epoch, "Record".into(), Some("members".into()), saved.to_string())).await.unwrap();
+    let events = database.subscribe_values(epoch, ReadRequest::Events { model: "Record".into() });
+    assert!(matches!(bound(events.pull_next()).await, Some(ReadValue::Ready)));
+    transport.subscribed(&database).await;
+    let token = transport.token.lock().unwrap().clone().unwrap();
+    let requests = || world.log().iter().filter(|entry| entry.operation == "Members").count();
+    let before = requests();
+    world.answer_with("Members", json!({"data":{"members":[{"id":"r1"},{"id":"r2"}]}}));
+    transport.clock.advance(1_000);
+    assert!(transport.cable.event(&token, json!({"data":{"changes":[{"area":"GROUP","kind":"UPDATED","id":"g1"}]}})));
+    assert!(matches!(bound(events.pull_next()).await, Some(ReadValue::Event { id, .. }) if id == "g1"));
+    crate::test_wait::settled(&database, "both observed orders get the new member", || readers[..2].iter().all(|(_, rows)| rows.len() == 2)).await;
+    assert_eq!((readers[2].1.len(), requests() - before), (1, 2));
+    let rows = Arc::new(crate::ffi::tape::Rows::default());
+    let _reader = database.watch_query(&query(saved), rows.clone());
+    crate::test_wait::settled(&database, "the saved order rereads when opened", || rows.len() == 2).await;
+    assert_eq!(requests() - before, 3);
+    bound(database.close_database()).await.unwrap();
+}
+
 async fn feed_events() -> (Arc<Database>, Arc<FeedTransport>, Arc<ReadStream>, String) {
     let (database, transport) = feed_database().await;
     let stream = database.subscribe_values(database.session_epoch(), ReadRequest::Events { model: "Chat".into() });

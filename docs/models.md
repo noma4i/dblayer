@@ -427,6 +427,7 @@ end
 - `removes_receiver` takes the row out of every list. A refusal puts it back in place.
 - `copies_receiver_to :target, field: :chatId, set: {...}` adds a copy with `chatId` set to the argument. `set:` puts a literal, a field of the copied row (`owner: :field`) or a field of a singleton row (`of:`, `field:`) on the copy. The answer replaces the copy, a refusal removes it.
 - `joins_scope` adds the rows named by `rows:` to the end of the list, `leaves_scope` removes them. A row that is not cached is skipped. `orders:` lists every value of the order parameter. A refusal restores every list.
+- `leaves_scope :archived, model: Record, rows: :id` removes a `Record` receiver from its parameterless remote `archived` scope across all loaded pages. Omit `with:`, `order:` and `orders:`. The row remains in its other scopes. A refusal restores its previous position.
 
 Use `removes_row` for a related row identified by an ID field on the receiver. The condition names an enum parameter and one of its values. The operation can also update receiver fields with `optimistic`.
 
@@ -518,7 +519,7 @@ end
 | Declaration                                         | Meaning                                                                                                                              |
 | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
 | `changed_by "AREA", via: :node`                     | an event of the area rereads the row through the named `node: :one` scope (the only one unless `via` names another)                  |
-| `changed_by "AREA", via: :members, parameter: :groupId` | binds the event ID to the sole parameter of a named remote scope and marks that window stale                                      |
+| `changed_by "AREA", via: :members, parameter: :groupId` | binds the event ID to `groupId` and marks every matching window of that scope stale                                                |
 | `changed_by "AREA", via: :observed`                 | rereads every observed read of the model, the same reread that follows a reconnect. No parameter and no `removes_on`                 |
 | `removes_on: ["DELETED"]`                           | kinds that delete the row without a payload. Other kinds reread. Needs a `node: :one` scope                                          |
 | `payload: "chat"`                                   | the event carries the row at this path: it lands before any reread. Needs a node scope, not with `id_of` or `via: :observed`         |
@@ -529,7 +530,7 @@ end
 
 An area can repeat on several models and once per form in one model. The event rereads each and gives each model one item on its stream. The generator checks `payload` paths and `id_of` against the schema and the subscription documents: the payload must hold every required field, and a missing payload rejects the event without an HTTP fallback.
 
-For a named remote scope without parameters, omit `parameter:`. A scope with two or more parameters is rejected, even if the other parameters have defaults. A named-scope event matches the area and rereads page one when the window has a reader. An already saved window without a reader keeps the stale mark until its next read. A recorded feed gap marks saved windows of the affected models stale, including windows without a reader. Scopes with `keep_on_gap: true` keep their saved state.
+For a named remote scope without parameters, omit `parameter:`. For a scope with multiple parameters, bind the event ID to a string or ID parameter. Give the other parameters defaults. Windows with the bound value match, including those opened with nondefault values for the other parameters. An event rereads page one of matching windows with readers. A saved window without a reader keeps the stale mark until its next read. A recorded feed gap marks saved windows of affected models stale. Scopes with `keep_on_gap: true` keep their saved state.
 
 Every applied event reaches the app as a model event with `area`, `kind`, `id`, and the rows before and after the commit. A removal has no row after. An event that only rereads stores no row, so before and after are equal. Any model with `changed_by` has a stream `scope.events(Model)`. The first item is `ready` once the source is open, an earlier event is never replayed, and the last reader releases the shared subscription. The journal of a reader holds 256 values: a slower reader gets `lost` with the missed range, and a break of the connection gives `gap` while the library rereads the observed reads of the affected models. A failure ends the stream with `ended(cause)`.
 

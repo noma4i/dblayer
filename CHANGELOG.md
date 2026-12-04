@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Refresh named scope windows by event ID across defaulted parameter variants.
+- Remove the operation receiver from a single parameterless scope before the server answers.
+
 ## 6.54.3 - 2026-12-04
 
 ### Fixed

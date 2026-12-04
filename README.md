@@ -20,6 +20,7 @@ iOS 17, macOS 14, or Android 13 (API 33) or newer.
 - Repeat `local` in a create operation to fill attributes from different singleton models.
 - Filter subscription applications with value lists or `not`. Model declarations share one incoming stream.
 - Use `membership list: { contains: :lists }` and `insert_on: :server` for event-driven node membership.
+- Bind an event ID to a scope parameter to refresh its matching windows. Use `leaves_scope` to remove a receiver from one parameterless remote scope.
 - **Partial child updates.** Parent fields copied through `sets` keep their values when the child omits those fields. Explicit null clears them.
 - **Sync state on every record.** Each record knows if the server has seen it: `synced`, `pending`, `sending` or `failed`. Build spinners, retry buttons and unsent banners on it, and query by it.
 - **Offline writes.** Create, update and destroy are applied optimistically and queued. The queue survives restarts, is sent in order, rolled back on a final failure and replaces temporary ids with server ids. An update or action whose request is already admitted for sending keeps its server result when the server [deletes its row](docs/writing-data.md#rolling-back).
