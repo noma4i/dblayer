@@ -16,21 +16,24 @@ fn last_sequence(rig: &Rig) -> Option<i64> { rig.world.log().last().and_then(|en
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_conflicting_pair_blocks_writes_but_logout_ends_the_session() {
-    for fault in [Fault::Refuse { code: "SEQUENCE_CONFLICT", confirmed: false }, Fault::Answer(in_errors("SEQUENCE_CONFLICT"))] {
+    for (fault, returning_sequence) in [(Fault::Refuse { code: "SEQUENCE_CONFLICT", confirmed: false }, false), (Fault::Answer(in_errors("SEQUENCE_CONFLICT")), true)] {
         let rig = Rig::encrypted().await;
         rig.login_ios("A").await;
         rig.world.fail_next("login_link", fault);
         let first = bound(rig.database.session_call("social".into(), json!({"account": "A"}).to_string())).await;
-        assert!(matches!(first, Err(DbError::Session { code: SessionCode::SequenceConflict, .. })), "{first:?}");
+        let held = last_sequence(&rig).expect("the conflicting request carried a sequence");
+        let returned = if returning_sequence { held.to_string() } else { "none".into() };
+        let detail = |source| format!("sequence conflict: source={source} held_sequence={held} returned_sequence={returned}");
+        assert_eq!(first, Err(DbError::Session { code: SessionCode::SequenceConflict, detail: detail("server") }));
         let sent = rig.world.log().len();
         let second = bound(rig.database.session_call("social".into(), json!({"account": "A"}).to_string())).await;
-        assert!(matches!(second, Err(DbError::Session { code: SessionCode::SequenceConflict, .. })), "{second:?}");
+        assert_eq!(second, Err(DbError::Session { code: SessionCode::SequenceConflict, detail: detail("blocked") }));
         assert_eq!(rig.world.log().len(), sent, "a conflicting pair stays held instead of sending a new pair");
         let oversized = json!({"padding": "x".repeat(300_000)}).to_string();
         let refused_logout = bound(rig.database.session_call("logout".into(), oversized)).await;
         assert!(matches!(refused_logout, Err(DbError::RequestTooLarge { .. })), "{refused_logout:?}");
         let blocked = bound(rig.database.session_call("social".into(), json!({"account": "A"}).to_string())).await;
-        assert!(matches!(blocked, Err(DbError::Session { code: SessionCode::SequenceConflict, .. })), "{blocked:?}");
+        assert_eq!(blocked, Err(DbError::Session { code: SessionCode::SequenceConflict, detail: detail("blocked") }));
         assert_eq!(rig.world.log().len(), sent, "a logout refused before persistence keeps the conflicting pair");
         let logout = bound(rig.database.session_call("logout".into(), "{}".into())).await;
         assert!(logout.is_ok(), "logout must reach the server after a sequence conflict: {logout:?}");

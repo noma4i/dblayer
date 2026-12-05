@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Report held and returned sequence numbers when encrypted requests conflict.
+
 ## 6.55.0 - 2026-12-04
 
 ### Added

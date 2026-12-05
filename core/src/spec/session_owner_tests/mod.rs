@@ -55,6 +55,7 @@ fn fail_of(error: &SessionError) -> Fail {
         SessionError::NotSent => Fail::NotSent,
         SessionError::Rejected(other) => panic!("no row of the Session table gives an author Rejected({other:?}): a refused write repeats, ends with the epoch or answers Invalid"),
         SessionError::Session { code: crate::transport::SessionCode::Unauthenticated, .. } => Fail::Unauthorized,
+        SessionError::Session { code: SessionCode::SequenceConflict, .. } => Fail::SequenceConflict,
         SessionError::Session { code, .. } => Fail::Session(*code),
         SessionError::Graphql { code, .. } => Fail::Graphql(code.clone()),
         SessionError::Storage(_) => Fail::Storage,
