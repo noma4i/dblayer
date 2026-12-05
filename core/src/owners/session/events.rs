@@ -747,9 +747,9 @@ impl SessionState {
                 } else { Ok(body.clone()) };
                 let conflict = pending.class != OperationClass::Sessionless && (refusal == Some(crate::transport::SessionCode::SequenceConflict) || sequence.is_some_and(|sequence| sequence != pending.sequence));
                 if conflict {
-                    let error = match refusal { Some(code @ crate::transport::SessionCode::SequenceConflict) => SessionError::Session { code, body: body.clone() }, _ => SessionError::SequenceConflict };
-                    self.resume_finish_retained(&pending, Err(error), true, fx);
-                    self.phase = SessionPhase::Blocked { pending: Some(PendingCall { reply: None, ..pending }), reason: Block::SequenceConflict };
+                    self.resume_finish_retained(&pending, Err(sequence_conflict("server", pending.sequence, sequence)), true, fx);
+                    let reason = Block::SequenceConflict { held_sequence: pending.sequence, returned_sequence: sequence };
+                    self.phase = SessionPhase::Blocked { pending: Some(PendingCall { reply: None, ..pending }), reason };
                 } else if let Some(code) = refusal {
                     let confirmed = (pending.class != OperationClass::Sessionless && sequence == Some(pending.sequence)).then_some(pending.sequence);
                     let error = SessionError::Session { code, body: body.clone() };

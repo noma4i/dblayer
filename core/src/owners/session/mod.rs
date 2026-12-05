@@ -162,7 +162,7 @@ pub enum AttemptPhase {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Block {
     Invalid,
-    SequenceConflict,
+    SequenceConflict { held_sequence: u64, returned_sequence: Option<u64> },
     StateLost,
 }
 
@@ -355,10 +355,16 @@ fn login_failed(pending: &PendingCall, answer: &SessionAnswer, server_ended: boo
 
 fn reply(fx: &mut Vec<SessionEffect>, id: ReplyId, answer: SessionAnswer) { fx.push(SessionEffect::Reply { id, answer }); }
 
+fn sequence_conflict(source: &str, held_sequence: u64, returned_sequence: Option<u64>) -> SessionError {
+    let returned = returned_sequence.map_or_else(|| "none".to_string(), |sequence| sequence.to_string());
+    let detail = format!("sequence conflict: source={source} held_sequence={held_sequence} returned_sequence={returned}");
+    SessionError::Session { code: crate::transport::SessionCode::SequenceConflict, body: detail }
+}
+
 fn blocked_error(reason: Block) -> SessionError {
     match reason {
         Block::Invalid => SessionError::Invalid,
-        Block::SequenceConflict => SessionError::SequenceConflict,
+        Block::SequenceConflict { held_sequence, returned_sequence } => sequence_conflict("blocked", held_sequence, returned_sequence),
         Block::StateLost => SessionError::StateLost,
     }
 }
