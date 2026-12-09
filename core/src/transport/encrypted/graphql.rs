@@ -38,7 +38,7 @@ impl EncryptedTransport {
         Arc::new(crate::transport::EncryptedLines::new(self.rest.clone(), self.exchange.config().clone(), Arc::new(move || credential.read(&store))))
     }
 
-    async fn read(&self, path: &str, body: Value, wire: crate::transport::WireIds, epoch: Option<crate::runtime::Epoch>) -> Result<Answer, TransportError> {
+    async fn read(&self, path: &str, body: Value, wire: crate::transport::WireIds, epoch: Option<crate::runtime::Epoch>, admitted_pending: bool) -> Result<Answer, TransportError> {
         let credential = self.credential.read(&self.store)?;
         let (request_id, response_key) = (uuid::Uuid::new_v4().to_string(), random_token());
         let send = |correction: Option<super::ClockSample>, wire: crate::transport::WireIds| self.exchange.send_once(super::SendOnce { credential: Some(&credential), request_id: &request_id, response_key: &response_key, sequence: None, path, body: &body, purpose: crate::transport::NetworkPurpose::Standard, wire, correction });
@@ -53,7 +53,7 @@ impl EncryptedTransport {
         }
         let result = result.and_then(super::Sent::settled);
         let refusal = match &result { Ok(answer) => crate::transport::answer_kind::SessionRefusalInput::Answer(&answer.body), Err(error) => crate::transport::answer_kind::SessionRefusalInput::Error(error) };
-        if let (Some(epoch), Some(life), Some(reason)) = (epoch, self.life.get().and_then(Weak::upgrade), crate::transport::answer_kind::session_refusal(refusal)) { life.gate().report_refusal(epoch, reason); }
+        if let (Some(epoch), Some(life), Some(reason)) = (epoch, self.life.get().and_then(Weak::upgrade), crate::transport::answer_kind::request_refusal(refusal, admitted_pending)) { life.gate().report_refusal(epoch, reason); }
         result
     }
 
@@ -149,11 +149,12 @@ impl Upstream for EncryptedTransport {
     async fn query(&self, request: GraphQLRequest) -> Result<Response, TransportError> {
         let path = &self.exchange.config().endpoints.graphql;
         let wire = request.authored()?;
-        let response = response_from_read(self.read(path, graphql_body(&request, false), wire.clone(), request.epoch).await?, false)?;
+        let admitted_pending = request.epoch.zip(self.life.get().and_then(Weak::upgrade)).is_some_and(|(epoch, life)| { let published = life.published(); published.epoch == epoch && published.pending_authentication });
+        let response = response_from_read(self.read(path, graphql_body(&request, false), wire.clone(), request.epoch, admitted_pending).await?, false)?;
         if !matches!(&response.kind, Some(crate::transport::AnswerKind::DocumentMissing)) {
             return Ok(response);
         }
-        response_from_read(self.read(path, graphql_body(&request, true), crate::transport::WireIds::new(wire.author, wire.request_id, crate::transport::WireIds::next_attempt()), request.epoch).await?, true)
+        response_from_read(self.read(path, graphql_body(&request, true), crate::transport::WireIds::new(wire.author, wire.request_id, crate::transport::WireIds::next_attempt()), request.epoch, admitted_pending).await?, true)
     }
 
     async fn mutate(&self, request: GraphQLRequest) -> Result<Response, TransportError> {

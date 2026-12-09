@@ -67,6 +67,11 @@ pub(crate) fn session_refusal(input: SessionRefusalInput<'_>) -> Option<crate::f
     }
 }
 
+/// The refusal a request reports: a request admitted while the authentication is pending keeps `UNAUTHENTICATED` as its call error and reports no account refusal.
+pub(crate) fn request_refusal(input: SessionRefusalInput<'_>, admitted_pending: bool) -> Option<crate::ffi::SessionRefusalReason> {
+    session_refusal(input).filter(|reason| !(admitted_pending && *reason == crate::ffi::SessionRefusalReason::Unauthenticated))
+}
+
 /// The name of the refusal code of a body: `error` first, then `errors[].extensions.code`, the first wins.
 pub fn refusal_name(body: &Value) -> Option<String> {
     body.get("error").and_then(Value::as_str).into_iter()

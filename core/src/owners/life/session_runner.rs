@@ -344,6 +344,7 @@ impl EffectRunner<SessionCalls> for SessionRunner {
                         Err(_) => return back.reply(control, SessionInput::SecretMissing { request_id, attempt_id, lost: false }),
                     }
                 };
+                let admitted_pending = pending.path == self.exchange.graphql_path() && (pending.owner.is_some() || pending.author.is_some()) && self.wiring.published.read(|published| published.is_some_and(|published| published.epoch == pending.epoch && published.pending_authentication));
                 let (exchange, back, credentials) = (self.exchange.clone(), back.clone(), self.secret.slot());
                 let logout = pending.class == OperationClass::Logout;
                 let has_document = pending.document.is_none();
@@ -372,7 +373,7 @@ impl EffectRunner<SessionCalls> for SessionRunner {
                     let sent = sent.map(|result| result.and_then(crate::transport::encrypted::Sent::settled));
                     if credential.is_some() {
                         let refusal = match &sent { Ok(Ok(answer)) if !logout || crate::transport::refusal_name(&answer.body).is_some() => Some(crate::transport::answer_kind::SessionRefusalInput::Answer(&answer.body)), Ok(Err(error)) => Some(crate::transport::answer_kind::SessionRefusalInput::Error(error)), _ => None };
-                        if let Some(reason) = refusal.and_then(crate::transport::answer_kind::session_refusal) { gate.report_refusal(pending.epoch, reason); }
+                        if let Some(reason) = refusal.and_then(|input| crate::transport::answer_kind::request_refusal(input, admitted_pending)) { gate.report_refusal(pending.epoch, reason); }
                     }
                     match &sent {
                         Ok(Ok(answer)) => gate.note_rate_limit(&answer.body.to_string()),
