@@ -99,6 +99,12 @@ pub enum OperationClass {
     Logout,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuthenticationAction {
+    Challenge,
+    Confirmation,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionOperation {
     pub name: String,
@@ -211,7 +217,7 @@ pub enum SessionEffect {
     CommitPending { batch: BatchId, epoch: Epoch, pending: PendingCall, session: Option<Digest> },
     /// Store `Commit{Session{digest or the previous one, sequence}, RemovePending, Answer}`; no `sequence` for a call without a session.
     /// `erase_session`: the sign-in failed, `encrypted_session` of its new credential goes with the pending.
-    CommitLanding { batch: BatchId, request_id: RequestId, epoch: Epoch, digest: Option<Digest>, sequence: Option<u64>, answer: Option<(RequestId, SessionAnswer)>, resume_answer: Option<SessionAnswer>, login_body: Option<String>, erase_session: bool, end_journal: bool },
+    CommitLanding { batch: BatchId, request_id: RequestId, epoch: Epoch, digest: Option<Digest>, sequence: Option<u64>, answer: Option<(RequestId, SessionAnswer)>, resume_answer: Option<SessionAnswer>, login_body: Option<String>, authentication: Option<bool>, erase_session: bool, end_journal: bool },
     CommitRevoked { batch: BatchId, epoch: Epoch },
     CommitResumeAnswer { batch: BatchId, epoch: Epoch, answer: Option<SessionAnswer> },
     HttpRequest { pending: PendingCall, attempt_id: AttemptId },
@@ -327,6 +333,7 @@ pub struct SessionState {
     write_session: Option<Digest>,
     detach_error: Option<SessionError>,
     operations: Vec<SessionOperation>,
+    actions: std::collections::HashMap<String, AuthenticationAction>,
     next_batch: BatchId,
     next_attempt: AttemptId,
     next_secret: SecretOpId,

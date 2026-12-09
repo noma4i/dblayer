@@ -7,6 +7,7 @@ use super::jwe::{open_response, seal_request, RequestPlain, RequestSession};
 use super::key::ServerKey;
 use super::HttpExchange;
 use crate::runtime::Clock;
+use crate::owners::session::AuthenticationAction;
 use crate::transport::{SessionCode, TransportError};
 
 const MAX_REQUEST_BYTES: usize = 256 * 1024;
@@ -46,6 +47,12 @@ pub enum EncryptedOperationClass {
     AuthenticationConfirmation,
 }
 
+impl EncryptedOperationClass {
+    fn action(self) -> Option<AuthenticationAction> {
+        match self { Self::AuthenticationChallenge => Some(AuthenticationAction::Challenge), Self::AuthenticationConfirmation => Some(AuthenticationAction::Confirmation), Self::Login | Self::Authenticated | Self::Sessionless => None }
+    }
+}
+
 impl EncryptedConfig {
     /// The WebSocket address of the cable: the origin with `ws` or `wss` and the cable path. The platform only opens it.
     pub fn cable_url(&self) -> Result<String, TransportError> {
@@ -55,6 +62,18 @@ impl EncryptedConfig {
         Ok(format!("{rest}{}", self.endpoints.cable))
     }
 
+    /// The authentication step of each path: a path shared by operations of different steps, or with logout, is refused.
+    fn authentication_paths(&self) -> Result<std::collections::HashMap<&str, Option<AuthenticationAction>>, TransportError> {
+        let mut paths = std::collections::HashMap::from([(self.endpoints.logout.as_str(), None)]);
+        for operation in self.endpoints.session_operations.values() {
+            let action = operation.class.action();
+            if paths.insert(operation.path.as_str(), action).is_some_and(|seen| seen != action) {
+                return Err(TransportError::Decode("one session path cannot serve different authentication actions or logout".into()));
+            }
+        }
+        Ok(paths)
+    }
+
     pub fn validate(&self) -> Result<(), TransportError> {
         for path in [&self.endpoints.graphql, &self.endpoints.cable, &self.endpoints.logout, &self.endpoints.bootstrap].into_iter().chain(self.endpoints.session_operations.values().map(|operation| &operation.path)) {
             checked_path(path)?;
@@ -62,6 +81,7 @@ impl EncryptedConfig {
         if [&self.protocol_label, &self.cable_purpose, &self.cable_channel].into_iter().any(|value| value.trim().is_empty() || value.chars().any(char::is_control)) {
             return Err(TransportError::Decode("encrypted protocol labels must be nonempty and contain no control characters".into()));
         }
+        self.authentication_paths()?;
         if self.endpoints.session_operations.keys().any(|name| name.trim().is_empty() || name == "logout") {
             return Err(TransportError::Decode("session operation names must be nonempty and exclude logout".into()));
         }
@@ -198,6 +218,10 @@ impl Exchange {
         let token = self.request_token(session, request_id, response_key, path, body, issued_at)?;
         let wire = wire.labelled(body["operationName"].as_str().unwrap_or_default(), sequence.and_then(|sequence| u64::try_from(sequence).ok()));
         self.post(path, token, request_id, response_key, (purpose, wire), correction.is_none()).await
+    }
+
+    pub(crate) fn authentication_actions(&self) -> std::collections::HashMap<String, AuthenticationAction> {
+        self.config.endpoints.session_operations.values().filter_map(|operation| operation.class.action().map(|action| (operation.path.clone(), action))).collect()
     }
 
     /// The declared session operations and `logout`, as the owner Session takes them.

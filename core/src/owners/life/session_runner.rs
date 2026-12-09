@@ -296,7 +296,7 @@ impl EffectRunner<SessionCalls> for SessionRunner {
                 if let Some(crate::transport::RequestOwner::Operation { seq }) = pending.owner { self.operations.insert(pending.request_id, seq); }
                 self.commit(batch, epoch, ops);
             }
-            SessionEffect::CommitLanding { batch, request_id, epoch, digest, sequence, answer, resume_answer, login_body, erase_session, end_journal } => {
+            SessionEffect::CommitLanding { batch, request_id, epoch, digest, sequence, answer, resume_answer, login_body, authentication, erase_session, end_journal } => {
                 let identity = digest;
                 let digest = match digest.map(|identity| self.digests.get(&identity).cloned().ok_or(identity)).transpose() {
                     Ok(digest) => digest,
@@ -309,7 +309,7 @@ impl EffectRunner<SessionCalls> for SessionRunner {
                     None if erase_session => self.digests.clear(),
                     None => {}
                 }
-                let mut ops = if erase_session { session_erasure_ops(true, end_journal) } else if digest.is_none() && sequence.is_none() { vec![StoreOp::RemovePending] } else { vec![StoreOp::Session { digest: digest.clone(), sequence }, StoreOp::RemovePending] };
+                let mut ops = if erase_session { session_erasure_ops(true, end_journal) } else if digest.is_none() && sequence.is_none() { vec![StoreOp::RemovePending] } else { { let mut ops = vec![StoreOp::Session { digest: digest.clone(), sequence }]; ops.extend(authentication.map(|pending| StoreOp::SetSessionAuthentication { pending })); ops.push(StoreOp::RemovePending); ops } };
                 if let (Some(path), Some(body)) = (&self.account_path, login_body) {
                     use sha2::{Digest, Sha256};
                     let scalar = serde_json::from_str::<Value>(&body).ok().and_then(|body| crate::owners::read::codec::root_value(&body, path).and_then(|value| match value {

@@ -7,7 +7,12 @@ impl SessionState {
     }
 
     pub fn with_operations(operations: Vec<SessionOperation>, online: Option<bool>) -> Self {
-        Self { phase: SessionPhase::Idle, credential: None, answer_kind: None, queue: VecDeque::new(), online, epoch: 0, published: PublishedState::Session, after_publish: None, external_revoked: Default::default(), restored_direct: None, restored_detached: None, restored_transfer: None, released: BTreeSet::new(), restored: false, restored_active: None, restored_answer: None, resume_taking: None, resume_saving: None, resume_landing_saved: false, restore_error: None, resume_waiters: Vec::new(), resume_published: None, resume_clearing: None, failed_batch: None, write_failures: 0, write_session: None, detach_error: None, operations, next_batch: 1, next_attempt: 1, next_secret: 1, restore_ready: false, restore_floor: 0, adopt: false, held: None }
+        Self { phase: SessionPhase::Idle, credential: None, answer_kind: None, queue: VecDeque::new(), online, epoch: 0, published: PublishedState::Session, after_publish: None, external_revoked: Default::default(), restored_direct: None, restored_detached: None, restored_transfer: None, released: BTreeSet::new(), restored: false, restored_active: None, restored_answer: None, resume_taking: None, resume_saving: None, resume_landing_saved: false, restore_error: None, resume_waiters: Vec::new(), resume_published: None, resume_clearing: None, failed_batch: None, write_failures: 0, write_session: None, detach_error: None, operations, actions: Default::default(), next_batch: 1, next_attempt: 1, next_secret: 1, restore_ready: false, restore_floor: 0, adopt: false, held: None }
+    }
+
+    pub fn with_actions(mut self, actions: std::collections::HashMap<String, AuthenticationAction>) -> Self {
+        self.actions = actions;
+        self
     }
 
     pub fn phase(&self) -> &SessionPhase { &self.phase }
@@ -274,7 +279,13 @@ impl SessionState {
         self.resume_landing_saved = self.restored_active == Some(pending.request_id) && (self.resume_waiters.is_empty() || pending.class == OperationClass::Login) && !server_ended;
         let resume_answer = self.resume_landing_saved.then(|| answer.clone());
         let login_body = (pending.class == OperationClass::Login && identity.is_some() && sequence.is_some() && !erase_session).then(|| answer.as_ref().ok().cloned()).flatten();
-        fx.push(SessionEffect::CommitLanding { batch, request_id: pending.request_id, epoch: pending.epoch, digest: identity, sequence, answer: record, resume_answer, login_body, erase_session, end_journal: server_ended && pending.class != OperationClass::Login });
+        let accepted = answer.is_ok() && sequence == Some(pending.sequence) && !erase_session && pending.author.is_none() && pending.owner.is_none();
+        let authentication = match self.actions.get(&pending.path) {
+            Some(AuthenticationAction::Challenge) if accepted && pending.class == OperationClass::Login && identity.is_some() => Some(true),
+            Some(AuthenticationAction::Confirmation) if accepted && (identity.is_some() || self.credential.is_some()) => Some(false),
+            _ => None,
+        };
+        fx.push(SessionEffect::CommitLanding { batch, request_id: pending.request_id, epoch: pending.epoch, digest: identity, sequence, answer: record, resume_answer, login_body, authentication, erase_session, end_journal: server_ended && pending.class != OperationClass::Login });
         self.phase = SessionPhase::Landing { pending, batch, writing: true, answer, identity, sequence, server_ended };
     }
 

@@ -435,7 +435,7 @@ impl Life {
         });
         let calls = builder.add::<Calls>("calls", CallsState::new(0, None, &[]), calls_runner::CallsRunner::new(wiring.clone(), &ports));
         let session_address = session.as_ref().zip(restored).map(|((exchange, secret, seal), restored)| {
-            let state = SessionState::with_operations(exchange.session_operations(), None);
+            let state = SessionState::with_operations(exchange.session_operations(), None).with_actions(exchange.authentication_actions());
             let account_path = ports.cloud.as_ref().and_then(|config| match &config.application { crate::ffi::CloudApplication::Session { account_path } => Some(account_path.clone()), _ => None });
             let address = builder.add::<SessionCalls>("session", state, session_runner::SessionRunner::new(wiring.clone(), (exchange.clone(), secret.clone(), ports.db.clone()), seal.clone(), ports.executor.clone(), &restored, account_path));
             (address, restored)
