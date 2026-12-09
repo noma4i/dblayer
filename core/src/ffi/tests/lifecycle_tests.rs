@@ -38,6 +38,7 @@ impl Drop for PauseDropped {
 struct ServerState {
     account: String,
     signed: bool,
+    challenge: Option<String>,
     forbidden: bool,
     status: Option<u16>,
     hits: usize,
@@ -76,7 +77,17 @@ impl FakeHttp for Server {
                 state.signed = false;
                 json!({"revoked":true})
             } else if path == "/api/auth/otp" {
+                if let Some(credential) = request["credential"].as_str() {
+                    assert_eq!(request["sequence"], 1);
+                    state.challenge = Some(credential.to_string());
+                }
                 json!({"sent":true})
+            } else if path == "/api/auth/confirm" && state.challenge.is_some() {
+                assert_eq!(request["credential"].as_str(), state.challenge.as_deref());
+                assert_eq!(request["sequence"], 2);
+                state.account = "confirmed".into();
+                state.signed = true;
+                json!({"sessionId":state.account})
             } else if path == "/api/auth/login_link" {
                 state.account = request["body"]["account"].as_str().unwrap().into();
                 state.signed = true;
@@ -107,7 +118,8 @@ impl FakeHttp for Server {
             pause.entered.notify_one();
             pause.release.acquire().await.unwrap().forget();
         }
-        Ok(EncryptedReply { status: 200, body: seal_response(&request, request["sequence"].as_i64(), answer) })
+        let sequence = if request["body"]["operationName"] == "RecordEvent" && answer["error"] == "UNAUTHENTICATED" { None } else { request["sequence"].as_i64() };
+        Ok(EncryptedReply { status: 200, body: seal_response(&request, sequence, answer) })
     }
 }
 
@@ -155,6 +167,55 @@ async fn sign_in(database: &Database, account: &str) {
     within(database.session_call("login_link".into(), json!({"account":account}).to_string())).await.unwrap();
     within(database.run(database.session_epoch(), "SessionProfile".into(), "{}".into())).await.unwrap();
     within(database.refresh(database.session_epoch(), "User".into(), Some("profile".into()), "{}".into())).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn registration_keeps_the_pending_credential_until_confirmation() {
+    use crate::ffi::{SessionRefusalReason, SessionStanding};
+    use crate::transport::EncryptedOperationClass;
+
+    let server = Arc::new(Server::default());
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("registration.sqlite").to_string_lossy().into_owned();
+    let credentials = Arc::new(super::session_guards_tests::WatchedHeld::default());
+    let mut config = crate::transport::encrypted::tests::protocol_tests::config();
+    config.endpoints.session_operations.insert("otp".into(), EncryptedSessionOperation { path: "/api/auth/otp".into(), class: EncryptedOperationClass::AuthenticationChallenge });
+    config.endpoints.session_operations.get_mut("confirm").unwrap().class = EncryptedOperationClass::AuthenticationConfirmation;
+    let specs = json!({"models": serde_json::from_str::<serde_json::Value>(&models()).unwrap(), "operations": [{"name": "RecordEvent", "returns": FieldSpec::raw("RecordEvent")}]});
+    let open = || async {
+        let database = within(OpenDatabase::new().open_with_clock(Config { path: Some(path.clone()) }, specs.to_string(), crate::ffi::OpenPorts { partial_operations: true, transport: Some(Arc::new(super::encrypted_tests::SubscriptionsOnly)), encrypted: Some(config.clone()), credentials: Some(credentials.clone()), http: Some(server.clone()), endpoint: Some(crate::ffi::FAKE_ENDPOINT.into()), ..Default::default() }, server.clock.clone(), crate::ffi::OpenOptions::default(), None)).await.unwrap();
+        database.register_operations(json!([
+            {"name":"MyProfile","document":"query MyProfile { me { id name } }"},
+            {"name":"RecordEvent","document":"mutation RecordEvent { recordEvent { id } }"},
+        ]).to_string()).await.unwrap();
+        database.set_online(true).await.unwrap();
+        database
+    };
+    let database = open().await;
+    within(database.session_call("otp".into(), "{}".into())).await.unwrap();
+    let pending = database.session_status().unwrap();
+    assert_eq!(pending.phase, SessionStanding::PendingAuthentication);
+    assert!(pending.identity.is_some());
+    within(database.close_database()).await.unwrap();
+    drop(database);
+
+    let database = open().await;
+    let restored = database.session_status().unwrap();
+    assert_eq!((restored.phase, restored.identity), (pending.phase, pending.identity));
+    let refusals = database.session_refusals().unwrap();
+    let event = database.call(restored.epoch, "RecordEvent".into(), "{}".into());
+    assert!(matches!(within(event).await, Err(DbError::Unauthorized { .. })));
+    let read = || database.refresh(restored.epoch, "User".into(), Some("profile".into()), "{}".into());
+    assert!(matches!(within(read()).await, Err(DbError::Unauthorized { .. })));
+    within(database.session_call("confirm".into(), "{}".into())).await.unwrap();
+    let confirmed = database.session_status().unwrap();
+    assert_eq!((confirmed.phase, confirmed.identity, confirmed.epoch), (SessionStanding::Active, restored.identity, restored.epoch));
+    server.fail_with(Some(401));
+    server.clock.advance(1_000);
+    assert!(matches!(within(read()).await, Err(DbError::Unauthorized { .. })));
+    let refusal = within(refusals.next()).await.unwrap();
+    assert_eq!((refusal.epoch, refusal.reason), (confirmed.epoch, SessionRefusalReason::Http401));
+    within(database.close_database()).await.unwrap();
 }
 
 pub(in super::super) fn named(row: &WireRow, name: &str) -> bool { row.cells.contains(&super::wire::Cell::Text { value: name.into() }) }
