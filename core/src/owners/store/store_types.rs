@@ -175,6 +175,8 @@ pub enum StoreOp {
     DiscardRestoreFailed { table: String, key: String },
     /// `encrypted_session`: `digest = None` keeps the stored digest, `sequence = None` keeps the stored sequence.
     Session { digest: Option<String>, sequence: Option<u64> },
+    /// `encrypted_session.pending_authentication`: the phase of the stored credential, written in the batch of the accepted answer. Requires the session row.
+    SetSessionAuthentication { pending: bool },
     CloudApplication { key: String, credential_digest: String },
     /// The intent of an operation with its optimistic `effects`.
     /// `created_at` = the time the owner that writes the intent gives the operation (P-OUT-59): the Store keeps it and reads no clock for it.

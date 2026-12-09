@@ -4,6 +4,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 pub struct Session {
     pub credential_digest: String,
     pub sequence: i64,
+    pub pending_authentication: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,7 +37,7 @@ pub enum StoredAnswer {
 pub fn session(connection: &Connection) -> rusqlite::Result<Option<Session>> {
     connection
         .query_row(include_str!("sql/session_state/session.sql"), [], |row| {
-            Ok(Session { credential_digest: row.get(0)?, sequence: row.get(1)? })
+            Ok(Session { credential_digest: row.get(0)?, sequence: row.get(1)?, pending_authentication: row.get(2)? })
         })
         .optional()
 }

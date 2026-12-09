@@ -386,6 +386,7 @@ pub(crate) enum RowOp {
     ReleaseInit { request_id: u64 },
     /// `digest = None` keeps the stored digest, `sequence = None` keeps the stored sequence.
     PutSession { digest: Option<String>, sequence: Option<i64> },
+    SetSessionAuthentication { pending: bool },
     PutCloudApplication { key: String, credential_digest: String },
     DiscardRestoreFailed { table: String, key: String },
 }
@@ -415,6 +416,7 @@ pub(crate) fn row_op(op: &crate::owners::store::StoreOp) -> Option<RowOp> {
         StoreOp::ReleaseInit { request_id } => RowOp::ReleaseInit { request_id: *request_id },
         StoreOp::DiscardRestoreFailed { table, key } => RowOp::DiscardRestoreFailed { table: table.clone(), key: key.clone() },
         StoreOp::Session { digest, sequence } => RowOp::PutSession { digest: digest.clone(), sequence: sequence.map(|sequence| i64::try_from(sequence).unwrap_or(i64::MAX)) },
+        StoreOp::SetSessionAuthentication { pending } => RowOp::SetSessionAuthentication { pending: *pending },
         StoreOp::CloudApplication { key, credential_digest } => RowOp::PutCloudApplication { key: key.clone(), credential_digest: credential_digest.clone() },
         _ => return None,
     })
@@ -439,6 +441,9 @@ pub(super) fn apply_row_ops(transaction: &Connection, ops: Vec<RowOp>) -> Result
             RowOp::PutCloudApplication { key, credential_digest } => {
                 crate::store::ddl::manifest_write(transaction, "cloud_application_key", &key)?;
                 crate::store::ddl::manifest_write(transaction, "cloud_application_credential", &credential_digest)?;
+            }
+            RowOp::SetSessionAuthentication { pending } => {
+                if transaction.execute(include_str!("sql/reset/apply_row_ops_set_session_authentication.sql"), [pending])? == 0 { return Err(rusqlite::Error::QueryReturnedNoRows.into()); }
             }
             RowOp::PutSession { digest, sequence } => {
                 let stored = session_state::session(transaction)?;

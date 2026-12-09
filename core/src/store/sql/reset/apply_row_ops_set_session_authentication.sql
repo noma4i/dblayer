@@ -1,0 +1,1 @@
+UPDATE encrypted_session SET pending_authentication = ?1 WHERE id = 1

@@ -1,1 +1,1 @@
-SELECT credential_digest, sequence FROM encrypted_session WHERE id = 1
+SELECT credential_digest, sequence, pending_authentication FROM encrypted_session WHERE id = 1
