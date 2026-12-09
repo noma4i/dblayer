@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 6.56.0 - 2026-12-09
 
 ### Added
 
