@@ -42,6 +42,8 @@ pub enum EncryptedOperationClass {
     Login,
     Authenticated,
     Sessionless,
+    AuthenticationChallenge,
+    AuthenticationConfirmation,
 }
 
 impl EncryptedConfig {
@@ -201,7 +203,7 @@ impl Exchange {
     /// The declared session operations and `logout`, as the owner Session takes them.
     pub(crate) fn session_operations(&self) -> Vec<crate::owners::session::SessionOperation> {
         use crate::owners::session::OperationClass;
-        let declared = self.config.endpoints.session_operations.iter().map(|(name, operation)| crate::owners::session::SessionOperation { name: name.clone(), path: operation.path.clone(), class: match operation.class { EncryptedOperationClass::Login => OperationClass::Login, EncryptedOperationClass::Authenticated => OperationClass::Authenticated, EncryptedOperationClass::Sessionless => OperationClass::Sessionless } });
+        let declared = self.config.endpoints.session_operations.iter().map(|(name, operation)| crate::owners::session::SessionOperation { name: name.clone(), path: operation.path.clone(), class: match operation.class { EncryptedOperationClass::Login => OperationClass::Login, EncryptedOperationClass::Authenticated | EncryptedOperationClass::AuthenticationChallenge | EncryptedOperationClass::AuthenticationConfirmation => OperationClass::Authenticated, EncryptedOperationClass::Sessionless => OperationClass::Sessionless } });
         declared.chain(std::iter::once(crate::owners::session::SessionOperation { name: "logout".into(), path: self.config.endpoints.logout.clone(), class: OperationClass::Logout })).collect()
     }
 
