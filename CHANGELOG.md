@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Declare authentication challenge and confirmation operations and read the pending authentication phase.
+
 ## 6.55.1 - 2026-12-05
 
 ### Added

@@ -173,7 +173,7 @@ try await DB.open(
   encrypted: EncryptedConfig(origin: "https://api.example.com", serverKey: serverKey, pin: serverPin, endpoints: endpoints, protocolLabel: protocolLabel, cablePurpose: cablePurpose, cableChannel: cableChannel),
   credentials: AppCredentials(), modelsJSON: modelsJSON, path: path, uploadTaskTitle: "Uploading"
 )
-try await DB.sessionCall("otp", body: PhoneBody(phone: "+61400000000"))
+try await DB.sessionCall("otp", body: PhoneBody(phone: "+61400000000"))   // class: .authenticationChallenge
 ```
 
 ```kotlin
@@ -183,8 +183,10 @@ DBlayer.open(
   credentials = AppCredentials(context), modelsJson = modelsJSON, path = path,
   uploadNotification = UploadNotification("Uploading", "Your files are on their way", R.drawable.ic_upload),
 )
-DBlayer.sessionCall<PhoneBody, JsonElement>("otp", PhoneBody("+61400000000"))
+DBlayer.sessionCall<PhoneBody, JsonElement>("otp", PhoneBody("+61400000000"))   // class AUTHENTICATION_CHALLENGE
 ```
+
+Declare the code step as `.authenticationConfirmation` (`AUTHENTICATION_CONFIRMATION` in Kotlin). `sessionStatus().phase` is `.pendingAuthentication` (`PENDING_AUTHENTICATION`) after the challenge and `.active` after the confirmation. See [server sync](docs/server-sync.md#encrypted-session).
 
 Await `DB.open` in Swift or call suspend `DBlayer.open` from a Kotlin coroutine.
 The optional `cloud` argument defaults to `nil` in Swift and `null` in Kotlin.

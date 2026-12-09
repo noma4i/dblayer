@@ -145,6 +145,24 @@ It omits `credential` and `sequence`, stores no pending request, and does not ac
 A failed send is repeated by the library with the session retry policy, up to 40 sends and without a time limit, then the error returns to the caller.
 Bootstrap keeps its separate envelope and shares only the JWE encryption primitive.
 
+A server that confirms a sign-in in a second step declares two more classes. `authenticationChallenge` (Kotlin `AUTHENTICATION_CHALLENGE`) marks the operation that creates a credential the server has not confirmed yet. `authenticationConfirmation` (Kotlin `AUTHENTICATION_CONFIRMATION`) marks the operation that confirms it. Both send through the authenticated path.
+
+```swift
+sessionOperations: [
+  "otp": EncryptedSessionOperation(path: "/api/otp", class: .authenticationChallenge),
+  "confirm": EncryptedSessionOperation(path: "/api/confirm", class: .authenticationConfirmation)
+]
+```
+
+```kotlin
+sessionOperations = mapOf(
+    "otp" to EncryptedSessionOperation("/api/otp", EncryptedOperationClass.AUTHENTICATION_CHALLENGE),
+    "confirm" to EncryptedSessionOperation("/api/confirm", EncryptedOperationClass.AUTHENTICATION_CONFIRMATION)
+)
+```
+
+An accepted challenge commits the credential as pending. An accepted confirmation makes it active. A direct `login` starts active. A challenge on a confirmed credential keeps it confirmed. A failed call leaves the phase unchanged. The library stores the phase with the credential, so the same credential and phase come back after a restart. A persisted session without a recorded phase opens as active. The library does not navigate your app after a restart: read `sessionStatus()` and choose the screen.
+
 Only `logout` is a name the library reserves. The other names in the table, `otp`, `support`, `confirm` and `social`, are examples: the app sets its own names in `EncryptedConfig.endpoints.sessionOperations`.
 
 | Operation | Body                                                                                                                                   | Answer                                                                |
@@ -189,18 +207,26 @@ The typed `sequenceConflict` error uses `sequence conflict: source=server held_s
 
 ### Reading the session
 
-`sessionStatus()` returns the session now without network or storage access: `epoch`, `identity` and `phase`. `phase` is `none` without a session, `active` for a signed-in one (also while it resets or its storage failed) and `ending` while it ends. `identity` is the digest of the credential and is set for `active` and `ending`. Equal identities in two readings mean the same session. It is not the server session id. The call throws `NotOpen` before `open` and `Closed` after `close`.
+`sessionStatus()` returns the session now without network or storage access: `epoch`, `identity` and `phase`. `phase` is `none` without a session, `pendingAuthentication` (Kotlin `PENDING_AUTHENTICATION`) for a credential that waits for its confirmation, `active` for a signed-in or confirmed one (also while it resets or its storage failed) and `ending` while it ends. `identity` is the digest of the credential and is set for `pendingAuthentication`, `active` and `ending`. Equal identities in two readings mean the same session. It is not the server session id. The call throws `NotOpen` before `open` and `Closed` after `close`.
 
 The app keeps no sign-in flag of its own. Read the state after a stream ends with `SessionEnded` and after `sessionCall` or `sessionReset`.
 
 ```swift
 let state = try DB.sessionStatus()
-if state.phase == .active { showMain() } else { showSignIn() }
+switch state.phase {
+case .active: showMain()
+case .pendingAuthentication: showCodeEntry()
+default: showSignIn()
+}
 ```
 
 ```kotlin
 val state = DBlayer.sessionStatus()
-if (state.phase == SessionStanding.ACTIVE) showMain() else showSignIn()
+when (state.phase) {
+    SessionStanding.ACTIVE -> showMain()
+    SessionStanding.PENDING_AUTHENTICATION -> showCodeEntry()
+    else -> showSignIn()
+}
 ```
 
 ### Observing session refusals
@@ -209,6 +235,7 @@ Subscribe once after opening the database. Each authenticated API refusal emits 
 The stream includes GraphQL reads and writes, upload API calls, session calls, and authenticated cable refusals. A storage PUT failure stays with the transfer.
 The stream accepts subscribers before sign-in, follows later epochs, and ends on database close. It delivers future events only.
 Each call keeps its existing result. The app decides how to respond to an event, and server revocation keeps its existing behavior.
+A GraphQL `UNAUTHENTICATED` answer to a request sent while the credential is pending stays a call error. It emits no refusal event, because no active account signed out. Genuine revocation ends a pending or an active session.
 
 ```swift
 for await refusal in try DB.sessionRefusals() {
