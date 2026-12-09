@@ -70,7 +70,7 @@ pub struct Restoring {
 pub enum LifecyclePhase {
     NoSession { epoch: Epoch },
     Session { epoch: Epoch, identity: Identity },
-    Ending { epoch_old: Epoch, cause: Cause, next: Option<Identity>, failed: bool, erase_credential: bool, erases: Vec<Erase> },
+    Ending { epoch_old: Epoch, cause: Cause, next: Option<CredentialCommitted>, failed: bool, erase_credential: bool, erases: Vec<Erase> },
     Closing { waiting: BTreeSet<Peer>, erases: Vec<Erase>, close_replies: Vec<ReplyId>, store_closing: bool, store_closed: bool, observers_stopped: bool },
     Closed,
 }
@@ -117,7 +117,7 @@ pub enum LifecycleEffect {
 
 #[derive(Clone, Debug)]
 pub enum LifecycleInput {
-    Open { saved_epoch: Epoch, saved_generation: u64, saved_identity: Option<Identity>, saved_unowned_pending: bool, reply: Option<ReplyId> },
+    Open { saved_epoch: Epoch, saved_generation: u64, saved_identity: Option<Identity>, saved_pending_authentication: bool, saved_unowned_pending: bool, reply: Option<ReplyId> },
     CredentialCommitted(CredentialCommitted),
     SessionReset { reply: Option<ReplyId> },
     ServerEnded(ServerEnded),
@@ -207,12 +207,12 @@ impl LifecycleState {
         self.publishing.push(Publication { id, published: self.published.clone(), replies });
     }
 
-    fn set_published(&mut self, epoch: Epoch, identity: Option<Identity>, generation: u64, state: PublishedState) {
-        self.published = Published { epoch, identity, generation, state, closed: false };
+    fn set_published(&mut self, epoch: Epoch, identity: Option<Identity>, generation: u64, state: PublishedState, pending_authentication: bool) {
+        self.published = Published { epoch, identity, generation, state, pending_authentication: identity.is_some() && pending_authentication, closed: false };
     }
 
-    fn start(&mut self, epoch: Epoch, identity: Option<Identity>, generation: u64, replies: Vec<ReplyId>, fx: &mut Vec<LifecycleEffect>) {
-        self.set_published(epoch, identity, generation, settled_state(identity));
+    fn start(&mut self, epoch: Epoch, identity: Option<Identity>, generation: u64, pending_authentication: bool, replies: Vec<ReplyId>, fx: &mut Vec<LifecycleEffect>) {
+        self.set_published(epoch, identity, generation, settled_state(identity), pending_authentication);
         if identity.is_some() {
             self.restoring = Some(self.new_restoring(epoch, None));
         }
@@ -286,7 +286,7 @@ impl LifecycleState {
     }
 
     /// `Ending` entered from a state with a live epoch: `EpochEnded` · `Publish` · `ClearAccount`.
-    fn ending(&mut self, epoch: Epoch, cause: Cause, next: Option<Identity>, mut erases: Vec<Erase>, replies: Vec<ReplyId>, fx: &mut Vec<LifecycleEffect>) {
+    fn ending(&mut self, epoch: Epoch, cause: Cause, next: Option<CredentialCommitted>, mut erases: Vec<Erase>, replies: Vec<ReplyId>, fx: &mut Vec<LifecycleEffect>) {
         self.end_restoring(fx);
         self.ended(epoch);
         fx.push(LifecycleEffect::EpochEnded { epoch, cause });

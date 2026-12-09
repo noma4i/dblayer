@@ -199,7 +199,7 @@ impl Life {
     }
 
     #[cfg(test)]
-    pub fn credential_committed(&self, identity: u64) { self.wiring.to_lifecycle(LifecycleInput::CredentialCommitted(crate::owners::contract::CredentialCommitted { identity })); }
+    pub fn credential_committed(&self, identity: u64) { self.wiring.to_lifecycle(LifecycleInput::CredentialCommitted(crate::owners::contract::CredentialCommitted { identity, pending_authentication: false })); }
 
     pub fn close(&self) -> Waiter<LifeReply> {
         if self.shut.load(Ordering::SeqCst) { return self.settled(LifeReply::Closed); }

@@ -168,6 +168,7 @@ impl EffectRunner<StoreWriter> for StoreRunner {
                     saved_epoch: message.saved_epoch,
                     saved_generation: message.saved_generation,
                     saved_identity: message.saved_identity,
+                    saved_pending_authentication: message.saved_pending_authentication,
                     saved_unowned_pending: message.saved_unowned_pending,
                     reply: wiring.open_reply(),
                 });

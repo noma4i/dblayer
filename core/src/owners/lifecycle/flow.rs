@@ -4,11 +4,11 @@ impl LifecycleState {
     /// One row of the table per match arm, in table order.
     pub(super) fn run(&mut self, input: LifecycleInput, fx: &mut Vec<LifecycleEffect>) {
         match input {
-            LifecycleInput::Open { saved_epoch, saved_generation, saved_identity, saved_unowned_pending, reply } => {
+            LifecycleInput::Open { saved_epoch, saved_generation, saved_identity, saved_pending_authentication, saved_unowned_pending, reply } => {
                 self.allocated = saved_generation;
                 let epoch = saved_epoch + 1;
                 self.phase = settled(epoch, saved_identity);
-                self.set_published(epoch, saved_identity, saved_generation, settled_state(saved_identity));
+                self.set_published(epoch, saved_identity, saved_generation, settled_state(saved_identity), saved_pending_authentication);
                 self.starting = Some(Started { epoch, identity: saved_identity, generation: saved_generation });
                 if saved_identity.is_some() {
                     self.restoring = Some(self.new_restoring(epoch, reply));
@@ -34,10 +34,10 @@ impl LifecycleState {
         let generation = self.published.generation;
         let phase = std::mem::replace(&mut self.phase, LifecyclePhase::Closed);
         self.phase = match (phase, input) {
-            (LifecyclePhase::NoSession { epoch }, LifecycleInput::CredentialCommitted(CredentialCommitted { identity })) => {
+            (LifecyclePhase::NoSession { epoch }, LifecycleInput::CredentialCommitted(CredentialCommitted { identity, pending_authentication })) => {
                 self.ended(epoch);
                 fx.push(LifecycleEffect::EpochEnded { epoch, cause: Cause::SessionStarted });
-                self.start(epoch + 1, Some(identity), generation, Vec::new(), fx);
+                self.start(epoch + 1, Some(identity), generation, pending_authentication, Vec::new(), fx);
                 LifecyclePhase::Session { epoch: epoch + 1, identity }
             }
             (LifecyclePhase::NoSession { epoch }, LifecycleInput::SessionReset { reply }) => {
@@ -47,7 +47,13 @@ impl LifecycleState {
             (LifecyclePhase::NoSession { epoch }, LifecycleInput::Close { reply }) => self.closing(Vec::new(), vec![reply], Some(epoch), fx),
             (phase @ LifecyclePhase::NoSession { .. }, _) => phase,
 
-            (LifecyclePhase::Session { epoch, identity }, LifecycleInput::CredentialCommitted(CredentialCommitted { identity: other })) if other == identity => LifecyclePhase::Session { epoch, identity },
+            (LifecyclePhase::Session { epoch, identity }, LifecycleInput::CredentialCommitted(CredentialCommitted { identity: other, pending_authentication })) if other == identity => {
+                if self.published.pending_authentication != pending_authentication {
+                    self.published.pending_authentication = pending_authentication;
+                    self.publish(Vec::new(), fx);
+                }
+                LifecyclePhase::Session { epoch, identity }
+            }
             (LifecyclePhase::Session { epoch, .. }, LifecycleInput::SessionReset { reply }) => {
                 self.ending(epoch, Cause::SessionReset, None, Vec::new(), reply.into_iter().collect(), fx);
                 return;
@@ -59,11 +65,11 @@ impl LifecycleState {
             (LifecyclePhase::Session { epoch, .. }, LifecycleInput::Close { reply }) => self.closing(Vec::new(), vec![reply], Some(epoch), fx),
             (phase @ LifecyclePhase::Session { .. }, _) => phase,
 
-            (LifecyclePhase::Ending { epoch_old, cause, failed, erase_credential, mut erases, .. }, LifecycleInput::CredentialCommitted(CredentialCommitted { identity })) => {
+            (LifecyclePhase::Ending { epoch_old, cause, failed, erase_credential, mut erases, .. }, LifecycleInput::CredentialCommitted(committed)) => {
                 if failed {
                     self.erase_again(epoch_old, cause, Vec::new(), &mut erases, fx);
                 }
-                LifecyclePhase::Ending { epoch_old, cause, next: Some(identity), failed: false, erase_credential, erases }
+                LifecyclePhase::Ending { epoch_old, cause, next: Some(committed), failed: false, erase_credential, erases }
             }
             (LifecyclePhase::Ending { epoch_old, cause, failed, erase_credential, mut erases, .. }, LifecycleInput::SessionReset { reply }) => {
                 if failed {
@@ -90,11 +96,11 @@ impl LifecycleState {
                     let generation = self.published.generation.max(erase.target);
                     match next {
                         None => {
-                            self.start(epoch_old + 1, None, generation, erase.replies, fx);
+                            self.start(epoch_old + 1, None, generation, false, erase.replies, fx);
                             LifecyclePhase::NoSession { epoch: epoch_old + 1 }
                         }
-                        Some(identity) => {
-                            self.start(epoch_old + 2, Some(identity), generation, erase.replies, fx);
+                        Some(CredentialCommitted { identity, pending_authentication }) => {
+                            self.start(epoch_old + 2, Some(identity), generation, pending_authentication, erase.replies, fx);
                             LifecyclePhase::Session { epoch: epoch_old + 2, identity }
                         }
                     }

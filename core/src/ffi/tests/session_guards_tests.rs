@@ -25,7 +25,7 @@ fn life_session_status_published_table() {
         (State::NoSession, true, None, None),
     ] {
         for (identity, expected) in [(Some(19), present), (None, absent)] {
-            let published = Published { epoch: 23, identity, generation: 0, state, closed };
+            let published = Published { epoch: 23, identity, generation: 0, state, pending_authentication: false, closed };
             let result = status_of_published(&published);
             match expected {
                 Some((phase, identity)) => {

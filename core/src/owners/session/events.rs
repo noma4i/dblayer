@@ -146,13 +146,14 @@ impl SessionState {
             SessionInput::Online(_) => self.phase = phase,
             SessionInput::Snapshot { epoch, online } if epoch == self.epoch && self.current(epoch) => self.online_changed(phase, online, fx),
             SessionInput::Snapshot { .. } => self.phase = phase,
-            SessionInput::Published(Published { epoch, identity, state, .. }) => {
+            SessionInput::Published(Published { epoch, identity, state, pending_authentication, .. }) => {
                 if epoch != self.epoch && matches!(state, PublishedState::Session | PublishedState::NoSession) {
                     self.online = None;
                     fx.push(SessionEffect::SnapshotRequest { epoch });
                 }
                 self.epoch = epoch;
                 self.published = state;
+                self.published_pending = pending_authentication;
                 self.phase = phase;
                 if std::mem::take(&mut self.adopt) { self.adopt_epoch(epoch); }
                 self.answer_publication(fx, epoch, state, identity);
@@ -215,7 +216,7 @@ impl SessionState {
                 self.restore_floor = epoch + 1;
                 self.restore_error = None;
                 if is_ended(cause) {
-                    if self.after_publish.as_ref().is_some_and(|held| held.wait == PublishWait::Identity) {
+                    if self.after_publish.as_ref().is_some_and(|held| matches!(held.wait, PublishWait::Identity { .. })) {
                         if let Some(held) = self.after_publish.take() { reply(fx, held.reply, Err(SessionError::NoSession)); }
                     }
                     self.held = None;
@@ -257,7 +258,7 @@ impl SessionState {
             }
             SessionPhase::Persisting { pending, batch, writing } if pending.request_id == req_id => self.phase = SessionPhase::Persisting { pending: Self::detached(pending, fx), batch, writing },
             SessionPhase::Calling { pending, attempts, phase } if pending.request_id == req_id => self.phase = SessionPhase::Calling { pending: Self::detached(pending, fx), attempts, phase },
-            SessionPhase::Landing { pending, batch, writing, answer, identity, sequence, server_ended } if pending.request_id == req_id => self.phase = SessionPhase::Landing { pending: Self::detached(pending, fx), batch, writing, answer, identity, sequence, server_ended },
+            SessionPhase::Landing { pending, batch, writing, answer, identity, sequence, server_ended, authentication } if pending.request_id == req_id => self.phase = SessionPhase::Landing { pending: Self::detached(pending, fx), batch, writing, answer, identity, sequence, server_ended, authentication },
             SessionPhase::Blocked { pending: Some(pending), reason } if pending.request_id == req_id => self.phase = SessionPhase::Blocked { pending: Some(Self::detached(pending, fx)), reason },
             SessionPhase::Idle if !self.restored => {
                 self.released.insert(req_id);
@@ -648,14 +649,17 @@ impl SessionState {
                 self.queue.push_back(Queued::Call { operation, body, reply: id });
             }
             (SessionPhase::Calling { pending, attempts, phase }, input) => self.calling(pending, attempts, phase, input, fx),
-            (SessionPhase::Landing { pending, batch, answer, identity, sequence, server_ended, .. }, SessionInput::Committed(Committed { batch: committed, .. })) if committed == batch => {
+            (SessionPhase::Landing { pending, batch, answer, identity, sequence, server_ended, authentication, .. }, SessionInput::Committed(Committed { batch: committed, .. })) if committed == batch => {
                 self.write_settled();
-                match identity.filter(|_| answer.is_ok()) {
+                let confirmed = answer.is_ok() && authentication == Some(false) && self.published_pending;
+                let published = identity.filter(|_| answer.is_ok()).or_else(|| self.credential.as_ref().map(|credential| credential.digest).filter(|_| confirmed));
+                match published {
                     Some(digest) => {
+                        let pending_authentication = authentication.unwrap_or(false);
                         self.credential = Some(Credential { digest, sequence: pending.sequence });
-                        if let (Some(id), Ok(_)) = (pending.reply, &answer) { self.after_publish = Some(AnswerAfterPublish { reply: id, result: answer.clone(), wait: PublishWait::Identity }); }
-                        if self.restored_active == Some(pending.request_id) { if let Ok(body) = &answer { self.resume_published = Some(body.clone()); } }
-                        fx.push(SessionEffect::CredentialCommitted(CredentialCommitted { identity: digest }));
+                        if let (Some(id), Ok(_)) = (pending.reply, &answer) { self.after_publish = Some(AnswerAfterPublish { reply: id, result: answer.clone(), wait: PublishWait::Identity { pending_authentication } }); }
+                        if self.restored_active == Some(pending.request_id) { if let Ok(body) = &answer { self.resume_published = Some((body.clone(), pending_authentication)); } }
+                        fx.push(SessionEffect::CredentialCommitted(CredentialCommitted { identity: digest, pending_authentication }));
                     }
                     None if login_failed(&pending, &answer, server_ended) => {
                         self.credential = None;
@@ -682,7 +686,7 @@ impl SessionState {
                 if self.failed_batch == Some(batch) { self.report_failed(fx); }
                 self.idle(fx);
             }
-            (SessionPhase::Landing { pending, batch, writing, answer, identity, sequence, server_ended }, SessionInput::Rejected(Rejected { batch: rejected, reason })) if rejected == batch => match reason {
+            (SessionPhase::Landing { pending, batch, writing, answer, identity, sequence, server_ended, authentication }, SessionInput::Rejected(Rejected { batch: rejected, reason })) if rejected == batch => match reason {
                 RejectReason::Invalid(_) => {
                     self.write_settled();
                     let mut delivered = pending.clone();
@@ -699,13 +703,13 @@ impl SessionState {
                     self.phase = SessionPhase::Blocked { pending: Some(PendingCall { reply: None, ..delivered }), reason: Block::Invalid };
                 }
                 RejectReason::Storage(_) => {
-                    self.phase = SessionPhase::Landing { pending, batch, writing, answer, identity, sequence, server_ended };
+                    self.phase = SessionPhase::Landing { pending, batch, writing, answer, identity, sequence, server_ended, authentication };
                     self.write_refused(fx);
                 }
-                RejectReason::NoSession | RejectReason::Closed => self.phase = SessionPhase::Landing { pending, batch, writing, answer, identity, sequence, server_ended },
+                RejectReason::NoSession | RejectReason::Closed => self.phase = SessionPhase::Landing { pending, batch, writing, answer, identity, sequence, server_ended, authentication },
             },
-            (SessionPhase::Landing { pending, batch, writing: false, answer, identity, sequence, server_ended }, SessionInput::Tick) => {
-                self.land(pending, answer, identity, sequence, server_ended, fx);
+            (SessionPhase::Landing { pending, batch, writing: false, answer, identity, sequence, server_ended, authentication }, SessionInput::Tick) => {
+                self.commit_landing(pending, answer, identity, sequence, server_ended, authentication, fx);
                 if let (Some(failed), SessionPhase::Landing { batch: renewed, .. }) = (self.failed_batch, &self.phase) { if failed == batch { self.failed_batch = Some(*renewed); } }
             }
             (phase, _) => self.phase = phase,

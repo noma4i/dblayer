@@ -505,6 +505,7 @@ pub(crate) fn status_of_published(published: &crate::owners::contract::Published
         State::Closing => return Err(super::command::closed()),
         State::NoSession => (SessionStanding::None, None),
         State::Session | State::StorageFailed if published.identity.is_none() => (SessionStanding::None, None),
+        State::Session | State::StorageFailed if published.pending_authentication => (SessionStanding::PendingAuthentication, published.identity),
         State::Session | State::StorageFailed => (SessionStanding::Active, published.identity),
         State::Ending | State::EndingFailed => (SessionStanding::Ending, published.identity),
     };

@@ -12,7 +12,7 @@ impl Rig {
         let log = new_log();
         let address = det.add::<SessionCalls>("session", SessionState::new(&[], true), Recorder::<SessionCalls>::new(&log));
         let mut rig = Self { det, address, log };
-        rig.send(SessionInput::Published(Published { epoch: 3, identity: Some(4), generation: 0, state: PublishedState::Session, closed: false }));
+        rig.send(SessionInput::Published(Published { epoch: 3, identity: Some(4), generation: 0, state: PublishedState::Session, pending_authentication: false, closed: false }));
         rig.send(SessionInput::Snapshot { epoch: 3, online: true });
         rig.send(SessionInput::Open { credential: Some(Credential { digest: 4, sequence: 0 }), pending: None, dropped_pending: false, secret: SecretState::Present(4) });
         rig
@@ -170,7 +170,7 @@ fn sess_resume_login_epoch_started() {
     let batch = effects.iter().find_map(|effect| match effect { SessionEffect::CommitLanding { batch, .. } => Some(*batch), _ => None }).unwrap();
     rig.send(SessionInput::Committed(committed_at(batch, 1, &[])));
     assert!(rig.send(SessionInput::EpochEnded(EpochEnded { epoch: 3, cause: Cause::SessionStarted })).is_empty());
-    let effects = rig.send(SessionInput::Published(Published { epoch: 4, identity: Some(4), generation: 0, state: PublishedState::Session, closed: false }));
+    let effects = rig.send(SessionInput::Published(Published { epoch: 4, identity: Some(4), generation: 0, state: PublishedState::Session, pending_authentication: false, closed: false }));
     let [SessionEffect::SnapshotRequest { epoch: 4 }, SessionEffect::CommitResumeAnswer { batch, epoch: 4, answer: None }] = effects[..] else { panic!("the saved answer is removed after publication: {effects:?}") };
     assert_eq!(rig.send(SessionInput::Committed(committed_at(batch, 1, &[]))), [answer(1, Ok(Some("{}".into())))]);
 }
@@ -212,7 +212,7 @@ fn sess_prop_resume_once() {
     let batch = response.iter().find_map(|effect| match effect { SessionEffect::CommitLanding { batch, sequence: Some(1), .. } => Some(*batch), _ => None }).unwrap();
     let committed = rig.send(SessionInput::Committed(committed_at(batch, 1, &[])));
     assert!(!committed.iter().any(|effect| matches!(effect, SessionEffect::HttpRequest { .. } | SessionEffect::Reply { .. })));
-    let published = rig.send(SessionInput::Published(Published { epoch: 3, identity: Some(4), generation: 0, state: PublishedState::Session, closed: false }));
+    let published = rig.send(SessionInput::Published(Published { epoch: 3, identity: Some(4), generation: 0, state: PublishedState::Session, pending_authentication: false, closed: false }));
     assert!(!published.iter().any(|effect| matches!(effect, SessionEffect::HttpRequest { .. } | SessionEffect::Reply { .. })));
     assert_eq!(rig.take_answer(1), [answer(1, Ok(Some("{\"ok\":true}".into())))]);
     assert_eq!(rig.send(ask_answer(2)), [answer(2, Ok(None))]);
@@ -233,7 +233,7 @@ fn sess_wait_resume() {
     let response = rig.send(SessionInput::Response { request_id: 11, attempt_id: attempt, body: "{\"ok\":true}".into(), sequence: Some(1), refusal: None, kind: crate::transport::AnswerKind::Answered { sequence: Some(1) } });
     let batch = response.iter().find_map(|effect| match effect { SessionEffect::CommitLanding { batch, .. } => Some(*batch), _ => None }).unwrap();
     let committed = rig.send(SessionInput::Committed(committed_at(batch, 1, &[])));
-    let published = rig.send(SessionInput::Published(Published { epoch: 3, identity: Some(4), generation: 0, state: PublishedState::Session, closed: false }));
+    let published = rig.send(SessionInput::Published(Published { epoch: 3, identity: Some(4), generation: 0, state: PublishedState::Session, pending_authentication: false, closed: false }));
     assert_eq!(committed.into_iter().chain(published).filter(|effect| matches!(effect, SessionEffect::ResumeReply { .. })).collect::<Vec<_>>(), [answer(1, Ok(Some("{\"ok\":true}".into()))), answer(2, Ok(None))], "the first consumer gets the body");
 
     let mut refused = Rig::new();

@@ -7,7 +7,7 @@ impl SessionState {
     }
 
     pub fn with_operations(operations: Vec<SessionOperation>, online: Option<bool>) -> Self {
-        Self { phase: SessionPhase::Idle, credential: None, answer_kind: None, queue: VecDeque::new(), online, epoch: 0, published: PublishedState::Session, after_publish: None, external_revoked: Default::default(), restored_direct: None, restored_detached: None, restored_transfer: None, released: BTreeSet::new(), restored: false, restored_active: None, restored_answer: None, resume_taking: None, resume_saving: None, resume_landing_saved: false, restore_error: None, resume_waiters: Vec::new(), resume_published: None, resume_clearing: None, failed_batch: None, write_failures: 0, write_session: None, detach_error: None, operations, actions: Default::default(), next_batch: 1, next_attempt: 1, next_secret: 1, restore_ready: false, restore_floor: 0, adopt: false, held: None }
+        Self { phase: SessionPhase::Idle, credential: None, answer_kind: None, queue: VecDeque::new(), online, epoch: 0, published: PublishedState::Session, published_pending: false, after_publish: None, external_revoked: Default::default(), restored_direct: None, restored_detached: None, restored_transfer: None, released: BTreeSet::new(), restored: false, restored_active: None, restored_answer: None, resume_taking: None, resume_saving: None, resume_landing_saved: false, restore_error: None, resume_waiters: Vec::new(), resume_published: None, resume_clearing: None, failed_batch: None, write_failures: 0, write_session: None, detach_error: None, operations, actions: Default::default(), next_batch: 1, next_attempt: 1, next_secret: 1, restore_ready: false, restore_floor: 0, adopt: false, held: None }
     }
 
     pub fn with_actions(mut self, actions: std::collections::HashMap<String, AuthenticationAction>) -> Self {
@@ -273,20 +273,26 @@ impl SessionState {
     }
 
     pub(super) fn land(&mut self, pending: PendingCall, answer: SessionAnswer, identity: Option<Digest>, sequence: Option<u64>, server_ended: bool, fx: &mut Vec<SessionEffect>) {
-        let batch = self.batch();
-        let record = pending.author.map(|_| (pending.request_id, answer.clone()));
         let erase_session = server_ended || login_failed(&pending, &answer, server_ended);
-        self.resume_landing_saved = self.restored_active == Some(pending.request_id) && (self.resume_waiters.is_empty() || pending.class == OperationClass::Login) && !server_ended;
-        let resume_answer = self.resume_landing_saved.then(|| answer.clone());
-        let login_body = (pending.class == OperationClass::Login && identity.is_some() && sequence.is_some() && !erase_session).then(|| answer.as_ref().ok().cloned()).flatten();
         let accepted = answer.is_ok() && sequence == Some(pending.sequence) && !erase_session && pending.author.is_none() && pending.owner.is_none();
         let authentication = match self.actions.get(&pending.path) {
             Some(AuthenticationAction::Challenge) if accepted && pending.class == OperationClass::Login && identity.is_some() => Some(true),
             Some(AuthenticationAction::Confirmation) if accepted && (identity.is_some() || self.credential.is_some()) => Some(false),
             _ => None,
         };
+        self.commit_landing(pending, answer, identity, sequence, server_ended, authentication, fx);
+    }
+
+    /// The landing write of an answer; a repeat after a refused write carries the same `authentication`.
+    pub(super) fn commit_landing(&mut self, pending: PendingCall, answer: SessionAnswer, identity: Option<Digest>, sequence: Option<u64>, server_ended: bool, authentication: Option<bool>, fx: &mut Vec<SessionEffect>) {
+        let batch = self.batch();
+        let record = pending.author.map(|_| (pending.request_id, answer.clone()));
+        let erase_session = server_ended || login_failed(&pending, &answer, server_ended);
+        self.resume_landing_saved = self.restored_active == Some(pending.request_id) && (self.resume_waiters.is_empty() || pending.class == OperationClass::Login) && !server_ended;
+        let resume_answer = self.resume_landing_saved.then(|| answer.clone());
+        let login_body = (pending.class == OperationClass::Login && identity.is_some() && sequence.is_some() && !erase_session).then(|| answer.as_ref().ok().cloned()).flatten();
         fx.push(SessionEffect::CommitLanding { batch, request_id: pending.request_id, epoch: pending.epoch, digest: identity, sequence, answer: record, resume_answer, login_body, authentication, erase_session, end_journal: server_ended && pending.class != OperationClass::Login });
-        self.phase = SessionPhase::Landing { pending, batch, writing: true, answer, identity, sequence, server_ended };
+        self.phase = SessionPhase::Landing { pending, batch, writing: true, answer, identity, sequence, server_ended, authentication };
     }
 
     /// The store refused the write of the pair or the landing with `Storage`: the same write repeats on the `Tick` of this timer.
@@ -319,20 +325,20 @@ impl SessionState {
     }
 
     pub(super) fn answer_publication(&mut self, fx: &mut Vec<SessionEffect>, epoch: Epoch, state: PublishedState, identity: Option<Digest>) {
-        if let Some(body) = self.resume_published.take() {
+        if let Some((body, pending)) = self.resume_published.take() {
             let digest = self.credential.as_ref().map(|credential| credential.digest);
-            if state == PublishedState::Session && identity.is_some() && identity == digest { self.deliver_resume(Ok(body), fx); }
+            if state == PublishedState::Session && identity.is_some() && identity == digest && self.published_pending == pending { self.deliver_resume(Ok(body), fx); }
             else if matches!(state, PublishedState::StorageFailed | PublishedState::EndingFailed) { self.deliver_local_resume(SessionError::Storage("the session could not be saved".into()), fx); }
             else if state == PublishedState::Ending { self.deliver_local_resume(SessionError::NoSession, fx); }
-            else { self.resume_published = Some(body); }
+            else { self.resume_published = Some((body, pending)); }
         }
         let Some(held) = self.after_publish.take() else { return };
         let digest = self.credential.as_ref().map(|credential| credential.digest);
         let failed = matches!(state, PublishedState::StorageFailed | PublishedState::EndingFailed);
         match held.wait {
             _ if failed => reply(fx, held.reply, Err(SessionError::Storage("the session could not be saved".into()))),
-            PublishWait::Identity if state == PublishedState::Session && identity.is_some() && identity == digest => reply(fx, held.reply, held.result),
-            PublishWait::Identity if state == PublishedState::Ending => reply(fx, held.reply, Err(SessionError::NoSession)),
+            PublishWait::Identity { pending_authentication } if state == PublishedState::Session && identity.is_some() && identity == digest && self.published_pending == pending_authentication => reply(fx, held.reply, held.result),
+            PublishWait::Identity { .. } if state == PublishedState::Ending => reply(fx, held.reply, Err(SessionError::NoSession)),
             PublishWait::EpochAfter(ended) if matches!(state, PublishedState::Session | PublishedState::NoSession) && epoch > ended => reply(fx, held.reply, held.result),
             _ => self.after_publish = Some(held),
         }

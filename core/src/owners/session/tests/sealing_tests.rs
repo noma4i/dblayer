@@ -8,7 +8,7 @@ fn step(state: &mut SessionState, input: SessionInput) -> Vec<SessionEffect> {
 
 fn setup() -> SessionState {
     let mut state = SessionState::with_operations(vec![SessionOperation { name: "read".into(), path: "/read".into(), class: OperationClass::Authenticated }], Some(true));
-    step(&mut state, SessionInput::Published(Published { epoch: 3, identity: Some(4), generation: 0, state: PublishedState::Session, closed: false }));
+    step(&mut state, SessionInput::Published(Published { epoch: 3, identity: Some(4), generation: 0, state: PublishedState::Session, pending_authentication: false, closed: false }));
     step(&mut state, SessionInput::Open { credential: Some(Credential { digest: 4, sequence: 7 }), pending: None, dropped_pending: false, secret: SecretState::Present(4) });
     state
 }

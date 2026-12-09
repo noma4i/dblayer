@@ -197,7 +197,7 @@ pub enum SessionPhase {
     SecretUnavailable { error: String, read: Option<SecretOpId> },
     Persisting { pending: PendingCall, batch: BatchId, writing: bool },
     Calling { pending: PendingCall, attempts: u64, phase: AttemptPhase },
-    Landing { pending: PendingCall, batch: BatchId, writing: bool, answer: SessionAnswer, identity: Option<Digest>, sequence: Option<u64>, server_ended: bool },
+    Landing { pending: PendingCall, batch: BatchId, writing: bool, answer: SessionAnswer, identity: Option<Digest>, sequence: Option<u64>, server_ended: bool, authentication: Option<bool> },
     Blocked { pending: Option<PendingCall>, reason: Block },
     Closed,
 }
@@ -289,10 +289,10 @@ pub enum SessionInput {
     Closing,
 }
 
-/// What the answer of a call waits for: the publication that confirms the new credential, or the first epoch after the one the answer ended.
+/// What the answer of a call waits for: the publication that confirms the credential and its phase, or the first epoch after the one the answer ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PublishWait {
-    Identity,
+    Identity { pending_authentication: bool },
     EpochAfter(Epoch),
 }
 
@@ -310,6 +310,7 @@ pub struct SessionState {
     online: Option<bool>,
     epoch: Epoch,
     published: PublishedState,
+    published_pending: bool,
     after_publish: Option<AnswerAfterPublish>,
     external_revoked: std::collections::BTreeMap<BatchId, Epoch>,
     restored_direct: Option<PendingCall>,
@@ -324,7 +325,7 @@ pub struct SessionState {
     resume_landing_saved: bool,
     restore_error: Option<String>,
     resume_waiters: Vec<ReplyId>,
-    resume_published: Option<String>,
+    resume_published: Option<(String, bool)>,
     resume_clearing: Option<SessionAnswer>,
     failed_batch: Option<BatchId>,
     /// `Storage` refusals in a row of the pair or the landing write: any other outcome of the write resets it.

@@ -236,24 +236,26 @@ pub enum PublishedState {
     Closing,
 }
 
-/// `Published{epoch, identity, generation, state, closed}`: Lifecycle to Store and Session.
+/// `Published{epoch, identity, generation, state, pending_authentication, closed}`: Lifecycle to Store and Session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Published {
     pub epoch: Epoch,
     pub identity: Option<u64>,
     pub generation: u64,
     pub state: PublishedState,
+    pub pending_authentication: bool,
     pub closed: bool,
 }
 
 impl Published {
-    pub fn initial() -> Self { Self { epoch: 0, identity: None, generation: 0, state: PublishedState::NoSession, closed: false } }
+    pub fn initial() -> Self { Self { epoch: 0, identity: None, generation: 0, state: PublishedState::NoSession, pending_authentication: false, closed: false } }
 }
 
-/// `CredentialCommitted(identity)`: Session to Lifecycle.
+/// `CredentialCommitted{identity, pending_authentication}`: Session to Lifecycle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CredentialCommitted {
     pub identity: u64,
+    pub pending_authentication: bool,
 }
 
 /// `ServerEnded{epoch}`: Session to Lifecycle, the server answered `Revoked`.

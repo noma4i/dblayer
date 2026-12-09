@@ -242,7 +242,7 @@ impl Twin {
             Input::Tick => SessionInput::Tick,
             Input::Online(online) => SessionInput::Online(Online(online)),
             Input::Snapshot { epoch, online } => SessionInput::Snapshot { epoch, online },
-            Input::Published { epoch, identity, state } => SessionInput::Published(Published { epoch, identity, generation: 0, state: published_state(state), closed: false }),
+            Input::Published { epoch, identity, state } => SessionInput::Published(Published { epoch, identity, generation: 0, state: published_state(state), pending_authentication: false, closed: false }),
             Input::EpochEnded { epoch, cause: c } => SessionInput::EpochEnded(EpochEnded { epoch, cause: cause(c) }),
             Input::Closing => SessionInput::Closing,
         };

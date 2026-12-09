@@ -23,7 +23,7 @@ pub(super) fn login_refused(rig: &mut Rig, attempt: u64) -> Vec<SessionEffect> {
 }
 
 pub(super) fn publish(rig: &mut Rig, state: PublishedState) -> Vec<SessionEffect> {
-    rig.send(SessionInput::Published(Published { epoch: 3, identity: Some(4), generation: 0, state, closed: false }))
+    rig.send(SessionInput::Published(Published { epoch: 3, identity: Some(4), generation: 0, state, pending_authentication: false, closed: false }))
 }
 
 pub(super) fn http_failure() -> SessionError { SessionError::Http { status: 0 } }
@@ -46,7 +46,7 @@ fn sess_landing_restored_login() {
     let landing = rig.send(SessionInput::Response { request_id: 11, attempt_id: attempt, body: "{}".into(), sequence: Some(1), refusal: None, kind: crate::transport::AnswerKind::Answered { sequence: Some(1) } });
     assert!(landing.iter().any(|effect| matches!(effect, SessionEffect::CommitLanding { resume_answer: Some(Ok(body)), .. } if body == "{}")), "{landing:?}");
     let effects = commit_landing(&mut rig, &landing);
-    assert_eq!(effects, [SessionEffect::CredentialCommitted(crate::owners::contract::CredentialCommitted { identity: 4 })], "no answer before the publication");
+    assert_eq!(effects, [SessionEffect::CredentialCommitted(crate::owners::contract::CredentialCommitted { identity: 4, pending_authentication: false })], "no answer before the publication");
     let state = rig.det.state(rig.address).unwrap();
     assert_eq!((state.credential().map(|credential| (credential.digest, credential.sequence)), state.awaiting_publication()), (Some((4, 1)), None));
     let effects = publish(&mut rig, PublishedState::Session);

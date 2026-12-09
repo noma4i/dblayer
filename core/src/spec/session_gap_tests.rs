@@ -25,7 +25,7 @@ fn sess_epoch_ended_kept() {
             let log = new_log();
             let operations = vec![SessionOperation { name: "login".into(), path: "/login".into(), class: OperationClass::Login }];
             let address = det.add::<SessionCalls>("session", SessionState::with_operations(operations, Some(true)), Recorder::<SessionCalls>::new(&log));
-            send(&mut det, address, &log, SessionInput::Published(Published { epoch: 3, identity: None, generation: 0, state: PublishedState::Session, closed: false }));
+            send(&mut det, address, &log, SessionInput::Published(Published { epoch: 3, identity: None, generation: 0, state: PublishedState::Session, pending_authentication: false, closed: false }));
             send(&mut det, address, &log, SessionInput::Snapshot { epoch: 3, online: true });
             let credential = (phase >= 2).then_some(Credential { digest: 4, sequence: 0 });
             let secret = if credential.is_some() { SecretState::Present(4) } else { SecretState::Missing };
@@ -57,7 +57,7 @@ fn sess_generating_other() {
         let log = new_log();
         let operations = vec![SessionOperation { name: "login".into(), path: "/login".into(), class: OperationClass::Login }];
         let address = det.add::<SessionCalls>("session", SessionState::with_operations(operations, Some(true)), Recorder::<SessionCalls>::new(&log));
-        let published = Published { epoch: 3, identity: None, generation: 0, state: PublishedState::Session, closed: false };
+        let published = Published { epoch: 3, identity: None, generation: 0, state: PublishedState::Session, pending_authentication: false, closed: false };
         send(&mut det, address, &log, SessionInput::Published(published.clone()));
         send(&mut det, address, &log, SessionInput::Snapshot { epoch: 3, online: true });
         send(&mut det, address, &log, SessionInput::Open { credential: None, pending: None, dropped_pending: false, secret: SecretState::Missing });
@@ -88,7 +88,7 @@ fn calling_error(too_large: Option<(u64, u64)>, security: Option<(crate::transpo
         let log = new_log();
         let operations = vec![SessionOperation { name: "read".into(), path: "/read".into(), class: OperationClass::Authenticated }];
         let address = det.add::<SessionCalls>("session", SessionState::with_operations(operations, Some(true)), Recorder::<SessionCalls>::new(&log));
-        send(&mut det, address, &log, SessionInput::Published(Published { epoch: 3, identity: Some(4), generation: 0, state: PublishedState::Session, closed: false }));
+        send(&mut det, address, &log, SessionInput::Published(Published { epoch: 3, identity: Some(4), generation: 0, state: PublishedState::Session, pending_authentication: false, closed: false }));
         send(&mut det, address, &log, SessionInput::Snapshot { epoch: 3, online: true });
         send(&mut det, address, &log, SessionInput::Open { credential: Some(Credential { digest: 4, sequence: 0 }), pending: None, dropped_pending: false, secret: SecretState::Present(4) });
         let input = if author { SessionInput::Mutate { author: 7, owner: None, req_id: 11, epoch: 3, path: "/graphql".into(), body: "{}".into(), purpose: 0 } } else { SessionInput::SessionCall { operation: "read".into(), body: "{}".into(), reply: 1 } };
@@ -143,7 +143,7 @@ fn http_failure_reports_after_its_answer_is_committed() {
     let mut det = DetScheduler::new(2);
     let log = new_log();
     let address = det.add::<SessionCalls>("session", SessionState::new(&[], true), Recorder::<SessionCalls>::new(&log));
-    send(&mut det, address, &log, SessionInput::Published(Published { epoch: 3, identity: Some(4), generation: 0, state: PublishedState::Session, closed: false }));
+    send(&mut det, address, &log, SessionInput::Published(Published { epoch: 3, identity: Some(4), generation: 0, state: PublishedState::Session, pending_authentication: false, closed: false }));
     send(&mut det, address, &log, SessionInput::Snapshot { epoch: 3, online: true });
     send(&mut det, address, &log, SessionInput::Open { credential: Some(Credential { digest: 4, sequence: 0 }), pending: None, dropped_pending: false, secret: SecretState::Present(4) });
     let effects = send(&mut det, address, &log, SessionInput::Mutate { author: 7, owner: None, req_id: 11, epoch: 3, path: "/graphql".into(), body: "{}".into(), purpose: 0 });
@@ -169,10 +169,10 @@ fn sess_prop_login_and_lifecycle_ending_orders() {
             let ops = vec![SessionOperation { name: "login".into(), path: "/login".into(), class: OperationClass::Login }];
             let session = det.add::<SessionCalls>("session", SessionState::with_operations(ops, Some(true)), Recorder::<SessionCalls>::new(&session_log));
             let life = det.add::<Lifecycle>("lifecycle", LifecycleState::new(), Recorder::<Lifecycle>::new(&life_log));
-            det.post(life, EpochStamp::Control, LifecycleInput::Open { saved_epoch: 2, saved_generation: 0, saved_identity: Some(4), saved_unowned_pending: false, reply: None });
+            det.post(life, EpochStamp::Control, LifecycleInput::Open { saved_epoch: 2, saved_generation: 0, saved_identity: Some(4), saved_pending_authentication: false, saved_unowned_pending: false, reply: None });
             det.run_until_quiet(100).unwrap();
             take(&life_log);
-            send(&mut det, session, &session_log, SessionInput::Published(Published { epoch: 3, identity: Some(4), generation: 0, state: PublishedState::Session, closed: false }));
+            send(&mut det, session, &session_log, SessionInput::Published(Published { epoch: 3, identity: Some(4), generation: 0, state: PublishedState::Session, pending_authentication: false, closed: false }));
             send(&mut det, session, &session_log, SessionInput::Snapshot { epoch: 3, online: true });
             send(&mut det, session, &session_log, SessionInput::Open { credential: Some(Credential { digest: 4, sequence: 0 }), pending: None, dropped_pending: false, secret: SecretState::Present(4) });
             det.post(life, EpochStamp::Control, LifecycleInput::SessionReset { reply: Some(9) });
@@ -184,7 +184,7 @@ fn sess_prop_login_and_lifecycle_ending_orders() {
             for action in order {
                 let input = match action {
                     0 => SessionInput::EpochEnded(EpochEnded { epoch: 3, cause: Cause::SessionReset }),
-                    1 => SessionInput::Published(Published { epoch: 3, identity: Some(4), generation: 0, state: PublishedState::Ending, closed: false }),
+                    1 => SessionInput::Published(Published { epoch: 3, identity: Some(4), generation: 0, state: PublishedState::Ending, pending_authentication: false, closed: false }),
                     _ => SessionInput::SessionCall { operation: "login".into(), body: "{}".into(), reply: 1 },
                 };
                 outputs.extend(send(&mut det, session, &session_log, input));
@@ -203,7 +203,7 @@ fn sess_prop_login_and_lifecycle_ending_orders() {
             det.run_until_quiet(100).unwrap();
             take(&life_log);
             if failed {
-                outputs.extend(send(&mut det, session, &session_log, SessionInput::Published(Published { epoch: 3, identity: Some(4), generation: 0, state: PublishedState::EndingFailed, closed: false })));
+                outputs.extend(send(&mut det, session, &session_log, SessionInput::Published(Published { epoch: 3, identity: Some(4), generation: 0, state: PublishedState::EndingFailed, pending_authentication: false, closed: false })));
             }
             assert!(!outputs.iter().any(|effect| matches!(effect, SessionEffect::CredentialCommitted(_))), "{order:?}, failed={failed}: {outputs:?}");
         }
@@ -217,7 +217,7 @@ fn sess_prop_login_between_epoch_end_and_ending() {
         let log = new_log();
         let ops = vec![SessionOperation { name: "login".into(), path: "/login".into(), class: OperationClass::Login }];
         let session = det.add::<SessionCalls>("session", SessionState::with_operations(ops, Some(true)), Recorder::<SessionCalls>::new(&log));
-        let published = Published { epoch: 3, identity: Some(4), generation: 0, state: PublishedState::Session, closed: false };
+        let published = Published { epoch: 3, identity: Some(4), generation: 0, state: PublishedState::Session, pending_authentication: false, closed: false };
         send(&mut det, session, &log, SessionInput::Published(published.clone()));
         send(&mut det, session, &log, SessionInput::Snapshot { epoch: 3, online: true });
         send(&mut det, session, &log, SessionInput::Open { credential: Some(Credential { digest: 4, sequence: 0 }), pending: None, dropped_pending: false, secret: SecretState::Present(4) });

@@ -306,8 +306,8 @@ pub(crate) fn identity_of(digest: &str) -> Option<u64> {
 }
 
 impl Store {
-    /// `saved_epoch`, `saved_generation` and the identity of the stored session, read at open.
-    pub(crate) fn saved(&self) -> Result<(u64, u64, Option<u64>), StoreError> {
+    /// `saved_epoch`, `saved_generation`, the identity of the stored session and its authentication phase, read at open.
+    pub(crate) fn saved(&self) -> Result<(u64, u64, Option<u64>, bool), StoreError> {
         let inner = self.lock();
         let read = |key: &str| -> Result<u64, StoreError> {
             match crate::store::ddl::manifest_read(&inner.connection, key)? {
@@ -315,8 +315,10 @@ impl Store {
                 Some(value) => value.parse().map_err(|_| StoreError::CorruptManifest(format!("{key} = {value:?} is not a u64"))),
             }
         };
-        let identity = crate::store::session_state::session(&inner.connection)?.filter(|session| session.sequence > 0).and_then(|session| identity_of(&session.credential_digest));
-        Ok((read(SAVED_EPOCH_KEY)?, read(SAVED_GENERATION_KEY)?, identity))
+        let session = crate::store::session_state::session(&inner.connection)?.filter(|session| session.sequence > 0);
+        let identity = session.as_ref().and_then(|session| identity_of(&session.credential_digest));
+        let pending_authentication = identity.is_some() && session.is_some_and(|session| session.pending_authentication);
+        Ok((read(SAVED_EPOCH_KEY)?, read(SAVED_GENERATION_KEY)?, identity, pending_authentication))
     }
 
     /// The effect `SavePublished`.

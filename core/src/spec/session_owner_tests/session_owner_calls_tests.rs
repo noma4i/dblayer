@@ -187,7 +187,7 @@ fn sess_idle_mutate_stale() {
 fn sess_idle_mutate_closed() {
     for closed in [false, true] {
         let mut twin = Twin::new();
-        let published = Published { epoch: EPOCH, identity: None, generation: 0, state: PublishedState::Closing, closed };
+        let published = Published { epoch: EPOCH, identity: None, generation: 0, state: PublishedState::Closing, pending_authentication: false, closed };
         twin.det.post(twin.addr, EpochStamp::Control, SessionInput::Published(published));
         twin.det.post(twin.addr, EpochStamp::Control, SessionInput::Mutate { author: 7, owner: None, req_id: 11, epoch: EPOCH + 1, path: OTP.into(), body: "{}".into(), purpose: 0 });
         twin.det.run_until_quiet(100).unwrap();

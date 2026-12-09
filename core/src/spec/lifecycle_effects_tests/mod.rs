@@ -35,7 +35,7 @@ impl Twin {
         let log = new_log();
         let addr = det.add::<Lifecycle>("lifecycle", LifecycleState::new(), Recorder::<Lifecycle>::new(&log));
         let mut twin = Self { det, addr, log, history: Vec::new(), steps: Vec::new() };
-        twin.feed(LifecycleInput::Open { saved_epoch, saved_generation, saved_identity, saved_unowned_pending, reply });
+        twin.feed(LifecycleInput::Open { saved_epoch, saved_generation, saved_identity, saved_pending_authentication: false, saved_unowned_pending, reply });
         twin
     }
 
@@ -98,7 +98,7 @@ impl Twin {
     }
 }
 
-pub(super) fn credential(identity: u64) -> LifecycleInput { LifecycleInput::CredentialCommitted(CredentialCommitted { identity }) }
+pub(super) fn credential(identity: u64) -> LifecycleInput { LifecycleInput::CredentialCommitted(CredentialCommitted { identity, pending_authentication: false }) }
 pub(super) fn reset(reply: u64) -> LifecycleInput { LifecycleInput::SessionReset { reply: Some(reply) } }
 pub(super) fn close(reply: u64) -> LifecycleInput { LifecycleInput::Close { reply } }
 pub(super) fn server_ended(epoch: u64) -> LifecycleInput { LifecycleInput::ServerEnded(ServerEnded { epoch }) }
@@ -134,7 +134,7 @@ pub(super) fn closing_session() -> Twin {
     twin
 }
 
-fn published_of(epoch: u64, identity: Option<u64>, generation: u64, state: PublishedState) -> Published { Published { epoch, identity, generation, state, closed: false } }
+fn published_of(epoch: u64, identity: Option<u64>, generation: u64, state: PublishedState) -> Published { Published { epoch, identity, generation, state, pending_authentication: false, closed: false } }
 
 #[test]
 fn life_open_no_session() {

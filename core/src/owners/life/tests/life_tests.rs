@@ -78,7 +78,7 @@ async fn life_open_no_session_saves_the_epoch() {
     drop(life);
     drop(db);
     let reopened = open(&path);
-    assert_eq!(reopened.saved().unwrap(), (1, 0, None), "Published was saved by the Store executor");
+    assert_eq!(reopened.saved().unwrap(), (1, 0, None, false), "Published was saved by the Store executor");
 }
 
 /// P-LIFE-05: after `close` and `shutdown` no owner thread of the database runs.

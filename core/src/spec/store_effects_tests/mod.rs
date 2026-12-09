@@ -179,7 +179,7 @@ impl Twin {
         match request.clone() {
             Request::Commit { id, batch } => StoreInput::Commit(StoreBatch { author: BatchAuthor::Outbox, id, stamp: EpochStamp::Epoch(batch.epoch), rows: batch.rows, intents: batch.intents, credential: None, ops: Vec::new() }),
             Request::ClearAccount { epoch_old, cause, generation_new, erase_id } => StoreInput::ClearAccount { epoch_old, cause, generation_new, erase_id },
-            Request::Published { publication_id, epoch, generation, active } => StoreInput::Published { publication_id, published: Published { epoch, identity: None, generation, state: if active { PublishedState::Session } else { PublishedState::Ending }, closed: false } },
+            Request::Published { publication_id, epoch, generation, active } => StoreInput::Published { publication_id, published: Published { epoch, identity: None, generation, state: if active { PublishedState::Session } else { PublishedState::Ending }, pending_authentication: false, closed: false } },
             Request::EpochEnded { epoch } => StoreInput::EpochEnded(EpochEnded { epoch, cause: Cause::SessionReset }),
             Request::ReadIntents { epoch } => StoreInput::ReadIntents { epoch },
             Request::Close => StoreInput::Close,
@@ -240,11 +240,11 @@ impl Twin {
         let (saved_epoch, saved_generation, saved_identity) = saved;
         let input = match found {
             Boot::New => BootFound::Fresh,
-            Boot::Same => BootFound::Same { saved_epoch, saved_generation, saved_identity, saved_unowned_pending: pending, revision },
-            Boot::ChangedModels => BootFound::ChangedModels { saved_epoch, saved_generation, saved_identity, saved_unowned_pending: pending, revision },
-            Boot::LocalModelChanged => BootFound::LocalModelChanged { saved_epoch, saved_generation, saved_identity, saved_unowned_pending: pending, revision },
+            Boot::Same => BootFound::Same { saved_epoch, saved_generation, saved_identity, saved_pending_authentication: false, saved_unowned_pending: pending, revision },
+            Boot::ChangedModels => BootFound::ChangedModels { saved_epoch, saved_generation, saved_identity, saved_pending_authentication: false, saved_unowned_pending: pending, revision },
+            Boot::LocalModelChanged => BootFound::LocalModelChanged { saved_epoch, saved_generation, saved_identity, saved_pending_authentication: false, saved_unowned_pending: pending, revision },
             Boot::CorruptManifest => BootFound::CorruptManifest(DISK.into()),
-            Boot::FormatChange => BootFound::FormatChange { saved_epoch, saved_generation, saved_identity, saved_unowned_pending: pending, revision },
+            Boot::FormatChange => BootFound::FormatChange { saved_epoch, saved_generation, saved_identity, saved_pending_authentication: false, saved_unowned_pending: pending, revision },
             Boot::SqliteError => BootFound::SqliteError(DISK.into()),
         };
         let raw = self.send(StoreInput::Boot(input));
