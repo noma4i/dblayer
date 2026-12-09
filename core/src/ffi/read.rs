@@ -486,6 +486,7 @@ pub enum SessionStanding {
     None,
     Active,
     Ending,
+    PendingAuthentication,
 }
 
 /// The session of the database: its epoch, the identity of its credential (equal readings mean the same session, not a server id) and its phase.
