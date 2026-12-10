@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 6.56.1 - 2026-12-11
+
+### Changed
+
+- Prepare entity subscriptions off the caller thread.
 
 ### Fixed
 
