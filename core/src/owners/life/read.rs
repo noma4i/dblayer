@@ -247,6 +247,11 @@ impl super::Life {
         self.wiring.to_deliveries(DeliveryInput::Open { stream, view, epoch, identity, valid, revision, deferred });
     }
 
+    pub fn open_entity_stream(&self, stream: StreamId, prepare: crate::owners::read::deliveries::EntityPreparation, epoch: Epoch, revision: i64) {
+        let identity = self.published().identity.is_some();
+        self.wiring.to_deliveries(DeliveryInput::OpenEntity { stream, prepare, epoch, identity, revision });
+    }
+
     /// The next value of a stream: the answer comes with the next value of the journal.
     pub fn pull(&self, stream: StreamId, reader: u64) -> Waiter<PullAnswer> {
         let waiter = self.wiring.pulls.register(Epoch::MAX);

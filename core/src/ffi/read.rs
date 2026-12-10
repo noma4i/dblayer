@@ -403,6 +403,31 @@ fn fetch_of(fetch: ReadFetch) -> Fetch {
     }
 }
 
+fn entity_view(db: &crate::store::Store, model: &str, id: &str, fetch: ReadFetch, read: bool) -> Result<(View, Vec<(String, String)>), DbError> {
+    let fetch = fetch_of(fetch);
+    let spec = db.spec(model)?;
+    let node = if fetch == Fetch::Never { followed_read(spec) } else { node_read(spec) };
+    if fetch != Fetch::Never && node.is_none() {
+        return Err(DbError::Invalid { detail: format!("{model} declares no node read to fetch from") });
+    }
+    let row = crate::identity::RowId::new(id).map_err(|error| DbError::Invalid { detail: error.to_string() })?;
+    let row = if read { db.resolve(model, &row)? } else { row };
+    let id = row.as_str();
+    let waits = row.is_temp() && fetch != Fetch::Never;
+    let follows = fetch == Fetch::Never && !row.is_temp() && !spec.is_local() && node.is_some();
+    let remote = (fetch != Fetch::Never || follows) && !waits;
+    let params = serde_json::Map::from_iter([(crate::schema::NODE_PARAM.to_string(), serde_json::Value::String(id.to_string()))]);
+    let window = match node {
+        Some(relation) if remote => WindowKey::relation(model, &relation.name, &params),
+        _ => WindowKey { model: model.to_string(), name: String::new() },
+    };
+    let scoped = match node {
+        Some(relation) if remote => crate::owners::read::scoped_channels(spec, &relation.name, &params).into(),
+        _ => Default::default(),
+    };
+    Ok((View { kind: Kind::Entity { fetch }, model: model.to_string(), tables: read_tables(db, model), local: spec.is_local(), remote, live: remote && spec.is_live(), scoped, reload: false, window, subject: id.to_string(), node: node_relation(spec), wants: db.dependency_models(model), deferred_rows: Vec::new(), query: None }, if waits || (!read && row.is_temp()) { vec![(model.to_string(), id.to_string())] } else { Vec::new() }))
+}
+
 impl Database {
     /// The view of a request: what the owner reads, and the window it watches.
     fn view_of(&self, request: &ReadRequest) -> Result<View, DbError> {
@@ -419,9 +444,9 @@ impl Database {
     }
 
     /// The stream waits for the swap of `waiting`: `rebind` builds its view again from the same request.
-    fn deferred_of(&self, request: &ReadRequest, waiting: Vec<(String, String)>) -> Option<crate::owners::read::deliveries::Deferred> {
+    fn deferred_of(me: Weak<Database>, request: &ReadRequest, waiting: Vec<(String, String)>) -> Option<crate::owners::read::deliveries::Deferred> {
         if waiting.is_empty() { return None; }
-        let (me, request) = (self.me.clone(), request.clone());
+        let request = request.clone();
         Some(crate::owners::read::deliveries::Deferred { temps: waiting, rebind: crate::owners::read::deliveries::Rebind::new(move || me.upgrade()?.row_view(&request, true).ok().filter(|(_, waiting)| waiting.is_empty()).map(|(view, _)| view)) })
     }
 
@@ -451,30 +476,7 @@ impl Database {
                 let remote = remote.is_some() && !waits;
                 Ok((View { kind, model: model.clone(), tables: read_tables(&self.db, &model), local: spec.is_local(), remote, live: live && !waits, scoped, reload: asked.refresh_on_connect, window, subject: String::new(), node: node_relation(spec), wants: self.db.dependency_models(&model), deferred_rows: Vec::new(), query: Some(Arc::new(query)) }, waiting))
             }
-            ReadRequest::Entity { model, id, fetch } => {
-                let fetch = fetch_of(*fetch);
-                let spec = self.db.spec(model)?;
-                let node = if fetch == Fetch::Never { followed_read(spec) } else { node_read(spec) };
-                if fetch != Fetch::Never && node.is_none() {
-                    return Err(DbError::Invalid { detail: format!("{model} declares no node read to fetch from") });
-                }
-                let row = crate::identity::RowId::new(id).map_err(|error| DbError::Invalid { detail: error.to_string() })?;
-                let row = if read { self.db.resolve(model, &row)? } else { row };
-                let id = row.as_str();
-                let waits = row.is_temp() && fetch != Fetch::Never;
-                let follows = fetch == Fetch::Never && !row.is_temp() && !spec.is_local() && node.is_some();
-                let remote = (fetch != Fetch::Never || follows) && !waits;
-                let params = serde_json::Map::from_iter([(crate::schema::NODE_PARAM.to_string(), serde_json::Value::String(id.to_string()))]);
-                let window = match node {
-                    Some(relation) if remote => WindowKey::relation(model, &relation.name, &params),
-                    _ => WindowKey { model: model.clone(), name: String::new() },
-                };
-                let scoped = match node {
-                    Some(relation) if remote => crate::owners::read::scoped_channels(spec, &relation.name, &params).into(),
-                    _ => Default::default(),
-                };
-                Ok((View { kind: Kind::Entity { fetch }, model: model.clone(), tables: read_tables(&self.db, model), local: spec.is_local(), remote, live: remote && spec.is_live(), scoped, reload: false, window, subject: id.to_string(), node: node_relation(spec), wants: self.db.dependency_models(model), deferred_rows: Vec::new(), query: None }, if waits || (!read && row.is_temp()) { vec![(model.clone(), id.to_string())] } else { Vec::new() }))
-            }
+            ReadRequest::Entity { model, id, fetch } => entity_view(&self.db, model, id, *fetch, read),
             _ => Err(DbError::Internal { detail: "a stream of this kind reads no rows".into() }),
         }
     }
@@ -525,15 +527,29 @@ impl Database {
 
     pub fn subscribe_values(&self, epoch: u64, request: ReadRequest) -> Arc<ReadStream> {
         let stream = self.life.next_stream_id();
-        let (view, valid, deferred) = match match &request {
-            ReadRequest::List { .. } | ReadRequest::Count { .. } | ReadRequest::Entity { .. } => self.row_view(&request, false).map(|(view, waiting)| (view, self.deferred_of(&request, waiting))),
-            _ => self.view_of(&request).map(|view| (view, None)),
-        } {
-            Ok((view, deferred)) => (view, true, deferred),
-            Err(_) => (View { kind: Kind::List, model: String::new(), tables: Vec::new(), local: true, remote: false, live: false, scoped: Default::default(), reload: false, window: WindowKey { model: String::new(), name: String::new() }, subject: String::new(), node: None, wants: Vec::new(), deferred_rows: Vec::new(), query: None }, false, None),
+        let valid = if matches!(&request, ReadRequest::Entity { .. }) {
+            let (db, me, request) = (self.db.clone(), self.me.clone(), request.clone());
+            let prepare = crate::owners::read::deliveries::EntityPreparation(Arc::new(move || {
+                let ReadRequest::Entity { model, id, fetch } = &request else { return None; };
+                let (view, waiting) = entity_view(&db, model, id, *fetch, false).ok()?;
+                let deferred = Self::deferred_of(me.clone(), &request, waiting);
+                Some((view, deferred))
+            }));
+            let revision = self.db.published_revision().load(std::sync::atomic::Ordering::Acquire);
+            self.life.open_entity_stream(stream, prepare, epoch, revision);
+            true
+        } else {
+            let (view, valid, deferred) = match match &request {
+                ReadRequest::List { .. } | ReadRequest::Count { .. } => self.row_view(&request, false).map(|(view, waiting)| (view, Self::deferred_of(self.me.clone(), &request, waiting))),
+                _ => self.view_of(&request).map(|view| (view, None)),
+            } {
+                Ok((view, deferred)) => (view, true, deferred),
+                Err(_) => (View::invalid(), false, None),
+            };
+            let revision = self.db.published_revision().load(std::sync::atomic::Ordering::Acquire);
+            self.life.open_stream(stream, view, epoch, valid, revision, deferred);
+            valid
         };
-        let revision = self.db.published_revision().load(std::sync::atomic::Ordering::Acquire);
-        self.life.open_stream(stream, view, epoch, valid, revision, deferred);
         let wire = match (&request, valid) {
             (ReadRequest::Events { model }, true) => self.wire(model).ok().cloned(),
             _ => None,

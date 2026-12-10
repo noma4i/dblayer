@@ -128,6 +128,12 @@ pub struct View {
     pub query: Option<std::sync::Arc<crate::store::query::Query>>,
 }
 
+impl View {
+    pub(crate) fn invalid() -> Self {
+        Self { kind: Kind::List, model: String::new(), tables: Vec::new(), local: true, remote: false, live: false, scoped: Default::default(), reload: false, window: WindowKey { model: String::new(), name: String::new() }, subject: String::new(), node: None, wants: Vec::new(), deferred_rows: Vec::new(), query: None }
+    }
+}
+
 /// The view of a stream once its temporary ids have server ids: `None` while one of them has none.
 #[derive(Clone)]
 pub struct Rebind(std::sync::Arc<dyn Fn() -> Option<View> + Send + Sync>);
@@ -138,6 +144,13 @@ impl Rebind {
 
 impl std::fmt::Debug for Rebind {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { formatter.write_str("Rebind") }
+}
+
+#[derive(Clone)]
+pub struct EntityPreparation(pub std::sync::Arc<dyn Fn() -> Option<(View, Option<Deferred>)> + Send + Sync>);
+
+impl std::fmt::Debug for EntityPreparation {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { formatter.write_str("EntityPreparation") }
 }
 
 /// The read of a stream whose request names temporary ids that have no server id yet: no window and no request exist until a swap gives them.
@@ -316,6 +329,7 @@ pub enum DeliveryEffect {
 pub enum DeliveryInput {
     /// `deferred` is set for a stream of rows on temporary ids that has no server id yet: its window opens at the swap.
     Open { stream: StreamId, view: View, epoch: Epoch, identity: bool, valid: bool, revision: i64, deferred: Option<Deferred> },
+    OpenEntity { stream: StreamId, prepare: EntityPreparation, epoch: Epoch, identity: bool, revision: i64 },
     Committed(Committed),
     ReadDone { stream: StreamId, read_id: u64, revision: i64, position: u64, relevant: Option<(i64, u64)>, touching: Touching, data: ReadData },
     ReadFailed { stream: StreamId, read_id: u64, revision: i64, error: String },
@@ -628,6 +642,24 @@ fn lower(peers: DeliveryPeers, revision: i64, stream: StreamId, machine: &Delive
     }
 }
 
+fn open(state: &mut DeliveriesState, stream: StreamId, epoch: Epoch, identity: bool, revision: i64, (mut view, valid, deferred): (View, bool, Option<Deferred>), out: &mut Effects<Deliveries>) {
+    if state.streams.contains_key(&stream) { return; }
+    state.revision = state.revision.max(revision);
+    view.deferred_rows = deferred.as_ref().filter(|_| view.kind.reads_rows()).map_or_else(Vec::new, |deferred| deferred.temps.iter().map(|(model, id)| (crate::store::ddl::table_name(model), id.clone())).collect());
+    let mut fx = Vec::new();
+    let mut machine = if epoch != state.epoch || (!identity && !view.local && !view.kind.is_upload()) {
+        Delivery::ended(view, epoch, EndCause::SessionEnded)
+    } else if !valid {
+        Delivery::ended(view, epoch, EndCause::Invalid { detail: "the stream request is invalid".into() })
+    } else {
+        Delivery::open(view, epoch, revision, &mut fx)
+    };
+    machine.deferred = deferred.filter(|_| machine.view.kind.reads_rows());
+    lower(state.peers, state.revision, stream, &machine, fx, out);
+    state.streams.insert(stream, machine);
+    state.index(stream);
+}
+
 impl StateOwner for Deliveries {
     const EPOCHED: bool = true;
 
@@ -645,26 +677,15 @@ impl StateOwner for Deliveries {
     fn step(state: &mut DeliveriesState, input: DeliveryInput, _now: crate::runtime::Time) -> Effects<Self> {
         let mut out: Effects<Self> = Vec::new();
         match input {
-            DeliveryInput::Open { stream, view, epoch, identity, valid, revision, deferred } => {
-                if state.streams.contains_key(&stream) {
-                    return out;
-                }
-                state.revision = state.revision.max(revision);
-                let mut view = view;
-                view.deferred_rows = deferred.as_ref().filter(|_| view.kind.reads_rows()).map_or_else(Vec::new, |deferred| deferred.temps.iter().map(|(model, id)| (crate::store::ddl::table_name(model), id.clone())).collect());
-                let mut fx = Vec::new();
-                let machine = if epoch != state.epoch || (!identity && !view.local && !view.kind.is_upload()) {
-                    Delivery::ended(view, epoch, EndCause::SessionEnded)
-                } else if !valid {
-                    Delivery::ended(view, epoch, EndCause::Invalid { detail: "the stream request is invalid".into() })
-                } else {
-                    Delivery::open(view, epoch, revision, &mut fx)
+            DeliveryInput::OpenEntity { stream, prepare, epoch, identity, revision } => {
+                let (view, valid, deferred) = match (prepare.0)() {
+                    Some((view, deferred)) => (view, true, deferred),
+                    None => (View::invalid(), false, None),
                 };
-                let mut machine = machine;
-                machine.deferred = deferred.filter(|_| machine.view.kind.reads_rows());
-                lower(state.peers, state.revision, stream, &machine, fx, &mut out);
-                state.streams.insert(stream, machine);
-                state.index(stream);
+                open(state, stream, epoch, identity, revision, (view, valid, deferred), &mut out);
+            }
+            DeliveryInput::Open { stream, view, epoch, identity, valid, revision, deferred } => {
+                open(state, stream, epoch, identity, revision, (view, valid, deferred), &mut out);
             }
             DeliveryInput::ReadDone { stream, read_id, revision, position, relevant, touching, data } => on(state, stream, &mut out, |machine, fx| machine.read_done(read_id, ReadVersion { revision, position, relevant, touching }, data, fx)),
             DeliveryInput::TaskFailed { id } => {
