@@ -167,3 +167,4 @@ C65601	cable-inbound-keepalive	core	feed_keeps_the_same_socket_during_inbound_up
 C65602	cable-peer-close	core	a_dropped_socket_closes_its_connection_once	regression	peer close remains readable after local normal close	platform socket boundary
 C65603	cable-drain-reopen	core	a_live_reader_reopens_after_the_peer_close_deadline	regression	new reader receives a live event after a silent peer reaches its close deadline	public encrypted peer
 C65604	cable-apple-peer-terminal	swift	UrlSessionCableTests.aNormalClientCloseStillReportsThePeerClose	regression	Apple forwards the peer terminal after a local close request	platform socket
+D405	cold-foreground-window	core	a_foreground_refresh_window_reads_once_after_process_restart	regression	a saved foreground window reloads once while ordinary and same-process windows reuse freshness	public API

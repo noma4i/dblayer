@@ -651,6 +651,52 @@ async fn data_insert_on_node_reread_of_a_row_in_debt() {
 const SHOWN_LIST: &str = r#"{"model":"Chat","relation":"list","params":{"list":"PRIMARY"}}"#;
 const OTHER_LIST: &str = r#"{"model":"Chat","relation":"list","params":{"list":"OTHER"}}"#;
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_foreground_refresh_window_reads_once_after_process_restart() {
+    const QUERY: &str = r#"{"model":"Chat","relation":"foreground","params":{"list":"PRIMARY"}}"#;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("live.sqlite");
+    let held: Arc<crate::ffi::tests::session_guards_tests::WatchedHeld> = Arc::default();
+    let world = World::new("server", "A", true);
+    let changes = vec![json!({"area":"CHAT","relation":"node"})];
+    let (database, _) = feed_database_at(Some(path.to_string_lossy().into_owned()), held.clone(), world.clone(), None, None, false, changes.clone(), (true, true)).await;
+    world.answer_with("ChatList", json!({"data":{"chats":[debt_chat("c1", "before")]}}));
+    let rows = Arc::new(crate::ffi::tape::Rows::default());
+    let reader = database.watch_query(QUERY, rows.clone());
+    bound(reader.wait_for_initial_load()).await.unwrap();
+    crate::test_wait::settled(&database, "the initial page was stored", || shows(&rows, "before")).await;
+    let ordinary = database.watch_query(SHOWN_LIST, Arc::new(crate::ffi::tape::Rows::default()));
+    bound(ordinary.wait_for_initial_load()).await.unwrap();
+    super::crash_image_support::checkpoint_live(&database, &path).await;
+    let fresh = directory.path().join("fresh.sqlite");
+    std::fs::copy(&path, &fresh).unwrap();
+    drop(reader);
+    drop(ordinary);
+    database.close_now();
+
+    world.answer_with("ChatList", json!({"data":{"chats":[{"id":"c1","title":"after","revision":2,"lists":["PRIMARY"]}]}}));
+    let before = world.count("ChatList");
+    let (database, transport) = feed_database_at(Some(fresh.to_string_lossy().into_owned()), held, world.clone(), None, None, false, changes, (true, true)).await;
+    transport.clock.advance(54_000);
+    let rows = Arc::new(crate::ffi::tape::Rows::default());
+    let ordinary = database.watch_query(SHOWN_LIST, rows.clone());
+    bound(ordinary.wait_for_initial_load()).await.unwrap();
+    crate::test_wait::settled(&database, "the ordinary window uses its saved freshness", || shows(&rows, "before")).await;
+    assert_eq!(world.count("ChatList"), before);
+    drop(ordinary);
+
+    for _ in 0..2 {
+        let rows = Arc::new(crate::ffi::tape::Rows::default());
+        let reader = database.watch_query(QUERY, rows.clone());
+        bound(reader.wait_for_initial_load()).await.unwrap();
+        crate::test_wait::settled(&database, "the refreshed page reaches the reader", || shows(&rows, "after")).await;
+        assert_eq!(world.count("ChatList"), before + 1);
+        drop(reader);
+        crate::test_wait::settled(&database, "the reader closes", || true).await;
+    }
+    database.close_now();
+}
+
 fn debt_chat(id: &str, title: &str) -> serde_json::Value { json!({"__typename":"Chat","id":id,"title":title,"revision":1,"lists":["PRIMARY"]}) }
 
 fn node_event(transport: &FeedTransport, token: &str, id: &str) {

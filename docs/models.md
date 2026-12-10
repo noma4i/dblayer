@@ -206,7 +206,7 @@ Parameters and windows:
 | `paginate size: 20, direction: :forward`                                     | Relay-style pages, `:backward` pages from the end                                                                    | whole response             |
 | `paginate ..., cursor: { parameter: :afterSequence, from: "lastSequenceNumber", type: :int }` | the server pages by its own variable, all three keys required                                               | Relay `first`/`after`      |
 | `paginate ..., max_pages: 5`                                                 | page limit per load, the list ends there                                                                             | none                       |
-| `freshness expires_in: 5.minutes`                                            | how long a response counts fresh, counted from its arrival. A saved window stays fresh after a restart               | `5.minutes`                |
+| `freshness expires_in: 5.minutes`                                            | how long a response counts fresh, counted from its arrival. A saved window stays fresh after a restart unless `refresh_on_foreground` is set | `5.minutes` |
 | `freshness expires_in: 5.minutes, empty_in: 30.seconds`                      | a shorter time for an empty response                                                                                 | same                       |
 
 Time-based freshness defaults to `5.minutes` for remote scopes and node reads. Durations are written `300.milliseconds`, `30.seconds`, `5.minutes`, `2.hours`, `1.day`. Expiry alone starts no request: a later reconnect or read checks freshness again. `loadAll()` reads the remaining pages, `loadAll(force: true)` reloads the first page too.
@@ -221,7 +221,7 @@ Flags sit on the `scope` line and take only `true`: omit one for the default.
 
 | Flag                                       | Meaning                                                                                                                           |
 | ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
-| `refresh_on_foreground: true`              | an online idle window with a reader reloads on foreground. Needs `query`                                                          |
+| `refresh_on_foreground: true`              | an online idle window with a reader reloads on foreground. After a cold open, the next eligible read or preload reloads saved windows. Needs `query` |
 | `keep_on_gap: true`                        | after a connection gap the window is not reread and its rows, order and position stay as shown. Needs `query`, not with the flag above |
 | `stable_order: true`                       | each row keeps the place it joined with, whatever later `order` values say. Needs `query`, `where` and `order`                    |
 | `members_complete: true`                   | an automatic page chain without `max_pages`: `settled` with `hasMore == false` only after the last page. |

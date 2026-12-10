@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Refresh declared foreground windows after a cold open.
+
 ## 6.56.1 - 2026-12-11
 
 ### Changed
