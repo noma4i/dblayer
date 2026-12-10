@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Send cable pings during sustained incoming updates.
+- Preserve the peer close result during socket drain.
+
 ## 6.56.0 - 2026-12-09
 
 ### Added

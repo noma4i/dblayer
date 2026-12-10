@@ -1,10 +1,6 @@
 use super::*;
 
 impl FeedState {
-    /// An incoming frame of the connection: it proves the cable alive and restarts the silence the keepalive measures.
-    pub(super) fn heard(&mut self, connection: ConnectionId, now: Time) {
-        if let Some(found) = self.connection_mut(connection) { found.last_received = Some(now); }
-    }
     pub fn with_kept(mut self, kept: BTreeMap<String, BTreeSet<String>>) -> Self {
         self.kept = kept;
         self

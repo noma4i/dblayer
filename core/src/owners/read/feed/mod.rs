@@ -144,13 +144,13 @@ struct Connection {
     id: ConnectionId,
     protocol: Protocol,
     pong: Option<u64>,
-    last_received: Option<Time>,
+    last_sent: Option<Time>,
     pong_due: Option<Time>,
 }
 
 impl Connection {
     /// A connection in its handshake: nothing sent on it yet.
-    fn handshake(id: ConnectionId) -> Self { Self { id, protocol: Protocol::Handshake, pong: None, last_received: None, pong_due: None } }
+    fn handshake(id: ConnectionId) -> Self { Self { id, protocol: Protocol::Handshake, pong: None, last_sent: None, pong_due: None } }
 
     fn goodbye(&self) -> bool { matches!(self.protocol, Protocol::Established { .. }) }
 }
@@ -416,7 +416,14 @@ impl Feed {
         StoreBatch { author: BatchAuthor::Feed, id: batch, stamp: crate::runtime::EpochStamp::Epoch(state.epoch), rows, intents: 0, credential: None, ops }
     }
 
-    fn lower(state: &mut FeedState, mut fx: Vec<Fx>) -> Effects<Self> {
+    fn lower(state: &mut FeedState, mut fx: Vec<Fx>, now: crate::runtime::Time) -> Effects<Self> {
+        if state.mode == Mode::Live {
+            if let Some(connection) = state.active_connection().filter(|id| fx.iter().any(|item| matches!(item, Fx::Run(FeedEffect::Seal { connection, .. }) if connection == id))) {
+                if let Some(active) = state.active.as_mut() { active.last_sent = Some(now); }
+                fx.retain(|item| !matches!(item, Fx::Keepalive { connection: id, .. } if *id == connection));
+                fx.push(Fx::Keepalive { connection, after: KEEPALIVE });
+            }
+        }
         let first = fx.iter().position(|item| matches!(item, Fx::Gap(_)));
         let models: BTreeSet<_> = fx.iter().filter_map(|item| match item { Fx::Gap(models) => Some(models), _ => None }).flatten().cloned().collect();
         fx.retain(|item| !matches!(item, Fx::Gap(_)));
@@ -481,7 +488,7 @@ impl StateOwner for Feed {
         let mut fx = Vec::new();
         if let FeedInput::CableClosed(event) = input {
             for models in std::mem::take(&mut state.gap_retry) { state.commit_gap(models, &mut fx); }
-            let mut effects = Self::lower(state, fx);
+            let mut effects = Self::lower(state, fx, now);
             effects.push(Effect::Send(Outbound::new(state.peers.deliveries, DeliveryInput::CableClosed(event))));
             return effects;
         }
@@ -492,12 +499,12 @@ impl StateOwner for Feed {
         for models in std::mem::take(&mut state.gap_retry) { state.commit_gap(models, &mut fx); }
         if let FeedInput::Census { reply } = input {
             fx.push(Fx::Run(FeedEffect::Census { reply, subscriptions: state.census(), refused: state.refused }));
-            return Self::lower(state, fx);
+            return Self::lower(state, fx, now);
         }
         let draining = match state.mode {
             Mode::Draining { connection, then } if !matches!(input, FeedInput::Observed { .. } | FeedInput::Committed(_) | FeedInput::Rejected(_)) => {
                 state.draining(connection, then, input, &mut fx);
-                return Self::lower(state, fx);
+                return Self::lower(state, fx, now);
             }
             Mode::Draining { connection, .. } => Some(connection),
             _ => None,
@@ -506,9 +513,8 @@ impl StateOwner for Feed {
             if matches!(input, FeedInput::Closing) && !std::mem::replace(&mut state.drained, true) {
                 fx.push(Fx::Run(FeedEffect::Drained(Drained { owner: "feed" })));
             }
-            return Self::lower(state, fx);
+            return Self::lower(state, fx, now);
         }
-        if let FeedInput::HandshakeDone { connection_id, .. } | FeedInput::FrameOpened { connection_id, .. } = &input { state.heard(*connection_id, now); }
         match input {
             FeedInput::CableClosed(_) => {}
             FeedInput::ActivateEpoch(_) => {}
@@ -526,7 +532,7 @@ impl StateOwner for Feed {
             FeedInput::Gate(open) => state.gate_changed(open, &mut fx),
             FeedInput::WantPlus { model, id, stream, scoped, .. } => state.want_plus(model, id, stream, scoped, &mut fx),
             FeedInput::WantMinus { model, id, .. } => state.want_minus(&model, id, &mut fx),
-            FeedInput::HandshakeDone { connection_id, key_id, .. } => state.handshake_done(connection_id, key_id, &mut fx),
+            FeedInput::HandshakeDone { connection_id, key_id, .. } => state.handshake_done(connection_id, key_id, now, &mut fx),
             FeedInput::FrameOpened { connection_id, counter, frame, .. } => state.frame_opened(connection_id, counter, frame, &mut fx),
             FeedInput::ProtocolError { connection_id, .. } => {
                 if state.connection_mut(connection_id).is_some() {
@@ -562,7 +568,7 @@ impl StateOwner for Feed {
         if let Some(connection) = draining.filter(|_| state.mode == Mode::Ended) {
             state.drain_cut(connection, &mut fx);
         }
-        Self::lower(state, fx)
+        Self::lower(state, fx, now)
     }
 
     fn epoch_started(epoch: Epoch) -> Option<FeedInput> { Some(FeedInput::ActivateEpoch(epoch)) }

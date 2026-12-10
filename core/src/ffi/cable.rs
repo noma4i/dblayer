@@ -164,6 +164,7 @@ impl Drop for ForeignSocket {
     fn drop(&mut self) {
         crate::lock::assert_no_library_lock("ForeignSocket::drop");
         self.shut(GOING_AWAY);
+        self.mailbox.shut();
     }
 }
 
@@ -182,8 +183,10 @@ impl crate::transport::CableSocket for ForeignSocket {
 
     async fn close(&self) {
         self.shut(NORMAL);
-        self.mailbox.shut();
     }
 
-    async fn cancel(&self) { crate::lock::effect(|| self.connection.cancel()); }
+    async fn cancel(&self) {
+        self.mailbox.shut();
+        crate::lock::effect(|| self.connection.cancel());
+    }
 }

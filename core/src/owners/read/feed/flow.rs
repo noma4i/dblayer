@@ -149,12 +149,13 @@ impl FeedState {
         self.dropped(connection, None, fx);
     }
 
-    pub(super) fn handshake_done(&mut self, connection: ConnectionId, key_id: u64, fx: &mut Vec<Fx>) {
+    pub(super) fn handshake_done(&mut self, connection: ConnectionId, key_id: u64, now: Time, fx: &mut Vec<Fx>) {
         let Some(found) = self.connection_mut(connection) else { return };
         if found.protocol != Protocol::Handshake {
             return;
         }
         found.protocol = Protocol::Established { key_id, send_counter: FIRST_SEND_COUNTER, recv_counter: FIRST_RECV_COUNTER };
+        found.last_sent = Some(now);
         fx.push(Fx::Keepalive { connection, after: KEEPALIVE });
         fx.push(Fx::CancelHandshake { connection });
         self.ready(connection, fx);
@@ -166,14 +167,13 @@ impl FeedState {
         }
     }
 
-    /// The silence of the cable is measured from the last INCOMING frame: a keepalive that comes too early waits for the rest of the term. With a ping outstanding the pong or its deadline owns the connection.
     pub(super) fn keepalive(&mut self, connection: ConnectionId, now: Time, fx: &mut Vec<Fx>) {
         if self.mode != Mode::Live || self.active_connection() != Some(connection) { return; }
         let Some(found) = self.active.as_mut() else { return };
         let Protocol::Established { send_counter: counter, .. } = found.protocol else { return };
-        let Some(heard) = found.last_received else { return };
+        let Some(sent) = found.last_sent else { return };
         if found.pong.is_some() { return; }
-        let silent = now.0.saturating_sub(heard.0);
+        let silent = now.0.saturating_sub(sent.0);
         let term = KEEPALIVE.as_millis() as u64;
         if silent < term {
             fx.push(Fx::Keepalive { connection, after: Duration::from_millis(term - silent) });
@@ -213,7 +213,6 @@ impl FeedState {
                         found.pong = None;
                         found.pong_due = None;
                         fx.push(Fx::CancelPong { connection });
-                        fx.push(Fx::Keepalive { connection, after: KEEPALIVE });
                     }
                 }
             }

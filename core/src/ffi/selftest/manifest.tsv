@@ -163,3 +163,7 @@ C65101	sequence-freshness	core	sequence_freshness_opens_only_when_the_saved_memb
 C65401	sequence-gap-recovery	core	sequenced_thread_repairs_a_gap_and_reads_the_new_cursor_in_declared_order	regression	-	public API
 P-FEED-29-SCOPED	changed-by-window	core	a_named_change_rereads_only_the_bound_windows_and_their_saved_orders	regression	active and saved windows of one group across orders	public API
 P-OUT-28-UNORDERED	orderless-leave	core	an_orderless_leave_removes_a_later_page_member_and_restores_its_position_on_refusal	regression	later page, held write, refusal and acceptance	public API
+C65601	cable-inbound-keepalive	core	feed_keeps_the_same_socket_during_inbound_updates	regression	sealed updates while the same socket sends keepalives	public encrypted peer
+C65602	cable-peer-close	core	a_dropped_socket_closes_its_connection_once	regression	peer close remains readable after local normal close	platform socket boundary
+C65603	cable-drain-reopen	core	a_live_reader_reopens_after_the_peer_close_deadline	regression	new reader receives a live event after a silent peer reaches its close deadline	public encrypted peer
+C65604	cable-apple-peer-terminal	swift	UrlSessionCableTests.aNormalClientCloseStillReportsThePeerClose	regression	Apple forwards the peer terminal after a local close request	platform socket

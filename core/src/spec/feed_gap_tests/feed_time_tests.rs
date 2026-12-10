@@ -15,8 +15,7 @@ enum Turn {
     Heard,
     /// A pong that echoes the given ping `ts`.
     Pong(u64),
-    /// Outgoing traffic: a second model is wanted.
-    WantOther,
+    ServerPing,
 }
 
 type Plan = Vec<(Turn, u64)>;
@@ -52,7 +51,7 @@ fn input_of(turn: Turn, twin: &Twin, ping_counter: u64) -> Vec<FeedInput> {
         Turn::PongDeadline => vec![FeedInput::PongDeadline { connection_id: active, counter: ping_counter }],
         Turn::Heard => vec![FeedInput::FrameOpened { connection_id: active, counter: twin.counter(active, Counter::Expected), frame: Frame::Quiet }],
         Turn::Pong(ts) => vec![FeedInput::FrameOpened { connection_id: active, counter: twin.counter(active, Counter::Expected), frame: Frame::Pong { ts: ts.into() } }],
-        Turn::WantOther => vec![FeedInput::WantPlus { model: "Other".into(), id: CHAT + 1, stream: true, scoped: Vec::new() }],
+        Turn::ServerPing => vec![FeedInput::FrameOpened { connection_id: active, counter: twin.counter(active, Counter::Expected), frame: Frame::Ping { ts: 1_u64.into() } }],
         Turn::Event => vec![FeedInput::Event { connection_id: active, channel: CHANNEL.into(), event: framed("Chat", "p", &Reread::None, false) }],
     }
 }
@@ -132,16 +131,21 @@ const FIRST_PING_AT: u64 = HANDSHAKE_AT + KEEPALIVE_MS;
 fn ping_count(plan: &Plan) -> Vec<usize> { Drive::new().run(plan).iter().map(|out| out.pings).collect() }
 
 #[test]
-fn feed_ping_after_incoming_silence() {
-    let heard_at = HANDSHAKE_AT + 10_000;
-    let plan = vec![(Turn::Want, 0), (Turn::Handshake, HANDSHAKE_AT), (Turn::Heard, heard_at), (Turn::Keepalive, FIRST_PING_AT), (Turn::Keepalive, heard_at + KEEPALIVE_MS - 1), (Turn::Keepalive, heard_at + KEEPALIVE_MS)];
-    assert_eq!(ping_count(&plan), [0, 0, 0, 0, 0, 1], "an incoming frame restarts the 25 s silence; the ping goes 25 s after it");
+fn feed_pings_during_inbound_updates() {
+    let plan = after(after(after(opened(), Turn::Heard, HANDSHAKE_AT + 10_000), Turn::Heard, HANDSHAKE_AT + 20_000), Turn::Keepalive, FIRST_PING_AT);
+    assert_eq!(ping_count(&plan), [0, 0, 0, 0, 1]);
 }
 
 #[test]
-fn feed_outgoing_traffic_does_not_delay_ping() {
-    let plan = vec![(Turn::Want, 0), (Turn::Handshake, HANDSHAKE_AT), (Turn::WantOther, HANDSHAKE_AT + 10_000), (Turn::Keepalive, FIRST_PING_AT)];
-    assert_eq!(ping_count(&plan), [0, 0, 0, 1], "an outgoing frame does not restart the silence");
+fn feed_outgoing_traffic_rearms_ping() {
+    let sent_at = HANDSHAKE_AT + 10_000;
+    let mut drive = Drive::new();
+    drive.run(&opened());
+    let before = send_counter(&drive.twin);
+    drive.turn(Turn::ServerPing, sent_at);
+    assert_eq!(send_counter(&drive.twin), before + 1, "the peer ping produces a sealed outgoing pong");
+    assert_eq!(drive.turn(Turn::Keepalive, FIRST_PING_AT).pings, 0);
+    assert_eq!(drive.turn(Turn::Keepalive, sent_at + KEEPALIVE_MS).pings, 1);
 }
 
 #[test]

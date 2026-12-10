@@ -94,6 +94,8 @@ async fn a_dropped_socket_closes_its_connection_once() {
     let (transport, link) = opened(None);
     let socket = transport.open_cable(URL).await.unwrap();
     socket.close().await;
+    link.events().ended(Some(1000), None, None);
+    assert!(matches!(within(socket.next()).await, Some(SocketEvent::Closed { code: Some(1000), .. })), "local close preserves peer acknowledgement");
     assert!(within(socket.next()).await.is_none());
     drop(socket);
     assert_eq!(crate::lock::lock(&link.closes).iter().map(|(code, _)| *code).collect::<Vec<_>>(), [1000]);

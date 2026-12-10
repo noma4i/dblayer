@@ -147,6 +147,31 @@ struct UrlSessionCableTests {
     if closeFirst { socket.finishSend() }
   }
 
+  @Test func aNormalClientCloseStillReportsThePeerClose() async throws {
+    let socket = Socket()
+    socket.waitsForRemoteClose = true
+    let events = RecordingEvents()
+    let cable = UrlSessionCable { _ in socket }
+    guard case let .open(connection) = await cable.open(url: "wss://example.com/api/cable", headers: [:], connectMs: 10_000, events: events) else {
+      Issue.record("the cable did not open")
+      return
+    }
+    defer { connection.cancel() }
+    try #require(await events.next() == .frame("server frame"))
+
+    connection.close(code: 1000, reason: "")
+    #expect(socket.cancelled == .normalClosure)
+    socket.finishReceive(code: 1000, reason: "peer acknowledged")
+
+    guard case let .ended(code, reason, _)? = await events.next() else {
+      Issue.record("the peer close did not reach the core")
+      return
+    }
+    #expect(code == 1000)
+    #expect(reason == "peer acknowledged")
+    #expect(!socket.hardCancelled)
+  }
+
   @Test func frameGoesToTheCoreAndTextToTheSocket() async throws {
     let socket = Socket()
     let cable = UrlSessionCable { request in

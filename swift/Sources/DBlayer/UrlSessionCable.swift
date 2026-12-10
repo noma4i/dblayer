@@ -160,7 +160,6 @@ private final class UrlSessionCableConnection: PlatformSocket, @unchecked Sendab
   }
 
   func close(code: UInt16, reason: String) {
-    receiver?.cancel()
     trace?.closed(code: Int(code), reason: reason, initiator: "local")
     socket.cancel(with: URLSessionWebSocketTask.CloseCode(rawValue: Int(code)) ?? .normalClosure, reason: Data(reason.utf8))
   }
