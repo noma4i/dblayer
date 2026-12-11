@@ -110,14 +110,15 @@ fn scalar_completions(source: &str) -> Result<String, String> {
     let alloc = "    external fun ffi_dblayer_rustbuffer_alloc(`size`: Long,uniffi_out_err: UniffiRustCallStatus, ";
     let buffer = "`uniffiFutureCallback`: UniffiForeignFutureCompleteRustBuffer,";
     let unit = "`uniffiFutureCallback`: UniffiForeignFutureCompleteVoid,";
+    let i8 = "`uniffiFutureCallback`: UniffiForeignFutureCompleteI8,";
     let methods = source.lines().filter(|line| {
         let call = line.trim_start();
         call.len() < line.len() && (call.starts_with("uniffiTraitInterfaceCallAsync(") || call.starts_with("uniffiTraitInterfaceCallAsyncWithError("))
     }).count();
     if methods == 0 { return Err("no async trait calls found in dblayer.kt, the UniFFI template changed".into()); }
-    if source.matches(pattern).count() != methods * 2 || source.matches(buffer).count() + source.matches(unit).count() != methods * 2 { return Err("unexpected UniffiForeignFutureComplete parameters in dblayer.kt, the UniFFI template changed".into()); }
-    let declarations = source.lines().filter(|line| line.trim_start().starts_with("fun callback(") && (line.contains(buffer) || line.contains(unit))).count();
-    let overrides = source.lines().filter(|line| line.starts_with("        override fun callback(") && (line.contains(buffer) || line.contains(unit))).count();
+    if source.matches(pattern).count() != methods * 2 || source.matches(buffer).count() + source.matches(unit).count() + source.matches(i8).count() != methods * 2 { return Err("unexpected UniffiForeignFutureComplete parameters in dblayer.kt, the UniFFI template changed".into()); }
+    let declarations = source.lines().filter(|line| line.trim_start().starts_with("fun callback(") && (line.contains(buffer) || line.contains(unit) || line.contains(i8))).count();
+    let overrides = source.lines().filter(|line| line.starts_with("        override fun callback(") && (line.contains(buffer) || line.contains(unit) || line.contains(i8))).count();
     if declarations != methods || overrides != methods { return Err("unexpected async callback declarations or overrides in dblayer.kt, the UniFFI template changed".into()); }
     expect_lines(source, alloc, 1)?;
     let pointer = "`uniffiFuturePointer`: Pointer?,";
@@ -128,9 +129,11 @@ fn scalar_completions(source: &str) -> Result<String, String> {
         if line == alloc {
             output.push_str("    external fun dblayer_complete_foreign_future_buffer(`callback`: Pointer?,`handle`: Long,`returnValue`: RustBuffer.ByValue,`code`: Byte,`errorBuf`: RustBuffer.ByValue,): Unit\n");
             output.push_str("    external fun dblayer_complete_foreign_future_unit(`callback`: Pointer?,`handle`: Long,`code`: Byte,`errorBuf`: RustBuffer.ByValue,): Unit\n");
+            output.push_str("    external fun dblayer_complete_foreign_future_i8(`callback`: Pointer?,`handle`: Long,`returnValue`: Byte,`code`: Byte,`errorBuf`: RustBuffer.ByValue,): Unit\n");
         }
         if line.contains(buffer) { line = line.replacen(buffer, pointer, 1); kind = "RustBuffer"; }
         if line.contains(unit) { line = line.replacen(unit, pointer, 1); kind = "Void"; }
+        if line.contains(i8) { line = line.replacen(i8, pointer, 1); kind = "I8"; }
         output.push_str(&line);
         output.push('\n');
         if line.starts_with("        override fun callback(") && line.contains("`uniffiFuturePointer`") {
@@ -141,7 +144,7 @@ fn scalar_completions(source: &str) -> Result<String, String> {
     output.push_str(ANSWERS);
     if output.matches(pointer).count() != methods * 2 { return Err("unexpected number of uniffiFuturePointer parameters in dblayer.kt".into()); }
     if output.lines().filter(|line| line.starts_with("            val uniffiFutureCallback = UniffiForeignFutureAnswer")).count() != methods { return Err("unexpected number of UniffiForeignFutureAnswer values in dblayer.kt".into()); }
-    if output.matches("external fun dblayer_complete_foreign_future_").count() != 2 { return Err("the scalar completion declarations were not inserted into dblayer.kt".into()); }
+    if output.matches("external fun dblayer_complete_foreign_future_").count() != 3 { return Err("the scalar completion declarations were not inserted into dblayer.kt".into()); }
     Ok(output)
 }
 
@@ -155,6 +158,12 @@ internal class UniffiForeignFutureAnswerRustBuffer(private val pointer: Pointer?
 internal class UniffiForeignFutureAnswerVoid(private val pointer: Pointer?) {
     fun callback(`callbackData`: Long,`result`: UniffiForeignFutureResultVoid.UniffiByValue,) {
         UniffiLib.dblayer_complete_foreign_future_unit(pointer, callbackData, result.`callStatus`.code, result.`callStatus`.error_buf)
+    }
+}
+
+internal class UniffiForeignFutureAnswerI8(private val pointer: Pointer?) {
+    fun callback(`callbackData`: Long,`result`: UniffiForeignFutureResultI8.UniffiByValue,) {
+        UniffiLib.dblayer_complete_foreign_future_i8(pointer, callbackData, result.`returnValue`, result.`callStatus`.code, result.`callStatus`.error_buf)
     }
 }
 ";

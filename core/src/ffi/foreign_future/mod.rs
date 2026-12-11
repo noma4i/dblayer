@@ -34,5 +34,10 @@ pub extern "C" fn dblayer_complete_foreign_future_unit(callback: *const c_void, 
     complete(callback, handle, (), code, error_buf)
 }
 
+#[no_mangle]
+extern "C" fn dblayer_complete_foreign_future_i8(callback: *const c_void, handle: u64, return_value: i8, code: i8, error_buf: RustBuffer) {
+    complete(callback, handle, return_value, code, error_buf)
+}
+
 #[cfg(test)]
 mod tests;

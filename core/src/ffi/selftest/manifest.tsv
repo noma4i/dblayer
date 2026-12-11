@@ -169,4 +169,5 @@ C65603	cable-drain-reopen	core	a_live_reader_reopens_after_the_peer_close_deadli
 C65604	cable-apple-peer-terminal	swift	UrlSessionCableTests.aNormalClientCloseStillReportsThePeerClose	regression	Apple forwards the peer terminal after a local close request	platform socket
 C65605	cable-native-send-completion	core	the_foreign_cable_send_waits_for_native_completion	regression	the foreign socket waits for native send completion before the writer can close	platform socket boundary
 C65606	cable-apple-send-failure	swift	UrlSessionCableTests.aSendFailureDoesNotHideTheRemoteClose	regression	a native send completion failure leaves the peer terminal visible	platform socket
+C65701	kotlin-i8-future-completion	core	a_boolean_answer_reaches_the_future_through_its_signed_byte	regression	both Boolean values survive a signed-byte native completion	foreign future callback
 D405	cold-foreground-window	core	a_foreground_refresh_window_reads_once_after_process_restart	regression	a saved foreground window reloads once while ordinary and same-process windows reuse freshness	public API

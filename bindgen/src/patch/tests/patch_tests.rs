@@ -14,7 +14,11 @@ fn kotlin_template(methods: usize) -> String {
     }
     text.push_str("        uniffiContinuationHandleMap.remove(data).resume(pollResult)\n    external fun ffi_dblayer_rustbuffer_alloc(`size`: Long,uniffi_out_err: UniffiRustCallStatus, \n");
     for index in 0..methods {
-        let (kind, call) = if index % 2 == 0 { ("RustBuffer", "uniffiTraitInterfaceCallAsyncWithError") } else { ("Void", "uniffiTraitInterfaceCallAsync") };
+        let (kind, call) = match index % 3 {
+            0 => ("RustBuffer", "uniffiTraitInterfaceCallAsyncWithError"),
+            1 => ("Void", "uniffiTraitInterfaceCallAsync"),
+            _ => ("I8", "uniffiTraitInterfaceCallAsync"),
+        };
         text.push_str(&format!("    fun callback(`uniffiFutureCallback`: UniffiForeignFutureComplete{kind},)\n        override fun callback(`uniffiFutureCallback`: UniffiForeignFutureComplete{kind},) {{\n            {call}(\n"));
     }
     text
@@ -36,6 +40,8 @@ fn bridge_prop_generated_kotlin_patches_name_every_place_they_change() {
         assert_eq!(count_lines(&patched, "        ProcessOwner.claim()"), 1);
         assert_eq!(count_lines(&patched, "    job.start()"), 2);
         assert_eq!(patched.matches("            val uniffiFutureCallback = UniffiForeignFutureAnswer").count(), methods);
+        assert_eq!(patched.matches("            val uniffiFutureCallback = UniffiForeignFutureAnswerI8").count(), methods / 3);
+        assert!(patched.contains("external fun dblayer_complete_foreign_future_i8("));
         assert_eq!(count_lines(&patched, "internal object RuntimeLane {"), 1);
         assert_eq!(count_lines(&patched, "internal object ProcessOwner {"), 1);
     }

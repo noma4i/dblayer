@@ -38,3 +38,12 @@ fn a_unit_answer_reaches_the_future_through_scalar_arguments() {
     dblayer_complete_foreign_future_unit(callback as *const c_void, data, 0, RustBuffer::new());
     runtime().block_on(future);
 }
+
+#[test]
+fn a_boolean_answer_reaches_the_future_through_its_signed_byte() {
+    for expected in [false, true] {
+        let (future, callback, data) = start::<bool>();
+        dblayer_complete_foreign_future_i8(callback as *const c_void, data, <bool as Lower<UniFfiTag>>::lower(expected), 0, RustBuffer::new());
+        assert_eq!(runtime().block_on(future), expected);
+    }
+}
