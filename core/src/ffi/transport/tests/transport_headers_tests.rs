@@ -13,8 +13,9 @@ const URL: &str = "wss://test.invalid/cable";
 
 struct NullSocket;
 
+#[async_trait::async_trait]
 impl PlatformSocket for NullSocket {
-    fn send(&self, _: String) -> bool { true }
+    async fn send(&self, _: String) -> bool { true }
     fn close(&self, _: u16, _: String) {}
     fn cancel(&self) {}
 }

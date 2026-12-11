@@ -15,14 +15,23 @@ struct Link {
     closes: Mutex<Vec<(u16, String)>>,
     headers: Mutex<HashMap<String, String>>,
     cancels: Mutex<u32>,
+    hold_send: std::sync::atomic::AtomicBool,
+    release_send: tokio::sync::Notify,
 }
 
 impl Link {
     fn events(&self) -> Arc<dyn CableEvents> { crate::lock::lock(&self.events).clone().expect("the cable is open") }
 }
 
+#[async_trait::async_trait]
 impl PlatformSocket for Link {
-    fn send(&self, text: String) -> bool { crate::lock::lock(&self.sent).push(text); true }
+    async fn send(&self, text: String) -> bool {
+        crate::lock::lock(&self.sent).push(text);
+        if self.hold_send.load(std::sync::atomic::Ordering::Relaxed) {
+            within(self.release_send.notified()).await;
+        }
+        true
+    }
     fn close(&self, code: u16, reason: String) { crate::lock::lock(&self.closes).push((code, reason)); }
     fn cancel(&self) { *crate::lock::lock(&self.cancels) += 1; }
 }
@@ -65,6 +74,21 @@ async fn raw_socket_bridge_preserves_ciphertext_and_close_codes() {
     link.events().ended(Some(4503), Some("unavailable".into()), None);
     assert!(matches!(within(socket.next()).await, Some(SocketEvent::Closed { code: Some(4503), reason: Some(reason), .. }) if reason == "unavailable"));
     assert!(within(socket.next()).await.is_none());
+}
+
+#[tokio::test]
+async fn the_foreign_cable_send_waits_for_native_completion() {
+    let (transport, link) = opened(None);
+    link.hold_send.store(true, std::sync::atomic::Ordering::Relaxed);
+    let socket = transport.open_cable(URL).await.unwrap();
+    let mut send = std::pin::pin!(socket.send("ciphertext".into()));
+    let result = std::future::poll_fn(|context| std::task::Poll::Ready(std::future::Future::poll(send.as_mut(), context))).await;
+    assert_eq!(*crate::lock::lock(&link.sent), ["ciphertext"]);
+    assert!(result.is_pending(), "send completed before the native callback");
+    link.release_send.notify_one();
+    within(send).await.unwrap();
+    socket.close().await;
+    assert_eq!(crate::lock::lock(&link.closes).as_slice(), [(1000, String::new())]);
 }
 
 #[tokio::test]

@@ -73,7 +73,9 @@ The core sets the timeouts and bounds every HTTP exchange itself: `send` ends wi
 
 `CableEvents` has `frame(text)`, `binary(bytes)` and `ended(closeCode, reason, failure)`. Call them from one serial context per socket, in the order they happen. Call `ended` once when the socket ends: `closeCode` and `reason` are the close frame of the peer when it sent one, `failure` is the raw error when the connection broke. A binary frame ends the cable: the core closes the connection with code 1003. The core keeps at most 256 unread frames per connection and ends a connection that outruns its reader with code 1013.
 
-`PlatformSocket.send(text)` returns false when the socket refuses the text. `PlatformSocket.close(code, reason)` sends a close frame with that code. The core calls `PlatformSocket.cancel()` 2 seconds later when the peer has not answered. Both are safe to call again.
+`PlatformSocket.send(text)` is asynchronous. Declare it as `async` in Swift and `suspend` in Kotlin. Return false when the socket refuses to accept the text. Otherwise, return once a later close will follow the text. With URLSession, await the native send completion. With OkHttp, return the result of enqueueing the text.
+
+`PlatformSocket.close(code, reason)` sends a close frame with that code. The core calls `PlatformSocket.cancel()` when the 2-second drain expires. Both are safe to call again.
 
 A transport that does not open a cable socket returns `CableOutcome.failed`, like `MockTransport`.
 

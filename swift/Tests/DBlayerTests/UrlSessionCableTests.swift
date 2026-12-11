@@ -74,6 +74,7 @@ struct UrlSessionCableTests {
     private let remoteClose = AsyncStream<Void>.makeStream()
     var waitsForRemoteClose = false
     var delaysSendCompletion = false
+    let submitted = AsyncStream<Void>.makeStream()
     private var sendCompletion: (@Sendable (Error?) -> Void)?
     private(set) var sent: [String] = []
     private(set) var resumed = false
@@ -89,6 +90,7 @@ struct UrlSessionCableTests {
         if case let .string(text) = message { sent.append(text) }
         if delaysSendCompletion { sendCompletion = completion }
       }
+      submitted.continuation.yield(())
       if !delaysSendCompletion { completion(sendError) }
     }
     func receive() async throws -> URLSessionWebSocketTask.Message {
@@ -136,15 +138,19 @@ struct UrlSessionCableTests {
       return
     }
     defer { connection.cancel() }
-    try #require(connection.send(text: "encrypted hello"))
+    let send = Task { await connection.send(text: "encrypted hello") }
+    let submitted = Cursor(socket.submitted.stream)
+    _ = await submitted.next("the native send", timeout: .seconds(2))
     socket.finishReceive(code: 4401, reason: "session_unknown")
-    guard case let .ended(code, reason, _)? = await events.next() else {
+    let terminal = await events.next()
+    if closeFirst { socket.finishSend() }
+    try #require(await send.value)
+    guard case let .ended(code, reason, _)? = terminal else {
       Issue.record("the cable did not report its end")
       return
     }
     #expect(code == 4401)
     #expect(reason == "session_unknown")
-    if closeFirst { socket.finishSend() }
   }
 
   @Test func aNormalClientCloseStillReportsThePeerClose() async throws {
@@ -187,7 +193,7 @@ struct UrlSessionCableTests {
       return
     }
     #expect(socket.resumed)
-    #expect(connection.send(text: "client frame"))
+    #expect(await connection.send(text: "client frame"))
     #expect(socket.sent == ["client frame"])
     #expect(await events.next() == .frame("server frame"))
     connection.close(code: 1000, reason: "done")
@@ -196,7 +202,7 @@ struct UrlSessionCableTests {
     connection.cancel()
     #expect(socket.hardCancelled)
     socket.closeCode = .goingAway
-    #expect(!connection.send(text: "late"))
+    #expect(!(await connection.send(text: "late")))
     #expect(socket.sent == ["client frame"])
   }
 
@@ -212,7 +218,7 @@ struct UrlSessionCableTests {
       Issue.record("the cable did not open")
       return
     }
-    _ = connection.send(text: "client frame")
+    _ = await connection.send(text: "client frame")
     socket.finishReceive()
     guard case let .ended(closeCode, _, failure)? = await events.next() else { Issue.record("the failed send did not reach the core"); return }
     #expect(closeCode == nil)

@@ -45,8 +45,9 @@ struct PeerLink {
     token: String,
 }
 
+#[async_trait::async_trait]
 impl PlatformSocket for PeerLink {
-    fn send(&self, text: String) -> bool {
+    async fn send(&self, text: String) -> bool {
         match self.peer.receive(&self.token, &text) {
             Ok(subscribed) => {
                 if subscribed.is_some() { self.peer.observe(PeerEvent::Subscribed(self.token.clone())); }

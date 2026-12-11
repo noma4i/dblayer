@@ -66,7 +66,7 @@ class MockTransport(private val unanswered: Unanswered = Unanswered.Strict) : Sc
         }
 
     private class MockCable(private val sent: MutableList<Pair<String, String>>, private val token: String) : PlatformSocket {
-        override fun send(text: String): Boolean = sent.add(token to text)
+        override suspend fun send(text: String): Boolean = sent.add(token to text)
 
         override fun close(code: UShort, reason: String) = Unit
 

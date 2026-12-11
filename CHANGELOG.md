@@ -2,9 +2,14 @@
 
 ## Unreleased
 
+### Changed
+
+- Make `PlatformSocket.send` asynchronous for custom transports.
+
 ### Fixed
 
 - Refresh declared foreground windows after a cold open.
+- Flush pending iOS WebSocket sends before graceful closure.
 
 ## 6.56.1 - 2026-12-11
 

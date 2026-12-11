@@ -58,7 +58,7 @@ public final class EncryptedCablePeer: CablePeer, ScriptedTransport, @unchecked 
       self.peer = peer
       self.token = token
     }
-    func send(text: String) -> Bool {
+    func send(text: String) async -> Bool {
       do { try peer.receive(token: token, text: text) } catch { preconditionFailure("the cable double cannot read a frame of the library: \(error)") }
       return true
     }

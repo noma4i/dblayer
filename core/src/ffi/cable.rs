@@ -12,8 +12,9 @@ const TRY_AGAIN_LATER: u16 = 1013;
 
 /// One open platform socket. The core sends text and closes it, the platform does nothing else with it.
 #[uniffi::export(rust, foreign)]
+#[async_trait]
 pub trait PlatformSocket: Send + Sync {
-    fn send(&self, text: String) -> bool;
+    async fn send(&self, text: String) -> bool;
     /// Sends a close frame with `code`. The core calls `cancel` when the drain of the closed connection ends.
     fn close(&self, code: u16, reason: String);
     /// Ends the connection without a close handshake.
@@ -173,7 +174,7 @@ impl crate::transport::CableSocket for ForeignSocket {
     async fn send(&self, text: String) -> Result<(), TransportError> {
         crate::lock::assert_no_library_lock("PlatformSocket::send");
         if self.mailbox.is_socket_closed() || self.mailbox.is_ended() { return Err(TransportError::Interrupted("the cable socket is closed".into())); }
-        if crate::lock::effect(|| self.connection.send(text)) { Ok(()) } else { Err(TransportError::Network("the cable socket refused the text frame".into())) }
+        if crate::lock::effect(|| self.connection.send(text)).await { Ok(()) } else { Err(TransportError::Network("the cable socket refused the text frame".into())) }
     }
 
     async fn next(&self) -> Option<SocketEvent> {

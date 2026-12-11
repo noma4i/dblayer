@@ -51,7 +51,7 @@ class EncryptedCablePeer(private val server: SealedServer) : CablePeer, Scripted
     private fun text(value: JsonObject) = value.toString()
 
     private class Link(private val peer: EncryptedCablePeer, private val token: String) : PlatformSocket {
-        override fun send(text: String): Boolean {
+        override suspend fun send(text: String): Boolean {
             peer.sendsBegan.add(System.nanoTime())
             peer.receive(token, text)
             return true

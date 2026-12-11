@@ -189,7 +189,7 @@ struct GraphQLSocketTests {
       Issue.record("the cable did not open")
       return
     }
-    #expect(connection.send(text: "client frame"))
+    #expect(await connection.send(text: "client frame"))
     let received = Cursor(server.received.stream)
     #expect(await received.next("client frame", timeout: .seconds(2)) == "client frame")
     #expect(await events.next() == .frame("server frame"))

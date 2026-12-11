@@ -54,7 +54,7 @@ iOS 17, macOS 14, or Android 13 (API 33) or newer.
 - [Cloud sync](docs/cloud-sync.md)
 - [iCloud Drive documents](docs/icloud-documents.md)
 - [Drive notifications](docs/drive-notifications.md)
-- [Cable protocol](docs/cable-protocol.md)
+- [Cable protocol and custom transports](docs/cable-protocol.md)
 - [Files](docs/files.md)
 - [Threading and performance](docs/threading.md)
 - [Testing](docs/testing.md)

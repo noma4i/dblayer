@@ -150,11 +150,14 @@ private final class UrlSessionCableConnection: PlatformSocket, @unchecked Sendab
     events.ended(closeCode: nil, reason: nil, failure: RawFailure(domain: "DBlayer.ResponseLimit", code: 1, message: "the cable frame is above the limit of \(cableFrameLimit()) bytes"))
   }
 
-  func send(text: String) -> Bool {
+  func send(text: String) async -> Bool {
     guard socket.closeCode == .invalid else { return false }
     trace?.frame("out", bytes: text.utf8.count)
-    socket.send(.string(text)) { [trace] error in
-      if let error { trace?.failed(error) }
+    await withCheckedContinuation { continuation in
+      socket.send(.string(text)) { [trace] error in
+        if let error { trace?.failed(error) }
+        continuation.resume()
+      }
     }
     return true
   }

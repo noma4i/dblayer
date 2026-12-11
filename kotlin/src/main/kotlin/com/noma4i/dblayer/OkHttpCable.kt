@@ -14,7 +14,7 @@ internal class OkHttpCable(private val client: OkHttpClient) {
     private class Connection : PlatformSocket {
         lateinit var socket: WebSocket
 
-        override fun send(text: String): Boolean = socket.send(text)
+        override suspend fun send(text: String): Boolean = socket.send(text)
 
         override fun close(code: UShort, reason: String) {
             socket.close(code.toInt(), reason)
