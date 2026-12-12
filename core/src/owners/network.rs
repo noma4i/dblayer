@@ -15,8 +15,12 @@ pub enum NetworkMode {
 pub enum NetworkEffect {
     /// `Online(value, online_seq)` to every owner: the physical path and the ordinary access moved together.
     Broadcast { online: bool, online_seq: u64, cable: Option<bool> },
-    /// `Online(value)` to Transfer and Session only: the physical path moved alone.
+    /// `Online(value)` to Transfer only: the physical path moved alone; Session hears `Session`.
     Physical { online: bool },
+    /// 1 reading to Session when the physical path and the ordinary access differ before or after it. A bounce of the path is `(false, false)` first.
+    Session { physical: bool, ordinary: bool },
+    /// The first reading to Session for `epoch` when the physical path and the ordinary access differ.
+    SessionSnapshot { epoch: Epoch, physical: bool, ordinary: bool },
     /// `Online(value, online_seq)` to every owner except Transfer and Session: ordinary eligibility moved alone.
     Ordinary { online: bool, online_seq: u64, cable: Option<bool> },
     /// `Online(cable, online_seq)` to Feed after a change of `foreground`.
@@ -71,6 +75,7 @@ impl NetworkState {
 }
 
 fn snapshot(owner: Peer, epoch: Epoch, physical: bool, ordinary: bool, online_seq: u64, saving: bool, foreground: bool) -> NetworkEffect {
+    if owner == Peer::Session && physical != ordinary { return NetworkEffect::SessionSnapshot { epoch, physical, ordinary }; }
     let online = if matches!(owner, Peer::Transfer | Peer::Session) { physical } else { ordinary && (foreground || owner != Peer::Feed) };
     NetworkEffect::Snapshot { owner, epoch, online, online_seq, saving: matches!(owner, Peer::Transfer | Peer::Windows).then_some(saving) }
 }
@@ -115,6 +120,8 @@ fn reading(state: &mut NetworkState, physical: bool, access: bool, route: Option
             Move::Bounce => effects.extend([NetworkEffect::Physical { online: false }, NetworkEffect::Physical { online: true }]),
         }
         effects.extend(ordinary_effects(|online, online_seq, cable| NetworkEffect::Ordinary { online, online_seq, cable }));
+        if physical_move == Move::Bounce { effects.push(NetworkEffect::Session { physical: false, ordinary: false }); }
+        effects.push(NetworkEffect::Session { physical, ordinary });
     }
     effects.extend(std::mem::take(&mut state.pending_snapshots).into_iter().map(|(owner, epoch)| snapshot(owner, epoch, physical, ordinary, online_seq, saving, foreground)));
     effects

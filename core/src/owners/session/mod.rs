@@ -281,9 +281,14 @@ pub enum SessionInput {
     Committed(Committed),
     Rejected(Rejected),
     Tick,
+    /// The physical path and the ordinary access moved together: `Reading { physical: online, ordinary: online }`.
     Online(Online),
     /// The first online value that Network addresses to Session for `epoch`; one of an ended epoch is dropped.
     Snapshot { epoch: Epoch, online: bool },
+    /// 1 reading of the physical path and the ordinary access when they differ.
+    Reading { physical: bool, ordinary: bool },
+    /// The first reading for `epoch` when the physical path and the ordinary access differ; one of an ended epoch is dropped.
+    SnapshotReading { epoch: Epoch, physical: bool, ordinary: bool },
     Published(Published),
     EpochEnded(EpochEnded),
     Closing,
@@ -307,7 +312,10 @@ pub struct SessionState {
     credential: Option<Credential>,
     answer_kind: Option<crate::transport::AnswerKind>,
     queue: VecDeque<Queued>,
+    /// The physical path.
     online: Option<bool>,
+    /// The ordinary access of that path; transfer work ignores it.
+    ordinary: bool,
     epoch: Epoch,
     published: PublishedState,
     published_pending: bool,

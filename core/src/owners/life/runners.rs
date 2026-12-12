@@ -307,10 +307,10 @@ impl NetworkRunner {
         wiring.tell_network(&ordinary, NetworkEvent::Online { online, epoch: None });
     }
 
-    /// The physical path: Transfer and Session.
-    fn physical(wiring: &Wiring, online: bool) {
+    /// The physical path: Transfer, and Session when the ordinary access did not move apart from it.
+    fn physical(wiring: &Wiring, online: bool, session: bool) {
         wiring.to_transfer(TransferInput::Online(Online(online)));
-        wiring.to_session(SessionInput::Online(Online(online)));
+        if session { wiring.to_session(SessionInput::Online(Online(online))); }
         wiring.tell_network(&PHYSICAL_PEERS, NetworkEvent::Online { online, epoch: None });
     }
 }
@@ -321,10 +321,16 @@ impl EffectRunner<Network> for NetworkRunner {
         match effect {
             NetworkEffect::Broadcast { online, online_seq, cable } => {
                 Self::ordinary(wiring, online, online_seq, cable);
-                Self::physical(wiring, online);
+                Self::physical(wiring, online, true);
             }
             NetworkEffect::Ordinary { online, online_seq, cable } => Self::ordinary(wiring, online, online_seq, cable),
-            NetworkEffect::Physical { online } => Self::physical(wiring, online),
+            NetworkEffect::Physical { online } => Self::physical(wiring, online, false),
+            NetworkEffect::Session { physical, ordinary } => wiring.to_session(SessionInput::Reading { physical, ordinary }),
+            NetworkEffect::SessionSnapshot { epoch, physical, ordinary } => {
+                if wiring.epoch_passed(epoch) { return; }
+                wiring.to_session_at(EpochStamp::Epoch(epoch), SessionInput::SnapshotReading { epoch, physical, ordinary });
+                wiring.tell_network(&[Peer::Session], NetworkEvent::Online { online: physical, epoch: Some(epoch) });
+            }
             NetworkEffect::Snapshot { owner, epoch, online, online_seq, saving } => {
                 if wiring.epoch_passed(epoch) {
                     return;

@@ -12,7 +12,7 @@ use crate::schema::OnFailure;
 use crate::runtime::{Address, Epoch, Time};
 
 /// `purpose` of a `Mutate`: a call of the queue, and the final mutation of a transfer.
-pub(super) const PURPOSE_STANDARD: u8 = 0;
+pub(crate) const PURPOSE_STANDARD: u8 = 0;
 pub(super) const PURPOSE_TRANSFER: u8 = 1;
 /// Timers of `Expire` use ids above the ids of the retry timers (`ScheduleId(op_id)`).
 pub(super) const EXPIRE_TIMER: u64 = 1 << 32;

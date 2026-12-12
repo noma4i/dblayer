@@ -1,4 +1,5 @@
 use super::*;
+use crate::owners::write::outbox_types::PURPOSE_STANDARD;
 
 impl SessionState {
     pub fn new(declared: &[&str], online: bool) -> Self {
@@ -7,7 +8,7 @@ impl SessionState {
     }
 
     pub fn with_operations(operations: Vec<SessionOperation>, online: Option<bool>) -> Self {
-        Self { phase: SessionPhase::Idle, credential: None, answer_kind: None, queue: VecDeque::new(), online, epoch: 0, published: PublishedState::Session, published_pending: false, after_publish: None, external_revoked: Default::default(), restored_direct: None, restored_detached: None, restored_transfer: None, released: BTreeSet::new(), restored: false, restored_active: None, restored_answer: None, resume_taking: None, resume_saving: None, resume_landing_saved: false, restore_error: None, resume_waiters: Vec::new(), resume_published: None, resume_clearing: None, failed_batch: None, write_failures: 0, write_session: None, detach_error: None, operations, actions: Default::default(), next_batch: 1, next_attempt: 1, next_secret: 1, restore_ready: false, restore_floor: 0, adopt: false, held: None }
+        Self { phase: SessionPhase::Idle, credential: None, answer_kind: None, queue: VecDeque::new(), online, ordinary: true, epoch: 0, published: PublishedState::Session, published_pending: false, after_publish: None, external_revoked: Default::default(), restored_direct: None, restored_detached: None, restored_transfer: None, released: BTreeSet::new(), restored: false, restored_active: None, restored_answer: None, resume_taking: None, resume_saving: None, resume_landing_saved: false, restore_error: None, resume_waiters: Vec::new(), resume_published: None, resume_clearing: None, failed_batch: None, write_failures: 0, write_session: None, detach_error: None, operations, actions: Default::default(), next_batch: 1, next_attempt: 1, next_secret: 1, restore_ready: false, restore_floor: 0, adopt: false, held: None }
     }
 
     pub fn with_actions(mut self, actions: std::collections::HashMap<String, AuthenticationAction>) -> Self {
@@ -46,7 +47,31 @@ impl SessionState {
         self.next_secret - 1
     }
 
-    pub(super) fn is_online(&self) -> bool { self.online == Some(true) }
+    /// A request goes out on a physical path; ordinary work also needs the ordinary access of that path, transfer work does not.
+    pub(super) fn sendable(&self, pending: &PendingCall) -> bool { self.online == Some(true) && (self.ordinary || pending.purpose != PURPOSE_STANDARD) }
+
+    /// Unsent ordinary work waits in the queue while the path is physically up and the ordinary access is refused; work that `start` refuses locally is not held.
+    fn held_back(&self, queued: &Queued) -> bool {
+        let purpose = match queued { Queued::Call { .. } => PURPOSE_STANDARD, Queued::Mutate { purpose, .. } => *purpose };
+        self.online == Some(true) && !self.ordinary && purpose == PURPOSE_STANDARD && self.local_refusal(queued).is_none()
+    }
+
+    /// The only local refusal of queued work, in order: `Closing`, an ended epoch waits, unknown operation, login with a credential, logout without one; for a mutation the epoch and the credential.
+    fn local_refusal(&self, queued: &Queued) -> Option<SessionError> {
+        match queued {
+            Queued::Call { operation, .. } => {
+                if let Some(error) = self.admission(None) { return Some(error); }
+                if self.epoch_ended() { return None; }
+                match self.def(operation).map(|def| def.class) {
+                    None => Some(SessionError::Invalid),
+                    Some(OperationClass::Login) if self.credential.is_some() => Some(SessionError::SessionExists),
+                    Some(OperationClass::Logout) if self.credential.is_none() => Some(SessionError::NoCredential),
+                    Some(_) => None,
+                }
+            }
+            Queued::Mutate { epoch, .. } => self.admission(Some(*epoch)).or_else(|| self.credential.is_none().then_some(SessionError::NoSession)),
+        }
+    }
 
     pub(super) fn admission(&self, epoch: Option<Epoch>) -> Option<SessionError> {
         if self.published == PublishedState::Closing { return Some(SessionError::Closed); }
@@ -85,27 +110,33 @@ impl SessionState {
                 _ => {}
             }
             if self.awaits_publication() || self.epoch_ended() { return; }
-            let Some(queued) = self.queue.pop_front() else { return };
-            self.begin(queued, fx);
+            let Some(queued) = self.queue.iter().position(|queued| !self.held_back(queued)).and_then(|index| self.queue.remove(index)) else { return };
+            self.start(queued, fx);
         }
     }
 
     pub(super) fn begin(&mut self, queued: Queued, fx: &mut Vec<SessionEffect>) {
+        if !self.held_back(&queued) { return self.start(queued, fx); }
+        match queued {
+            Queued::Mutate { .. } => self.queue_mutate(queued),
+            call => self.queue.push_back(call),
+        }
+    }
+
+    pub(super) fn start(&mut self, queued: Queued, fx: &mut Vec<SessionEffect>) {
+        if let Some(error) = self.local_refusal(&queued) {
+            refuse(fx, queued, error);
+            return;
+        }
         match queued {
             Queued::Call { operation, body, reply: id } => {
-                if let Some(error) = self.admission(None) { reply(fx, id, Err(error)); return; }
                 if self.epoch_ended() { self.queue.push_back(Queued::Call { operation, body, reply: id }); return; }
-                let Some(def) = self.def(&operation) else {
-                    reply(fx, id, Err(SessionError::Invalid));
-                    return;
-                };
+                let Some(def) = self.def(&operation) else { return };
                 let epoch = self.epoch;
                 let sequence = self.credential.as_ref().map_or(1, |credential| credential.sequence + 1);
                 match def.class {
-                    OperationClass::Login if self.credential.is_some() => reply(fx, id, Err(SessionError::SessionExists)),
                     OperationClass::Login => self.generate(LoginCall { operation: def, body, reply: id }, fx),
                     OperationClass::Authenticated if self.credential.is_none() => self.generate(LoginCall { operation: def, body, reply: id }, fx),
-                    OperationClass::Logout if self.credential.is_none() => reply(fx, id, Err(SessionError::NoCredential)),
                     OperationClass::Sessionless => {
                         let request_id = crate::owners::contract::next_request_id();
                         self.seal(PendingCall { request_id, sequence: 0, class: def.class, operation, path: def.path, body, document: None, credential: None, purpose: 0, author: None, owner: None, epoch, reply: Some(id) }, fx);
@@ -118,10 +149,6 @@ impl SessionState {
                 }
             }
             Queued::Mutate { author, owner, req_id, epoch, path, body, purpose } => {
-                if let Some(error) = self.admission(Some(epoch)).or_else(|| self.credential.is_none().then_some(SessionError::NoSession)) {
-                    author_error(fx, author, req_id, ErrorClass::Permanent, error);
-                    return;
-                }
                 let sequence = self.credential.as_ref().map_or(1, |credential| credential.sequence + 1);
                 let (body, document) = pair_bodies(body);
                 self.seal(PendingCall { request_id: req_id, sequence, class: OperationClass::Authenticated, operation: String::new(), path, body, document, credential: None, purpose, author: Some(author), owner, epoch, reply: None }, fx);
@@ -155,7 +182,7 @@ impl SessionState {
     }
 
     pub(super) fn start_calling(&mut self, pending: PendingCall, fx: &mut Vec<SessionEffect>) {
-        if self.is_online() {
+        if self.sendable(&pending) {
             self.request_http(pending, 0, fx);
         } else {
             self.phase = SessionPhase::Calling { pending, attempts: 0, phase: AttemptPhase::WaitingNetwork };
@@ -164,7 +191,7 @@ impl SessionState {
 
     /// The pair went out once before the restart: the send counts.
     fn start_calling_again(&mut self, pending: PendingCall, fx: &mut Vec<SessionEffect>) {
-        if self.is_online() {
+        if self.sendable(&pending) {
             self.request_http(pending, 1, fx);
         } else {
             self.phase = SessionPhase::Calling { pending, attempts: 1, phase: AttemptPhase::WaitingNetwork };

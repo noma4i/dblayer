@@ -17,7 +17,7 @@ impl SessionState {
                 self.detach_error = Some(error);
                 self.persist(PendingCall { owner: Some(MutateOwner::Detached), ..pending }, None, fx);
             }
-        } else if self.is_online() {
+        } else if self.sendable(&pending) {
             fx.push(SessionEffect::ScheduleTick { attempts: attempts + 1 });
             self.phase = SessionPhase::Calling { pending, attempts: attempts + 1, phase: AttemptPhase::WaitingRetry };
         } else {
@@ -142,13 +142,16 @@ impl SessionState {
                 else if self.restored_direct.is_some() || self.restored_active.is_some() || self.resume_published.is_some() || self.resume_saving.is_some() { self.resume_waiters.push(id); }
                 else { fx.push(SessionEffect::ResumeReply { id, answer: Ok(None) }); }
             }
-            SessionInput::Online(Online(online)) if self.online.is_some() => self.online_changed(phase, online, fx),
-            SessionInput::Online(_) => self.phase = phase,
-            SessionInput::Snapshot { epoch, online } if epoch == self.epoch && self.current(epoch) => self.online_changed(phase, online, fx),
-            SessionInput::Snapshot { .. } => self.phase = phase,
+            SessionInput::Online(Online(online)) if self.online.is_some() => self.online_changed(phase, online, online, fx),
+            SessionInput::Reading { physical, ordinary } if self.online.is_some() => self.online_changed(phase, physical, ordinary, fx),
+            SessionInput::Online(_) | SessionInput::Reading { .. } => self.phase = phase,
+            SessionInput::Snapshot { epoch, online } if epoch == self.epoch && self.current(epoch) => self.online_changed(phase, online, online, fx),
+            SessionInput::SnapshotReading { epoch, physical, ordinary } if epoch == self.epoch && self.current(epoch) => self.online_changed(phase, physical, ordinary, fx),
+            SessionInput::Snapshot { .. } | SessionInput::SnapshotReading { .. } => self.phase = phase,
             SessionInput::Published(Published { epoch, identity, state, pending_authentication, .. }) => {
                 if epoch != self.epoch && matches!(state, PublishedState::Session | PublishedState::NoSession) {
                     self.online = None;
+                    self.ordinary = true;
                     fx.push(SessionEffect::SnapshotRequest { epoch });
                 }
                 self.epoch = epoch;
@@ -380,10 +383,11 @@ impl SessionState {
         self.drained(fx);
     }
 
-    pub(super) fn online_changed(&mut self, phase: SessionPhase, online: bool, fx: &mut Vec<SessionEffect>) {
-        self.online = Some(online);
+    pub(super) fn online_changed(&mut self, phase: SessionPhase, physical: bool, ordinary: bool, fx: &mut Vec<SessionEffect>) {
+        self.online = Some(physical);
+        self.ordinary = ordinary;
         match phase {
-            SessionPhase::Calling { pending, attempts, phase: AttemptPhase::InFlight(attempt_id) } if !online => {
+            SessionPhase::Calling { pending, attempts, phase: AttemptPhase::InFlight(attempt_id) } if !self.sendable(&pending) => {
                 fx.push(SessionEffect::HttpCancel { attempt_id });
                 if let Some(author) = pending.author {
                     fx.push(SessionEffect::Answer { author, req_id: pending.request_id, outcome: AuthorOutcome::Dropped });
@@ -392,10 +396,11 @@ impl SessionState {
                     self.phase = SessionPhase::Calling { pending, attempts, phase: AttemptPhase::WaitingNetwork };
                 }
             }
-            SessionPhase::Calling { pending, attempts, phase: AttemptPhase::WaitingNetwork } if online => self.request_http(pending, attempts, fx),
-            SessionPhase::Calling { pending, attempts, phase: AttemptPhase::WaitingRetry } if !online => self.phase = SessionPhase::Calling { pending, attempts, phase: AttemptPhase::WaitingNetwork },
+            SessionPhase::Calling { pending, attempts, phase: AttemptPhase::WaitingNetwork } if self.sendable(&pending) => self.request_http(pending, attempts, fx),
+            SessionPhase::Calling { pending, attempts, phase: AttemptPhase::WaitingRetry } if !self.sendable(&pending) => self.phase = SessionPhase::Calling { pending, attempts, phase: AttemptPhase::WaitingNetwork },
             other => self.phase = other,
         }
+        if matches!(self.phase, SessionPhase::Idle) { self.drain(fx); }
     }
 
     pub(super) fn open(&mut self, credential: Option<Credential>, pending: Option<PendingCall>, dropped_pending: bool, secret: SecretState, fx: &mut Vec<SessionEffect>) {
@@ -462,7 +467,7 @@ impl SessionState {
             Some(_) => {
                 self.held = Some(held);
                 self.phase = SessionPhase::Idle;
-                self.begin(Queued::Call { operation, body, reply: id }, fx);
+                self.start(Queued::Call { operation, body, reply: id }, fx);
             }
         }
     }
@@ -595,7 +600,7 @@ impl SessionState {
                 if logout {
                     self.held = Some(SessionPhase::Blocked { pending, reason });
                     self.phase = SessionPhase::Idle;
-                    self.begin(Queued::Call { operation, body, reply: id }, fx);
+                    self.start(Queued::Call { operation, body, reply: id }, fx);
                     if matches!(self.phase, SessionPhase::Idle) { self.idle(fx); }
                 } else {
                     self.phase = SessionPhase::Blocked { pending, reason };
@@ -824,9 +829,9 @@ impl SessionState {
                     self.phase = SessionPhase::Calling { pending, attempts, phase: AttemptPhase::WaitingSecret };
                 }
             }
-            SessionInput::Tick if phase == AttemptPhase::WaitingRetry && self.is_online() => self.request_http(pending, attempts, fx),
+            SessionInput::Tick if phase == AttemptPhase::WaitingRetry && self.sendable(&pending) => self.request_http(pending, attempts, fx),
             SessionInput::Foreground { .. } if phase == AttemptPhase::WaitingSecret => {
-                if self.is_online() {
+                if self.sendable(&pending) {
                     self.request_http(pending, attempts, fx);
                 } else {
                     self.phase = SessionPhase::Calling { pending, attempts, phase: AttemptPhase::WaitingNetwork };
