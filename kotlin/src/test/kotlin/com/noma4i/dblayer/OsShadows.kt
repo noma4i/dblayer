@@ -15,6 +15,12 @@ class PulsingConnectivityManager : ShadowConnectivityManager() {
     @Implementation
     override fun registerDefaultNetworkCallback(callback: ConnectivityManager.NetworkCallback) {
         super.registerDefaultNetworkCallback(callback)
+        val manager = org.robolectric.RuntimeEnvironment.getApplication().getSystemService(ConnectivityManager::class.java)
+        manager.activeNetwork?.let { network ->
+            callback.onAvailable(network)
+            manager.getNetworkCapabilities(network)?.let { callback.onCapabilitiesChanged(network, it) }
+            callback.onBlockedStatusChanged(network, false)
+        }
         networkRegistrations.incrementAndGet()
         TestPulse.pulse()
     }
@@ -40,5 +46,8 @@ internal suspend fun osNetwork(online: Boolean, transport: Int? = null, network:
     val shadow = org.robolectric.Shadows.shadowOf(manager)
     shadow.setNetworkCapabilities(network, capabilities)
     eventually("the core started the network observer") { shadow.networkCallbacks.size == 1 }
-    shadow.networkCallbacks.single().onCapabilitiesChanged(network, capabilities)
+    val callback = shadow.networkCallbacks.single()
+    callback.onAvailable(network)
+    callback.onCapabilitiesChanged(network, capabilities)
+    callback.onBlockedStatusChanged(network, false)
 }

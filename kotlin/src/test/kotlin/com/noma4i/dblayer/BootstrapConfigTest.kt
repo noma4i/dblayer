@@ -25,7 +25,7 @@ import java.net.SocketTimeoutException
 import java.util.concurrent.atomic.AtomicInteger
 
 @org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
-@org.robolectric.annotation.Config(sdk = [35])
+@org.robolectric.annotation.Config(sdk = [35], shadows = [PulsingConnectivityManager::class])
 class BootstrapConfigTest {
     private val context get() = org.robolectric.RuntimeEnvironment.getApplication()
 
