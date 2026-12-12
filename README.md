@@ -31,7 +31,7 @@ iOS 17, macOS 14, or Android 13 (API 33) or newer.
 - **Encrypted cable primitives.** Rust `CableLink` authenticates the server pin, creates the encrypted hello and encrypts subscription frames with directional keys. See [cable protocol](docs/cable-protocol.md).
 - **Files built in.** A `file` field stores binary data. You never choose where bytes live: SQLite or disk.
 - **Owned upload sources.** Upload admission copies files before committing. Files above 256 KiB live beside the database and survive removal of the original. The current singleton row shows and can cancel its [upload](docs/files.md#upload-to-a-row-that-does-not-exist). A direct upload can replace an earlier attempt of the same action.
-- **Android upload notifications.** The scheduled upload carries its initial notification. See [Android background transfer](docs/files.md#android-background-transfer).
+- **Android upload notifications.** The scheduled upload carries its initial notification. A user-initiated transfer keeps the network assigned to its job while Android restricts ordinary access for the app. See [Android background transfer](docs/files.md#android-background-transfer).
 - **Media preparation.** MediaLayer owns codecs and settings. DBlayer keeps its descriptor, handles restart and cancellation, and uploads the result.
 - **Background file reads.** Upload reads and checksums run off asynchronous executor threads. Cancellation does not wait for queued file work.
 - **Background delivery.** Streams receive values from library threads. Disk reads use a bounded WAL connection pool beside the writer. Closing the database ends every stream and request. See [threading](docs/threading.md).

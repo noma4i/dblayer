@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Hold ordinary Android requests during UID network restriction and resume them once unblocked.
+
 ## 6.57.0 - 2026-12-11
 
 ### Changed
