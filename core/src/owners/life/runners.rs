@@ -21,6 +21,7 @@ use crate::owners::write::transfer::TransferInput;
 use crate::runtime::{Back, EffectRunner, EpochStamp, OutcomeId};
 
 const ALL_PEERS: [Peer; 11] = crate::owners::lifecycle::ALL_OWNERS;
+const PHYSICAL_PEERS: [Peer; 2] = [Peer::Transfer, Peer::Session];
 
 fn tell_gates(db: &Store, wiring: &Wiring, restart: bool, touched: Option<&crate::owners::contract::Models>, stamp: EpochStamp) {
     match db.gate_changes(restart, touched) {
@@ -294,20 +295,36 @@ pub(super) struct NetworkRunner {
     pub transport: Option<Arc<dyn crate::transport::Upstream>>,
 }
 
+impl NetworkRunner {
+    /// The eligibility of ordinary work: every owner except Transfer and Session.
+    fn ordinary(wiring: &Wiring, online: bool, online_seq: u64, cable: Option<bool>) {
+        wiring.to_windows(WindowsInput::Online { online: Online(online), online_seq });
+        if let Some(cable) = cable { wiring.to_feed(FeedInput::Online { online: Online(cable), online_seq }); }
+        wiring.to_outbox(OutboxInput::Online(Online(online)));
+        wiring.to_lifecycle(LifecycleInput::Online(online));
+        wiring.to_calls(CallsInput::Online(Online(online)));
+        let ordinary: Vec<Peer> = ALL_PEERS.into_iter().filter(|peer| !PHYSICAL_PEERS.contains(peer)).collect();
+        wiring.tell_network(&ordinary, NetworkEvent::Online { online, epoch: None });
+    }
+
+    /// The physical path: Transfer and Session.
+    fn physical(wiring: &Wiring, online: bool) {
+        wiring.to_transfer(TransferInput::Online(Online(online)));
+        wiring.to_session(SessionInput::Online(Online(online)));
+        wiring.tell_network(&PHYSICAL_PEERS, NetworkEvent::Online { online, epoch: None });
+    }
+}
+
 impl EffectRunner<Network> for NetworkRunner {
     fn run(&mut self, _stamp: EpochStamp, effect: NetworkEffect, _back: &Back<Network>) {
         let wiring = &self.wiring;
         match effect {
             NetworkEffect::Broadcast { online, online_seq, cable } => {
-                wiring.to_windows(WindowsInput::Online { online: Online(online), online_seq });
-                if let Some(cable) = cable { wiring.to_feed(FeedInput::Online { online: Online(cable), online_seq }); }
-                wiring.to_outbox(OutboxInput::Online(Online(online)));
-                wiring.to_transfer(TransferInput::Online(Online(online)));
-                wiring.to_session(SessionInput::Online(Online(online)));
-                wiring.to_lifecycle(LifecycleInput::Online(online));
-                wiring.to_calls(CallsInput::Online(Online(online)));
-                wiring.tell_network(&ALL_PEERS, NetworkEvent::Online { online, epoch: None });
+                Self::ordinary(wiring, online, online_seq, cable);
+                Self::physical(wiring, online);
             }
+            NetworkEffect::Ordinary { online, online_seq, cable } => Self::ordinary(wiring, online, online_seq, cable),
+            NetworkEffect::Physical { online } => Self::physical(wiring, online),
             NetworkEffect::Snapshot { owner, epoch, online, online_seq, saving } => {
                 if wiring.epoch_passed(epoch) {
                     return;

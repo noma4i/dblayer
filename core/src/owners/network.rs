@@ -13,8 +13,12 @@ pub enum NetworkMode {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NetworkEffect {
-    /// `Online(value, online_seq)` to every owner.
+    /// `Online(value, online_seq)` to every owner: the physical path and the ordinary access moved together.
     Broadcast { online: bool, online_seq: u64, cable: Option<bool> },
+    /// `Online(value)` to Transfer and Session only: the physical path moved alone.
+    Physical { online: bool },
+    /// `Online(value, online_seq)` to every owner except Transfer and Session: ordinary eligibility moved alone.
+    Ordinary { online: bool, online_seq: u64, cable: Option<bool> },
     /// `Online(cable, online_seq)` to Feed after a change of `foreground`.
     Cable { cable: bool, online_seq: u64 },
     /// `Online(online, online_seq, epoch)` and, for Transfer and Windows, `PowerSaving(saving, epoch)`.
@@ -35,6 +39,8 @@ pub enum NetworkInput {
     SetOnline { online: bool, stamp: u64, reply: ReplyId },
     /// D-491: the path of the phone from the observer of the platform. The stamp rule (D-355) is the one of `SetOnline`.
     SetPath { online: bool, network: u64, kind: NetworkKind, stamp: u64, reply: ReplyId },
+    /// `SetPath` with the ordinary access of the platform for that path: 1 input, 1 stamp. Ordinary owners hear `online && access`, Transfer and Session hear `online`.
+    SetAccessPath { online: bool, access: bool, network: u64, kind: NetworkKind, stamp: u64, reply: ReplyId },
     Foreground { reply: ReplyId },
     Background { reply: ReplyId },
     PowerSaving { saving: bool, reply: ReplyId },
@@ -48,6 +54,8 @@ pub struct NetworkState {
     online_stamp: u64,
     /// D-491: `(network, kind)` of the last applied path, `None` until the first path.
     route: Option<(u64, NetworkKind)>,
+    /// The physical path of the last applied input; `mode` keeps the ordinary eligibility. Read only after `mode.online` is set.
+    physical: bool,
     pending_snapshots: Vec<(Peer, Epoch)>,
 }
 
@@ -57,40 +65,59 @@ impl Default for NetworkState {
 
 impl NetworkState {
     /// `online = None` until the first `SetOnline`, `saving = false` until the first input.
-    pub fn new() -> Self { Self { mode: NetworkMode::Open { online: None, online_seq: 0, foreground_seq: 0, foreground: true, saving: false }, online_stamp: 0, route: None, pending_snapshots: Vec::new() } }
+    pub fn new() -> Self { Self { mode: NetworkMode::Open { online: None, online_seq: 0, foreground_seq: 0, foreground: true, saving: false }, online_stamp: 0, route: None, physical: false, pending_snapshots: Vec::new() } }
 
     pub fn mode(&self) -> NetworkMode { self.mode }
 }
 
-fn snapshot(owner: Peer, epoch: Epoch, online: bool, online_seq: u64, saving: bool, foreground: bool) -> NetworkEffect {
-    let online = online && (foreground || owner != Peer::Feed);
+fn snapshot(owner: Peer, epoch: Epoch, physical: bool, ordinary: bool, online_seq: u64, saving: bool, foreground: bool) -> NetworkEffect {
+    let online = if matches!(owner, Peer::Transfer | Peer::Session) { physical } else { ordinary && (foreground || owner != Peer::Feed) };
     NetworkEffect::Snapshot { owner, epoch, online, online_seq, saving: matches!(owner, Peer::Transfer | Peer::Windows).then_some(saving) }
 }
 
-/// A new `online` value: one `Online` to every owner, the waiting snapshots, and fresh connections when the phone is online.
-fn value_changed(state: &mut NetworkState, value: bool, id: ReplyId) -> Vec<NetworkEffect> {
-    let NetworkMode::Open { online, online_seq, foreground_seq, foreground, saving } = state.mode else { return Vec::new() };
-    let online_seq = online_seq + u64::from(value);
-    state.mode = NetworkMode::Open { online: Some(value), online_seq, foreground_seq, foreground, saving };
-    let cable = Some(value && foreground);
-    let cable_changed = cable != online.map(|before| before && foreground);
-    let mut effects = vec![NetworkEffect::Reply { id, closed: false }];
-    if value { effects.push(NetworkEffect::RotateConnections); }
-    effects.push(NetworkEffect::Broadcast { online: value, online_seq, cable: cable.filter(|_| cable_changed) });
-    effects.extend(std::mem::take(&mut state.pending_snapshots).into_iter().map(|(owner, epoch)| snapshot(owner, epoch, value, online_seq, saving, foreground)));
-    effects
+/// What one reading does to one value: a new value, the default network changing under a value that stays online, or nothing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Move {
+    Same,
+    Change(bool),
+    Bounce,
 }
 
-/// D-491: the default network changed while the phone stays online: `Online(false)` and `Online(true)` in 1 step, so each owner runs its own offline and online rows one after the other.
-fn path_bounced(state: &mut NetworkState, id: ReplyId) -> Vec<NetworkEffect> {
+fn moved(before: Option<bool>, after: bool, route_changed: bool) -> Move {
+    if before != Some(after) { Move::Change(after) } else if after && route_changed { Move::Bounce } else { Move::Same }
+}
+
+/// D-491: one reading of the phone, the physical path and the ordinary access in 1 step. Each owner hears its own value: a new value is 1 `Online`, a bounce is `Online(false)` and `Online(true)` in 1 step, so each owner runs its own offline and online rows one after the other. Fresh connections run before the owners hear an ordinary `Online(true)`; a stable restriction rotates nothing.
+fn reading(state: &mut NetworkState, physical: bool, access: bool, route: Option<(u64, NetworkKind)>, id: ReplyId) -> Vec<NetworkEffect> {
     let NetworkMode::Open { online, online_seq, foreground_seq, foreground, saving } = state.mode else { return Vec::new() };
-    state.mode = NetworkMode::Open { online, online_seq: online_seq + 1, foreground_seq, foreground, saving };
-    vec![
-        NetworkEffect::Reply { id, closed: false },
-        NetworkEffect::RotateConnections,
-        NetworkEffect::Broadcast { online: false, online_seq, cable: foreground.then_some(false) },
-        NetworkEffect::Broadcast { online: true, online_seq: online_seq + 1, cable: foreground.then_some(true) },
-    ]
+    let ordinary = physical && access;
+    let route_changed = route.is_some_and(|route| state.route.replace(route).is_some_and(|before| before != route));
+    let physical_move = moved(online.map(|_| state.physical), physical, route_changed);
+    let ordinary_move = moved(online, ordinary, route_changed);
+    let rotates = matches!(ordinary_move, Move::Change(true) | Move::Bounce);
+    let online_seq = online_seq + u64::from(rotates);
+    state.mode = NetworkMode::Open { online: Some(ordinary), online_seq, foreground_seq, foreground, saving };
+    state.physical = physical;
+    let cable_before = online.map(|before| before && foreground);
+    let ordinary_effects = |make: fn(bool, u64, Option<bool>) -> NetworkEffect| match ordinary_move {
+        Move::Same => Vec::new(),
+        Move::Change(value) => vec![make(value, online_seq, Some(value && foreground).filter(|cable| Some(*cable) != cable_before))],
+        Move::Bounce => vec![make(false, online_seq - 1, foreground.then_some(false)), make(true, online_seq, foreground.then_some(true))],
+    };
+    let mut effects = vec![NetworkEffect::Reply { id, closed: false }];
+    if rotates { effects.push(NetworkEffect::RotateConnections); }
+    if physical_move == ordinary_move {
+        effects.extend(ordinary_effects(|online, online_seq, cable| NetworkEffect::Broadcast { online, online_seq, cable }));
+    } else {
+        match physical_move {
+            Move::Same => {}
+            Move::Change(online) => effects.push(NetworkEffect::Physical { online }),
+            Move::Bounce => effects.extend([NetworkEffect::Physical { online: false }, NetworkEffect::Physical { online: true }]),
+        }
+        effects.extend(ordinary_effects(|online, online_seq, cable| NetworkEffect::Ordinary { online, online_seq, cable }));
+    }
+    effects.extend(std::mem::take(&mut state.pending_snapshots).into_iter().map(|(owner, epoch)| snapshot(owner, epoch, physical, ordinary, online_seq, saving, foreground)));
+    effects
 }
 
 pub struct Network;
@@ -106,22 +133,18 @@ impl StateOwner for Network {
         let run = |effects: Vec<NetworkEffect>| effects.into_iter().map(Effect::Run).collect();
         let reply = |id| NetworkEffect::Reply { id, closed: false };
         match (state.mode, input) {
-            (NetworkMode::Open { .. }, NetworkInput::SetOnline { stamp, reply: id, .. }) if stamp <= state.online_stamp => run(vec![reply(id)]),
-            (NetworkMode::Open { online, .. }, NetworkInput::SetOnline { online: value, stamp, reply: id }) if Some(value) != online => {
+            (NetworkMode::Open { .. }, NetworkInput::SetOnline { stamp, reply: id, .. } | NetworkInput::SetPath { stamp, reply: id, .. } | NetworkInput::SetAccessPath { stamp, reply: id, .. }) if stamp <= state.online_stamp => run(vec![reply(id)]),
+            (NetworkMode::Open { .. }, NetworkInput::SetOnline { online, stamp, reply: id }) => {
                 state.online_stamp = stamp;
-                run(value_changed(state, value, id))
+                run(reading(state, online, true, None, id))
             }
-            (NetworkMode::Open { .. }, NetworkInput::SetOnline { stamp, reply: id, .. }) => {
+            (NetworkMode::Open { .. }, NetworkInput::SetPath { online, network, kind, stamp, reply: id }) => {
                 state.online_stamp = stamp;
-                run(vec![reply(id)])
+                run(reading(state, online, true, Some((network, kind)), id))
             }
-            (NetworkMode::Open { .. }, NetworkInput::SetPath { stamp, reply: id, .. }) if stamp <= state.online_stamp => run(vec![reply(id)]),
-            (NetworkMode::Open { online, .. }, NetworkInput::SetPath { online: value, network, kind, stamp, reply: id }) => {
+            (NetworkMode::Open { .. }, NetworkInput::SetAccessPath { online, access, network, kind, stamp, reply: id }) => {
                 state.online_stamp = stamp;
-                let before = state.route.replace((network, kind));
-                if Some(value) != online { return run(value_changed(state, value, id)); }
-                if value && before.is_some_and(|route| route != (network, kind)) { return run(path_bounced(state, id)); }
-                run(vec![reply(id)])
+                run(reading(state, online, access, Some((network, kind)), id))
             }
             (NetworkMode::Open { foreground: true, .. }, NetworkInput::Foreground { reply: id }) => run(vec![reply(id)]),
             (NetworkMode::Open { online, online_seq, foreground_seq, foreground, saving }, NetworkInput::Foreground { reply: id }) => {
@@ -147,13 +170,13 @@ impl StateOwner for Network {
                 state.pending_snapshots.push((owner, epoch));
                 Vec::new()
             }
-            (NetworkMode::Open { online: Some(online), online_seq, foreground, saving, .. }, NetworkInput::SnapshotRequest { owner, epoch }) => run(vec![snapshot(owner, epoch, online, online_seq, saving, foreground)]),
+            (NetworkMode::Open { online: Some(ordinary), online_seq, foreground, saving, .. }, NetworkInput::SnapshotRequest { owner, epoch }) => run(vec![snapshot(owner, epoch, state.physical, ordinary, online_seq, saving, foreground)]),
             (NetworkMode::Open { .. }, NetworkInput::Closing) => {
                 state.mode = NetworkMode::Closed;
                 state.pending_snapshots.clear();
                 run(vec![NetworkEffect::Drained(Drained { owner: "network" })])
             }
-            (NetworkMode::Closed, NetworkInput::SetOnline { reply: id, .. } | NetworkInput::SetPath { reply: id, .. } | NetworkInput::Foreground { reply: id } | NetworkInput::Background { reply: id } | NetworkInput::PowerSaving { reply: id, .. }) => run(vec![NetworkEffect::Reply { id, closed: true }]),
+            (NetworkMode::Closed, NetworkInput::SetOnline { reply: id, .. } | NetworkInput::SetPath { reply: id, .. } | NetworkInput::SetAccessPath { reply: id, .. } | NetworkInput::Foreground { reply: id } | NetworkInput::Background { reply: id } | NetworkInput::PowerSaving { reply: id, .. }) => run(vec![NetworkEffect::Reply { id, closed: true }]),
             (_, NetworkInput::Idle) | (NetworkMode::Closed, _) => Vec::new(),
         }
     }

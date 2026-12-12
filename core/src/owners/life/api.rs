@@ -39,6 +39,14 @@ impl Life {
         waiter
     }
 
+    /// `set_access_path`: the physical path with the ordinary access of the platform for it, 1 stamp, Network answers after its `step`.
+    pub fn set_access_path(&self, path: crate::ffi::NetworkPath, access: bool, stamp: u64) -> Waiter<LifeReply> {
+        if self.shut.load(Ordering::SeqCst) { return self.settled(LifeReply::Closed); }
+        let waiter = self.wiring.outcomes.register(Epoch::MAX);
+        self.wiring.to_network(NetworkInput::SetAccessPath { online: path.online, access, network: path.network, kind: path.kind, stamp, reply: waiter.id().raw() });
+        waiter
+    }
+
     /// `foreground`: Network answers after its `step`.
     pub fn foreground(&self) -> Waiter<LifeReply> {
         if self.shut.load(Ordering::SeqCst) { return self.settled(LifeReply::Closed); }
