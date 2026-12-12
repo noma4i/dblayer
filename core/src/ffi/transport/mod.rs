@@ -86,7 +86,7 @@ impl OnlineSink {
     pub(crate) fn apply_online(&self, online: bool) {
         match &self.target {
             SignalTarget::Status => {
-                let stamp = super::network_status::record_network(super::network_status::path_of_online(online));
+                let stamp = super::network_status::record_network(super::network_status::path_of_online(online), true);
                 feed_followers(Signal::Online(online), stamp);
             }
             SignalTarget::Connectivity(connectivity) => connectivity.change(online, super::network_status::next_stamp()),
@@ -94,9 +94,15 @@ impl OnlineSink {
         }
     }
 
-    fn apply_path(&self, path: super::NetworkPath) {
-        let stamp = super::network_status::record_network(path);
-        feed_followers(Signal::Path(path), stamp);
+    fn apply_path(&self, path: super::NetworkPath, access: bool) {
+        match &self.target {
+            SignalTarget::Status => {
+                let stamp = super::network_status::record_network(path, access);
+                feed_followers(Signal::Path(path, access), stamp);
+            }
+            SignalTarget::Connectivity(connectivity) => connectivity.change(path.online && access, super::network_status::next_stamp()),
+            SignalTarget::Life(_) => { if let Some(life) = self.life() { drop(life.set_access_path(path, access, super::network_status::next_stamp())); } }
+        }
     }
 
     pub(crate) fn registrations(&self) -> Arc<Registrations> { self.registrations.clone() }
@@ -117,11 +123,13 @@ impl OnlineSink {
     /// The status input of the process: the default network of the phone, its online flag feeds the owners as `set_online` does.
     pub fn set_path(&self, path: super::NetworkPath) {
         match &self.target {
-            SignalTarget::Status => self.apply_path(path),
-            SignalTarget::Connectivity(_) => self.apply_online(path.online),
             SignalTarget::Life(_) => { if let Some(life) = self.life() { drop(life.set_path(path, super::network_status::next_stamp())); } }
+            SignalTarget::Status | SignalTarget::Connectivity(_) => self.apply_path(path, true),
         }
     }
+
+    /// The physical path of the phone with the ordinary access of the platform for it, 1 reading: the public path follows the physical path, ordinary work follows `path.online && access`.
+    pub fn set_access_path(&self, path: super::NetworkPath, access: bool) { self.apply_path(path, access); }
 
     pub fn set_power_saving(&self, saving: bool) {
         if let Some(life) = self.life() { drop(life.set_power_saving(saving)); }
@@ -146,10 +154,10 @@ impl OnlineSink {
 
 /// What the observer of the platform said: the whole path, or only the online flag of a direct input.
 #[derive(Clone, Copy)]
-pub(crate) enum Signal { Online(bool), Path(super::NetworkPath) }
+pub(crate) enum Signal { Online(bool), Path(super::NetworkPath, bool) }
 
 impl Signal {
-    fn online(self) -> bool { match self { Self::Online(online) => online, Self::Path(path) => path.online } }
+    fn online(self) -> bool { match self { Self::Online(online) => online, Self::Path(path, access) => path.online && access } }
 }
 
 enum Follower {
@@ -175,7 +183,7 @@ pub(crate) fn follow_life(life: &Arc<crate::owners::life::Life>) {
     all.push(Follower::Life(Arc::downgrade(life)));
     drop(all);
     let processed = *super::network_status::network_value().borrow();
-    if let Some(path) = processed.path { drop(life.set_path(path, processed.stamp)); }
+    if let Some(path) = processed.path { drop(life.set_access_path(path, processed.access, processed.stamp)); }
 }
 
 pub(crate) fn follow_connectivity(connectivity: &Arc<crate::transport::Connectivity>) {
@@ -184,7 +192,7 @@ pub(crate) fn follow_connectivity(connectivity: &Arc<crate::transport::Connectiv
     all.push(Follower::Connectivity(Arc::downgrade(connectivity)));
     drop(all);
     let processed = *super::network_status::network_value().borrow();
-    if let Some(path) = processed.path { connectivity.change(path.online, processed.stamp); }
+    if let Some(path) = processed.path { connectivity.change(path.online && processed.access, processed.stamp); }
 }
 
 pub(crate) fn feed_followers(signal: Signal, stamp: u64) {
@@ -198,7 +206,7 @@ pub(crate) fn feed_followers(signal: Signal, stamp: u64) {
     };
     for follower in live {
         match follower {
-            Follower::Life(life) => { if let Some(life) = life.upgrade() { match signal { Signal::Online(online) => post_life(&life, online, stamp), Signal::Path(path) => drop(life.set_path(path, stamp)) } } }
+            Follower::Life(life) => { if let Some(life) = life.upgrade() { match signal { Signal::Online(online) => post_life(&life, online, stamp), Signal::Path(path, access) => drop(life.set_access_path(path, access, stamp)) } } }
             Follower::Connectivity(connectivity) => { if let Some(connectivity) = connectivity.upgrade() { connectivity.change(signal.online(), stamp); } }
         }
     }

@@ -14,19 +14,20 @@ pub enum NetworkKind { Wifi, Cellular, Other, None }
 pub struct NetworkPath { pub online: bool, pub kind: NetworkKind, pub network: u64 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct Processed { pub(crate) stamp: u64, pub(crate) path: Option<NetworkPath> }
+pub(crate) struct Processed { pub(crate) stamp: u64, pub(crate) path: Option<NetworkPath>, pub(crate) access: bool }
 
 pub(crate) fn network_value() -> &'static watch::Sender<Processed> {
     static VALUE: std::sync::OnceLock<watch::Sender<Processed>> = std::sync::OnceLock::new();
     VALUE.get_or_init(|| watch::channel(Processed::default()).0)
 }
 
-/// Writes the value of the process, only the status input of the process calls it: readers wake when the value changes, not when the stamp grows.
-pub(crate) fn record_network(path: NetworkPath) -> u64 {
+/// Writes the reading of the process, only the status input of the process calls it: the path and the ordinary access of the platform for it are 1 stamped pair, readers wake when the physical path changes, not when the stamp or the access changes.
+pub(crate) fn record_network(path: NetworkPath, access: bool) -> u64 {
     let mut stamp = 0;
     crate::lock::effect(|| network_value().send_if_modified(|value| {
         value.stamp += 1;
         stamp = value.stamp;
+        value.access = access;
         value.path.replace(path) != Some(path)
     }));
     stamp

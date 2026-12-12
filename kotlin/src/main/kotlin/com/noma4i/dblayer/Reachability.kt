@@ -96,7 +96,7 @@ internal class SystemObservers(private val context: Context) : PlatformObserver 
 /** The observer of `NetworkStatus`: the core starts it once per process and never stops it. */
 internal class StatusObserver(private val context: Context) : PlatformObserver {
     override fun start(sink: OnlineSink) {
-        Reachability.observe(context) { path, _ -> sink.setPath(path) }
+        Reachability.observe(context) { path, access -> sink.setAccessPath(path, access) }
     }
 
     override fun stop() {}

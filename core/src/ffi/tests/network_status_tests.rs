@@ -417,6 +417,11 @@ fn net_path_wakes_on_change_only() {
         let mut held = reading!(&reader);
         for _ in 0..3 { sink.set_path(path(NetworkKind::Wifi, 1)); }
         assert!(poll_once(&mut held).is_pending(), "the same path woke the reader");
+        sink.set_access_path(path(NetworkKind::Wifi, 1), false);
+        assert_eq!(status.current(), Some(path(NetworkKind::Wifi, 1)));
+        assert!(poll_once(&mut held).is_pending(), "blocking the UID changed the public path");
+        sink.set_access_path(path(NetworkKind::Wifi, 1), true);
+        assert!(poll_once(&mut held).is_pending(), "unblocking the UID changed the public path");
         sink.set_path(path(NetworkKind::Other, 1));
         assert_eq!(within(held).await, Some(path(NetworkKind::Other, 1)), "a changed kind");
         let next = reading!(&reader);
