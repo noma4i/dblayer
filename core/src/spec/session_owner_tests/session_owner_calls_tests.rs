@@ -39,6 +39,15 @@ fn sess_idle_call_refused() {
 }
 
 #[test]
+fn sess_uid_block_preserves_local_refusals() {
+    for (mut twin, operation, error) in [(Twin::new(), "login", Fail::SessionExists), (Twin::bare(), "logout", Fail::NoCredential)] {
+        twin.det.post(twin.addr, EpochStamp::Control, SessionInput::Reading { physical: true, ordinary: false });
+        twin.feed(call_of(operation, 1));
+        assert_eq!(twin.replies, [(1, Err(error))], "{operation}");
+    }
+}
+
+#[test]
 fn sess_idle_call_during_ending() {
     let mut twin = Twin::new();
     twin.feed(published(PubState::Ending));
