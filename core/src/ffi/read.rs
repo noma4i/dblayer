@@ -228,7 +228,7 @@ pub struct ReadStream {
     database: Weak<Database>,
     order: Arc<crate::runtime::CallOrder>,
     stream: u64,
-    ended: std::sync::Mutex<Option<EndCause>>,
+    terminal: std::sync::Mutex<Terminal>,
     readers: Arc<std::sync::Mutex<ReadReaders>>,
     /// The model of an events stream, to turn the rows of its events into wire rows.
     wire: Option<Arc<WireModel>>,
@@ -238,6 +238,15 @@ pub struct ReadStream {
     epoch: u64,
     load: Option<RelationLoad>,
     released: std::sync::atomic::AtomicBool,
+}
+
+/// Where the one terminal value of a stream stands.
+#[derive(Clone, Copy, Default)]
+enum Terminal {
+    #[default]
+    Open,
+    CancellationReserved,
+    Delivered,
 }
 
 struct RelationLoad {
@@ -269,9 +278,13 @@ impl ReadStream {
     }
 
     fn finished(&self, cause: EndCause) -> Option<ReadValue> {
-        let mut ended = self.ended.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if ended.is_some() { return None; }
-        *ended = Some(cause.clone());
+        let mut terminal = self.terminal.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let cause = match *terminal {
+            Terminal::Open => cause,
+            Terminal::CancellationReserved => EndCause::Cancelled,
+            Terminal::Delivered => return None,
+        };
+        *terminal = Terminal::Delivered;
         Some(ReadValue::Ended { cause })
     }
 
@@ -320,16 +333,14 @@ impl ReadStream {
         waiting.armed = false;
         match answer {
             Outcome::Value(PullAnswer::Value(value)) => {
-                let mut value = *value;
-                if let Value::Ended(cause) = &mut value {
-                    let mut ended = this_stream.ended.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    *cause = ended.get_or_insert_with(|| cause.clone()).clone();
-                }
+                let value = *value;
+                if let Value::Ended(cause) = value { return this_stream.finished(cause); }
                 match if let (true, Value::Event { payload, .. }) = (this_stream.requests, &value) { request_of(payload) } else { read_value(value, this_stream.wire.as_deref()) } {
                     Ok(value) => Some(value),
                     Err(error) => this_stream.finished(EndCause::Internal { detail: error.to_string() }),
                 }
             }
+            Outcome::Value(PullAnswer::Refused { detail }) => Some(ReadValue::Ended { cause: EndCause::Invalid { detail } }),
             Outcome::Value(PullAnswer::Done) | Outcome::Closing => this_stream.finished(EndCause::Closed),
             Outcome::EpochEnded(_) => this_stream.finished(EndCause::SessionEnded),
             Outcome::Internal => this_stream.finished(EndCause::Internal { detail: "the answer of the owner was lost".into() }),
@@ -383,7 +394,8 @@ impl ReadStream {
             if readers.claimed.is_some_and(|id| readers.released.contains(&id)) { return; }
         }
         if let Some(life) = this_stream.life() { let _ = life.cancel_stream(this_stream.stream).wait().await; }
-        this_stream.ended.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert(EndCause::Cancelled);
+        let mut terminal = this_stream.terminal.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if matches!(*terminal, Terminal::Open) { *terminal = Terminal::CancellationReserved; }
     }).await.ok().unwrap_or_default() }
 }
 
@@ -568,7 +580,7 @@ impl Database {
             (ReadRequest::List { query } | ReadRequest::Count { query }, true) => query.relation.as_ref().map(|relation| RelationLoad { model: query.model.clone(), relation: relation.clone(), params_json: query.params_json.clone() }),
             _ => None,
         };
-        Arc::new_cyclic(|me| ReadStream { me: me.clone(), database: self.me.clone(), order: Arc::default(), stream, ended: std::sync::Mutex::new(None), readers: Arc::new(std::sync::Mutex::new(ReadReaders::default())), wire, requests: matches!(request, ReadRequest::Requests), epoch, load, released: Default::default() })
+        Arc::new_cyclic(|me| ReadStream { me: me.clone(), database: self.me.clone(), order: Arc::default(), stream, terminal: Default::default(), readers: Arc::new(std::sync::Mutex::new(ReadReaders::default())), wire, requests: matches!(request, ReadRequest::Requests), epoch, load, released: Default::default() })
     }
 }
 

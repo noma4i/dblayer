@@ -5,6 +5,7 @@
 ### Fixed
 
 - Finish new iterators on a released stream after one `closed` value.
+- End readers of retired entity sources exactly once, despite refused pulls.
 
 ## 6.59.0 - 2026-12-13
 

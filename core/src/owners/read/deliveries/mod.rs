@@ -276,10 +276,8 @@ pub enum PullAnswer {
     Value(Box<Value>),
     Done,
     Interrupted,
-}
-
-impl PullAnswer {
-    pub fn ended(cause: EndCause) -> Self { Self::Value(Box::new(Value::Ended(cause))) }
+    /// The call alone is refused: the stream and its terminal stay as they are.
+    Refused { detail: String },
 }
 
 #[derive(Clone, Debug, PartialEq)]

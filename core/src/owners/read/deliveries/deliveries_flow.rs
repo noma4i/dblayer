@@ -288,7 +288,7 @@ impl Delivery {
 
     pub(super) fn pull(&mut self, outcome: OutcomeId, reader: u64, fx: &mut Vec<Emit>) {
         if !self.claim(reader) || self.waiting.is_some() {
-            fx.push(Emit::Run(StreamEffect::Answer { outcome, answer: PullAnswer::ended(EndCause::Invalid { detail: "a Pull is already waiting or the reader is not the stream reader".into() }) }));
+            fx.push(Emit::Run(StreamEffect::Answer { outcome, answer: PullAnswer::Refused { detail: "a Pull is already waiting or the reader is not the stream reader".into() } }));
             return;
         }
         match self.take_first() {
