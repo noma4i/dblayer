@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Reload observed windows on reconnect after an offline refresh refusal.
+
 ## 6.58.0 - 2026-12-13
 
 ### Added

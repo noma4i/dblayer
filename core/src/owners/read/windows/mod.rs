@@ -56,6 +56,7 @@ impl Facts {
             }
             Ev::Load { id, goal, force, .. } => self.idle_load(context, *id, *goal, *force),
             Ev::OfflineRefused { message } => {
+                self.drop_fresh();
                 self.outcome = LastLoad::Failed(crate::ffi::DbError::Offline { detail: message.clone() });
                 self.announce();
                 Handled
@@ -298,6 +299,7 @@ impl Facts {
             Ev::Online { online: true, .. } => self.leave_waiting(context, (*force, RequestReason::Reconnect), (*page, *attempts)),
             Ev::PowerSaving { .. } if self.is_online() && !self.deferred() => self.leave_waiting(context, (*force, *reason), (*page, *attempts)),
             Ev::OfflineRefused { message } => {
+                self.drop_fresh();
                 self.outcome = LastLoad::Failed(crate::ffi::DbError::Offline { detail: message.clone() });
                 self.announce();
                 Handled
