@@ -341,10 +341,11 @@ async fn call_prop_mutation_against_end_any_order_resolved() {
             let gate = rig.world.hold_next("UnregisterDevice");
             let wake = Arc::new(AnswerWake(tokio::sync::Notify::new()));
             let mut call = Box::pin(rig.database.run(epoch, "UnregisterDevice".into(), "{}".into()));
+            tokio::select! {
+                _ = gate.entered() => {}
+                result = call.as_mut() => panic!("mutation finished before server release: {result:?}"),
+            }
             poll_pending(call.as_mut(), &wake);
-            answer_woke(&wake).await;
-            poll_pending(call.as_mut(), &wake);
-            gate.entered().await;
             gate.release();
             answer_woke(&wake).await;
             if close { rig.database.close_now(); } else { bound(rig.database.session_reset()).await.unwrap(); }
