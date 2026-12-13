@@ -158,6 +158,7 @@ user.attach(User.avatar, source = file, name = "a.png", mime = "image/png")   //
 
 When two screens show the same row, use [`scope.projectedEntity`](docs/live-data.md#sharing-a-live-row).
 The second screen can read the latest delivered value immediately. Each screen can stop reading independently.
+Use `scope.peekProjectedEntities` to show active rows in a list before its first delivery.
 
 ### Encrypted sign-in
 

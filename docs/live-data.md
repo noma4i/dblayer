@@ -101,6 +101,25 @@ In Swift, observe `author.projection.ended` on the main actor. Release the reade
 In Kotlin, collect `author.projection` and check each projection's `ended` value. Call `author.close()` or cancel its scope.
 The last reader releases the stream. A later reader starts fresh. When the session ends, acquire a new account scope.
 
+### Reading published rows for a list
+
+Use `peekProjectedEntities` for the first frame while a list waits for its first delivery.
+The call returns only rows that live readers already show for the same account, model, decoder and fetch mode.
+It preserves the order of the requested ids, repeats matching rows and skips missing ids.
+It starts no subscription, reads no storage and makes no network request.
+
+```swift
+let initial = scope.peekProjectedEntities(User.self, ids: userIds)
+```
+
+```kotlin
+val initial = scope.peekProjectedEntities(User, userIds)
+```
+
+Use the same fetch mode as the readers. The default is local only.
+Observe the list through one query. Its first delivery replaces the initial rows even when the result is empty.
+The returned array or list keeps no reader alive.
+
 ## Ephemeral values
 
 Ephemeral fields (see [models](models.md)) arrive in the same stream. A write or a timed reset puts the row in a delta, because the value is part of the row the reader holds.

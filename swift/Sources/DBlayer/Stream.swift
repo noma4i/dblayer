@@ -401,13 +401,24 @@ public struct AccountScope: Sendable {
 
   /// One live row by id as an observable value. It does not wait: a row that another reader already shows is there at once.
   @MainActor public func projectedEntity<Model: DBModel>(_: Model.Type, _ id: String, fetch: ReadFetch = .never) -> ProjectedEntity<Model> {
-    let binding = database.projectedEntity(epoch: epoch, model: Model.modelName, id: id, fetch: fetch, decoder: String(reflecting: Model.self), candidate: EntityProjection<Model>())
+    let binding = database.projectedEntity(epoch: epoch, model: Model.modelName, id: id, fetch: fetch, decoder: decoderKey(Model.self), candidate: EntityProjection<Model>())
     let mirror = binding.mirror as! EntityProjection<Model>
     if let source = binding.source {
       _ = ValueStream(epoch: epoch, reader: source).project { mirror.projection = $0 }
     }
     return ProjectedEntity(mirror, lease: binding.lease)
   }
+
+  /// The rows of `ids` that live readers already show, in their order. It does not wait and starts nothing: an id that no reader shows is left out.
+  @MainActor public func peekProjectedEntities<Model: DBModel>(_: Model.Type, ids: [String], fetch: ReadFetch = .never) -> [Model] {
+    database.peekProjectedEntities(epoch: epoch, model: Model.modelName, ids: ids, fetch: fetch, decoder: decoderKey(Model.self)).compactMap {
+      let projection = ($0 as! EntityProjection<Model>).projection
+      return projection.ended == nil ? projection.rows.first : nil
+    }
+  }
+
+  /// Keeps readers of one model name with different row types apart.
+  private func decoderKey<Model: DBModel>(_: Model.Type) -> String { String(reflecting: Model.self) }
 
   public func singleton<Model: DBSingleton>(_: Model.Type) throws -> ValueStream { try stream(Model.singleton) }
 

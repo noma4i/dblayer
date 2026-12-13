@@ -34,6 +34,7 @@ Every public name of the Swift package and the Kotlin module, with the section t
 | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
 | `DB.account()` / `AccountScope.current()`, `AccountScope`                                                | [account scope](value-bridge.md#account-scope)                                                                                       |
 | `AccountScope.projectedEntity`, `ProjectedEntity` | [sharing a live row](live-data.md#sharing-a-live-row) |
+| `AccountScope.peekProjectedEntities` | [reading published rows](live-data.md#reading-published-rows-for-a-list) |
 | `AccountScope.stream`, `count`, `entity`, `events`, `changes`, `uploadStatus`, `operations`, `singleton` (Swift only) | [streams](live-data.md#streams)                                                                                                      |
 | `ValueStream`, `ReadValue`, `EndCause`, `ReadClaim`                                                      | [values](value-bridge.md#values), [errors](errors.md#where-an-error-arrives), [claiming a reader](value-bridge.md#claiming-a-reader) |
 | `DB.requests` / `DBlayer.requests`, `RequestLogItem`, `RequestLogStream` (Swift), `RequestReason` | [request log](server-sync.md#request-log) |

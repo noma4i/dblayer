@@ -5,6 +5,7 @@
 ### Added
 
 - Share a live row across views with independent readers through `AccountScope.projectedEntity`.
+- Read active rows in requested order without subscribing through `AccountScope.peekProjectedEntities`.
 
 ## 6.58.1 - 2026-12-13
 

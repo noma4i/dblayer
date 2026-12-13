@@ -294,12 +294,23 @@ class AccountScope private constructor(val epoch: ULong, internal val database: 
 
     /** One live row by id as a StateFlow. It does not wait: a row that another reader already shows is there at once. */
     fun <Model : DBModel> projectedEntity(decoder: ModelDecoder<Model>, id: String, fetch: ReadFetch = ReadFetch.NEVER, scope: CoroutineScope): ProjectedEntity<Model> {
-        val binding = database.projectedEntity(epoch, decoder.modelName, id, fetch, decoder.javaClass.name, EntityProjection<Model>())
+        val binding = database.projectedEntity(epoch, decoder.modelName, id, fetch, decoderKey(decoder), EntityProjection<Model>())
         @Suppress("UNCHECKED_CAST")
         val mirror = binding.mirror as EntityProjection<Model>
         binding.source?.let { mirror.read(ValueStream(epoch, it), decoder) }
         return ProjectedEntity(mirror, binding.lease, scope)
     }
+
+    /** The rows of [ids] that live readers already show, in their order. It does not wait and starts nothing: an id that no reader shows is left out. */
+    fun <Model : DBModel> peekProjectedEntities(decoder: ModelDecoder<Model>, ids: List<String>, fetch: ReadFetch = ReadFetch.NEVER): List<Model> =
+        database.peekProjectedEntities(epoch, decoder.modelName, ids, fetch, decoderKey(decoder)).mapNotNull {
+            @Suppress("UNCHECKED_CAST")
+            val projection = (it as EntityProjection<Model>).held.value
+            if (projection.ended == null) projection.rows.firstOrNull() else null
+        }
+
+    /** Keeps readers of one model name with different decoders apart. */
+    private fun decoderKey(decoder: ModelDecoder<*>): String = decoder.javaClass.name
 
     fun <Model : DBModel> events(decoder: ModelDecoder<Model>): ValueStream = database.openValueStream(epoch, ReadRequest.Events(decoder.modelName))
 
