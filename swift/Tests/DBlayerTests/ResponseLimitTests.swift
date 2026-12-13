@@ -54,7 +54,7 @@ struct ResponseLimitTests {
         defer { session.invalidateAndCancel() }
         let url = "https://example.test/\(UUID().uuidString)/\(length)-\(mode)"
         let target = PutTarget(url: url, headers: [:], connectMs: 10_000, requestMs: 30_000, responseLimit: 16)
-        let outcome = await UrlSessionTransport(session: session).put(target: target, file: PutFile(path: file.path, offset: 0, length: 4), identity: TransferIdentity(operationId: 1, itemId: "x", step: .put), progress: LimitProgress())
+        let outcome = await UrlSessionTransport(session: session, trace: length == 17).put(target: target, file: PutFile(path: file.path, offset: 0, length: 4), identity: TransferIdentity(operationId: 1, itemId: "x", step: .put), progress: LimitProgress())
         if length == 16 { #expect(outcome == .response(status: 200, etag: nil, body: String(repeating: "a", count: 16))) }
         else {
           let failure = try #require(rawFailure(outcome))
@@ -73,7 +73,7 @@ struct ResponseLimitTests {
         defer { session.invalidateAndCancel() }
         let url = "https://example.test/\(UUID().uuidString)/\(length)-\(mode)"
         let request = HttpRequest(author: .session, requestId: 0, attempt: 1, url: url, method: "POST", headers: [:], body: "{}", connectMs: 10_000, requestMs: 30_000, purpose: .standard, responseLimit: 16, operation: "Probe", sequence: nil)
-        let outcome = await UrlSessionTransport(session: session).send(request: request)
+        let outcome = await UrlSessionTransport(session: session, trace: mode == "chunked").send(request: request)
         if length == 16 { #expect(outcome == .response(status: 200, etag: nil, body: String(repeating: "a", count: 16))) }
         else {
           let failure = try #require(rawFailure(outcome))

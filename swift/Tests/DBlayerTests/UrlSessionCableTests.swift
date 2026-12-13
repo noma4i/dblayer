@@ -13,7 +13,7 @@ struct UrlSessionCableTests {
       ? [.success(.data(allowed)), .success(.data(oversized))]
       : [.success(.string(String(decoding: allowed, as: UTF8.self))), .success(.string(String(decoding: oversized, as: UTF8.self)))]
     let events = RecordingEvents()
-    let cable = UrlSessionCable { _ in socket }
+    let cable = UrlSessionCable(trace: binary) { _ in socket }
     guard case let .open(connection) = await cable.open(url: "wss://example.com/api/cable", headers: [:], connectMs: 10_000, events: events) else {
       Issue.record("the cable did not open")
       return
@@ -257,7 +257,7 @@ struct UrlSessionCableTests {
     let refused = Socket()
     refused.openError = URLError(.badServerResponse)
     refused.handshakeStatus = 403
-    let refusing = UrlSessionCable { _ in refused }
+    let refusing = UrlSessionCable(trace: true) { _ in refused }
     guard case let .failed(refusal, status) = await refusing.open(url: "wss://example.com/api/cable", headers: [:], connectMs: 10_000, events: RecordingEvents()) else {
       Issue.record("a refused handshake opened")
       return
