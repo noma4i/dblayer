@@ -48,7 +48,7 @@ impl OutboxState {
         self.removed.remove(&op_id);
         self.removing.remove(&op_id);
         if let Some(session) = self.peers.session { fx.push(Effect::Send(Outbound::new(session, SessionInput::Release { req_id: self.ops[&op_id].request_id }))); }
-        self.answer_waiters(op_id, &OutboxAnswer::Err(Fault::Ended(crate::ffi::EndCause::Discarded)), fx);
+        self.answer_waiters(op_id, &OutboxAnswer::Err(Fault::Discarded { reason: crate::ffi::DiscardReason::TargetRemovedWhileWaiting }), fx);
         let outcome = Self::removal_outcome(&self.ops[&op_id]);
         self.finish(now, op_id, outcome.clone(), true, fx);
         outcome

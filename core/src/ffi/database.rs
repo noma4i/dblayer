@@ -71,7 +71,7 @@ pub(super) fn started(slot: &Starter, build: impl FnOnce() -> std::io::Result<Ru
 
 /// The task of the executor ended without an answer: a cancelled task is `Interrupted`, a task that panicked is `Runtime`.
 pub(super) fn joined(error: tokio::task::JoinError) -> DbError {
-    if error.is_cancelled() { DbError::Interrupted { detail: error.to_string() } } else { DbError::Runtime { detail: error.to_string() } }
+    if error.is_cancelled() { DbError::Interrupted { detail: error.to_string(), discard_reason: None } } else { DbError::Runtime { detail: error.to_string() } }
 }
 
 #[cfg(test)]
@@ -139,8 +139,8 @@ pub(super) async fn on_core<T: Send + 'static>(scope: Scope, work: impl std::fut
     }));
     let _cancel = Cancel(task.abort_handle(), start, dropped, order);
     match answered.await {
-        Ok(output) => output.ok_or_else(|| DbError::Interrupted { detail: "the call was dropped".into() }),
-        Err(_) => Err(task.await.err().map_or_else(|| DbError::Interrupted { detail: "the call ended without an answer".into() }, joined)),
+        Ok(output) => output.ok_or_else(|| DbError::Interrupted { detail: "the call was dropped".into(), discard_reason: None }),
+        Err(_) => Err(task.await.err().map_or_else(|| DbError::Interrupted { detail: "the call ended without an answer".into(), discard_reason: None }, joined)),
     }
 }
 
@@ -572,7 +572,7 @@ fn call_failure(error: crate::owners::calls::CallError) -> DbError {
         CallError::Unauthorized => DbError::Unauthorized { detail: "the server refused the credential".into() },
         CallError::Dropped => DbError::Dropped { detail: "the request left and the answer did not come".into() },
         CallError::InvalidResponse => DbError::Invalid { detail: "the response has no root of the operation".into() },
-        CallError::Interrupted => DbError::Interrupted { detail: "the call ended".into() },
+        CallError::Interrupted => DbError::Interrupted { detail: "the call ended".into(), discard_reason: None },
         CallError::SessionEnded => super::cause_error(&super::EndCause::SessionEnded),
         CallError::Closed => super::cause_error(&super::EndCause::Closed),
         CallError::Storage => DbError::Storage { detail: "the database could not save its state".into() },

@@ -282,7 +282,7 @@ pub(super) fn transport_error(error: DbError) -> core::TransportError {
         DbError::Security { code, detail } => core::TransportError::Security { code, detail },
         DbError::Config { code, detail } => core::TransportError::Config { code, detail },
         DbError::Network { detail } => core::TransportError::Network(detail),
-        DbError::Interrupted { detail } => core::TransportError::Interrupted(detail),
+        DbError::Interrupted { detail, .. } => core::TransportError::Interrupted(detail),
         DbError::NoSession { .. } => core::TransportError::NoSession,
         DbError::Http { status, detail } => core::TransportError::Http { status, body: detail },
         DbError::RequestTooLarge { size, limit } => core::TransportError::RequestTooLarge { size, limit },

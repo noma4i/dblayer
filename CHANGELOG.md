@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- Add typed discard reasons to interrupted write commands.
+
 ### Fixed
 
 - Hold ordinary Android requests during UID network restriction and resume them once unblocked.

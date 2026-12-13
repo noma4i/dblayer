@@ -158,6 +158,7 @@ pub(super) fn end_cause(reason: &RejectReason) -> crate::ffi::EndCause {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Fault {
+    Discarded { reason: crate::ffi::DiscardReason },
     NoSession,
     NotFound,
     /// The row of the batch element at this index does not exist.

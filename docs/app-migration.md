@@ -2,6 +2,8 @@
 
 Steps to move an app to the current version of the library. Do them in this order.
 
+Interrupted errors carry an optional `discardReason`. Update Swift pattern matches for the additional associated value. The reason `target_removed_while_waiting` identifies a pending command whose target was removed.
+
 ## 1. Update the build
 
 1. Take the generator and the binding files of the same release (`dblayer-gen`, `DBlayerFFI.xcframework.zip`, `dblayer.swift`, `dblayer-android.zip`). See [getting started](getting-started.md#use-a-release).

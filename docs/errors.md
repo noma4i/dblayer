@@ -28,6 +28,8 @@ Every call of the library fails with one typed error: `DbError` in Swift and `Db
 | `Runtime`, `Internal` | A task of the library failed, or it met a state it cannot serve, such as a damaged model event (`detail`). |
 | `CorruptManifest` | The manifest of the database file cannot be read. |
 
+An interrupted pending write command carries `discardReason` when its target is removed while it waits. Its `rawValue` is `target_removed_while_waiting` on Swift and Kotlin. Other interruptions have no discard reason. A receipt confirmation retains its operation outcome.
+
 A call that fails in order reports the first failing check. For `upload` the order is `Closed` or `NoSession`, then `Invalid`, then `InFlight`.
 
 ## Where an error arrives

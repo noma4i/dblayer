@@ -160,7 +160,7 @@ pub(crate) fn session_failure(error: crate::owners::session::SessionError) -> Db
         Failed::SessionExists => DbError::Session { code: SessionCode::AlreadyAuthenticated, detail: "the database has a session".into() },
         Failed::Storage(detail) => DbError::Storage { detail },
         Failed::NoSession => super::cause_error(&super::EndCause::SessionEnded),
-        Failed::Interrupted => DbError::Interrupted { detail: "the call ended".into() },
+        Failed::Interrupted => DbError::Interrupted { detail: "the call ended".into(), discard_reason: None },
         Failed::NotSent => DbError::Network { detail: "the request was not sent".into() },
         Failed::Closed => super::command::closed(),
     }

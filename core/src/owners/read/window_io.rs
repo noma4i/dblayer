@@ -88,7 +88,7 @@ impl WindowIo {
 
     fn request(&mut self, stamp: EpochStamp, key: WindowKey, (request, attempt): (RequestId, u32), (page, epoch, kind, reason): (u32, Epoch, RequestKind, crate::transport::RequestReason), cursor: Option<String>, back: &Back<Windows>) {
         if let Err(refused) = (self.admit)(epoch) {
-            return back.reply(stamp, WindowsInput::Failure { request, attempt, error: RequestError { class: ErrorClass::Permanent, failure: crate::ffi::DbError::Interrupted { detail: refused.0 } } });
+            return back.reply(stamp, WindowsInput::Failure { request, attempt, error: RequestError { class: ErrorClass::Permanent, failure: crate::ffi::DbError::Interrupted { detail: refused.0, discard_reason: None } } });
         }
         let token = CancelToken::new();
         self.open.retain(|_, flight| !flight.is_cancelled());
@@ -106,7 +106,7 @@ impl WindowIo {
                 biased;
                 () = token.cancelled() => None,
                 outcome = async {
-                    if let Err(refused) = admit(epoch) { return TransportOutcome::Error(RequestError { class: ErrorClass::Permanent, failure: crate::ffi::DbError::Interrupted { detail: refused.0 } }); }
+                    if let Err(refused) = admit(epoch) { return TransportOutcome::Error(RequestError { class: ErrorClass::Permanent, failure: crate::ffi::DbError::Interrupted { detail: refused.0, discard_reason: None } }); }
                     ask((&gate, epoch), codec.as_ref(), (&key, page, kind), (cursor.as_deref(), crate::transport::WireIds::new(crate::transport::Author::Window, request, u64::from(attempt))), reason).await
                 } => Some(outcome),
             };

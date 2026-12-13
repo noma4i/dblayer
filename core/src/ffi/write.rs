@@ -33,6 +33,11 @@ pub(super) fn refused(fault: Fault, what: &str) -> DbError {
         Fault::Landing => DbError::InFlight { detail: format!("{what}: the final answer of the previous upload is landing") },
         Fault::PreviousUploadRunning => DbError::PreviousUploadRunning { detail: format!("{what}: the previous upload of the target is sending its final mutation") },
         Fault::Ended(cause) => super::cause_error(&cause),
+        Fault::Discarded { reason } => {
+            let mut error = super::cause_error(&super::EndCause::Discarded);
+            if let DbError::Interrupted { discard_reason, .. } = &mut error { *discard_reason = Some(reason); }
+            error
+        }
         Fault::RestoreFailed => DbError::Invalid { detail: format!("{what}: the stored operation cannot be read, discard it") },
         Fault::StateLost => DbError::Session { code: crate::transport::SessionCode::StateLost, detail: "the pending request of the session was lost".into() },
         Fault::Runtime(detail) => DbError::Runtime { detail },

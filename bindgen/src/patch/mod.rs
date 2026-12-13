@@ -22,7 +22,20 @@ pub fn swift(source: &str) -> Result<String, String> {
     if source.matches("fatalError(\"Cancellation not supported yet\")").count() != 1 { return Err("unexpected UniFFI Swift cancellation status".into()); }
     let source = source.replace("fatalError(\"Cancellation not supported yet\")", "throw CancellationError()");
     let source = cancellable_calls(&source)?;
-    foreign_future_gate(&source)
+    let source = foreign_future_gate(&source)?;
+    swift_interrupted(&source)
+}
+
+fn swift_interrupted(source: &str) -> Result<String, String> {
+    let declaration = "    case Interrupted(detail: String, discardReason: DiscardReason?";
+    expect_lines(source, declaration, 1)?;
+    let source = source.replace(declaration, "    case Interrupted(detail: String, discardReason: DiscardReason? = nil");
+    let (prefix, tail) = source.split_once("enum DbError: ").ok_or("missing Swift DbError")?;
+    let (body, suffix) = tail.split_once("\n#if compiler(>=6)").ok_or("missing Swift DbError end")?;
+    let description = "        String(reflecting: self)";
+    expect_lines(body, description, 1)?;
+    let body = body.replace(description, "        if case let .Interrupted(detail, _) = self { return \"\\(String(reflecting: Self.self)).Interrupted(detail: \\(String(reflecting: detail)))\" }\n        return String(reflecting: self)");
+    Ok(format!("{prefix}enum DbError: {body}\n#if compiler(>=6){suffix}"))
 }
 
 fn cancellable_calls(source: &str) -> Result<String, String> {
@@ -102,7 +115,19 @@ pub fn kotlin(source: &str) -> Result<String, String> {
         output.push('\n');
     }
     let output = scalar_completions(&output)?;
+    let output = kotlin_interrupted(&output)?;
     Ok(format!("{output}{KOTLIN_RUNTIME}"))
+}
+
+fn kotlin_interrupted(source: &str) -> Result<String, String> {
+    let (prefix, tail) = source.split_once("    class Interrupted(").ok_or("missing Kotlin Interrupted")?;
+    let (body, suffix) = tail.split_once("\n    }").ok_or("missing Kotlin Interrupted end")?;
+    let field = "        val `discardReason`: DiscardReason?";
+    let message = "            get() = \"detail=${ `detail` }, discardReason=${ `discardReason` }\"";
+    expect_lines(body, field, 1)?;
+    expect_lines(body, message, 1)?;
+    let body = body.replace(field, "        val `discardReason`: DiscardReason? = null").replace(message, "            get() = \"detail=${ `detail` }\"");
+    Ok(format!("{prefix}    class Interrupted({body}\n    }}{suffix}"))
 }
 
 fn scalar_completions(source: &str) -> Result<String, String> {

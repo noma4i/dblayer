@@ -6,6 +6,11 @@ import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
 
+val DiscardReason.rawValue: String
+    get() = when (this) {
+        DiscardReason.TARGET_REMOVED_WHILE_WAITING -> "target_removed_while_waiting"
+    }
+
 object DBlayer {
     internal val opener = OpenDatabase()
 

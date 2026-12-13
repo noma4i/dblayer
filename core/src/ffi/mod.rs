@@ -89,6 +89,9 @@ pub use cloud::{CloudAccount, CloudActivity, CloudApplication, CloudBackend, Clo
 pub use crate::transport::{HttpRequest, RawFailure, RawOutcome};
 pub use transport::{ByteProgress, OnlineSink, PlatformObserver, PutTarget, Transport};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum DiscardReason { TargetRemovedWhileWaiting }
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
 pub enum DbError {
     #[error("no session: {detail}")]
@@ -122,7 +125,7 @@ pub enum DbError {
     #[error("network: {detail}")]
     Network { detail: String },
     #[error("interrupted: {detail}")]
-    Interrupted { detail: String },
+    Interrupted { detail: String, discard_reason: Option<DiscardReason> },
     #[error("http {status}: {detail}")]
     Http { status: u16, detail: String },
     #[error("request is {size} bytes, exceeding the local limit of {limit} bytes")]
@@ -156,7 +159,7 @@ pub(super) fn cause_error(cause: &EndCause) -> DbError {
         EndCause::Invalid { detail } => DbError::Invalid { detail: detail.clone() },
         EndCause::Storage { error } => DbError::Storage { detail: error.clone() },
         EndCause::Internal { detail } => DbError::Internal { detail: detail.clone() },
-        cause @ (EndCause::Cancelled | EndCause::Discarded) => DbError::Interrupted { detail: format!("{cause:?}") },
+        cause @ (EndCause::Cancelled | EndCause::Discarded) => DbError::Interrupted { detail: format!("{cause:?}"), discard_reason: None },
     }
 }
 
@@ -207,7 +210,7 @@ impl From<crate::transport::TransportError> for DbError {
             TransportError::RequestTooLarge { size, limit } => Self::RequestTooLarge { size, limit },
             TransportError::ResponseTooLarge { limit } | TransportError::SentAnswerTooLarge { limit } => Self::ResponseTooLarge { limit },
             TransportError::Network(detail) => Self::Network { detail },
-            TransportError::Interrupted(detail) => Self::Interrupted { detail },
+            TransportError::Interrupted(detail) => Self::Interrupted { detail, discard_reason: None },
             TransportError::NoSession => Self::NoSession { detail: "the session ended".into() },
             TransportError::Decode(detail) | TransportError::Invalid(detail) => Self::Invalid { detail },
             TransportError::Session { code: crate::transport::SessionCode::Unauthenticated, detail } => Self::Unauthorized { detail },
