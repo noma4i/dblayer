@@ -17,7 +17,7 @@ extension RawOutcome {
 
 struct UrlSessionHttp: Sendable {
   let session: URLSession
-  var trace = false
+  let trace: Bool
 
   func exchange(_ request: HttpRequest) async -> RawOutcome {
     guard let url = URL(string: request.url) else { return .failed(failure: RawFailure(domain: "url", code: nil, message: "")) }

@@ -1,2 +1,4 @@
 # file<TAB>count<TAB>line text<TAB>owner<TAB>reason.
 Network/BoundedExchange.swift	1	continuation?.resume(throwing: URLError(.badServerResponse))	coordinator	URLSession ends a task with an error or with a response, the branch closes the type
+UrlSessionCable.swift	1	events.ended(closeCode: nil, reason: nil, failure: RawFailure(domain: "cable", code: nil, message: "unknown cable frame"))	coordinator	the current Foundation SDK Message has only data and string, the branch handles a future SDK case
+UrlSessionCable.swift	1	return	coordinator	the current Foundation SDK Message has only data and string, the branch handles a future SDK case
