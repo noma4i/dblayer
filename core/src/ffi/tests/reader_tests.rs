@@ -54,6 +54,9 @@ async fn boundary_reader_orders_a_pull_of_another_reader_is_invalid_and_leaves_t
     let first = claimed(within(stream.claim_reader()).await);
     assert!(matches!(within(stream.pull(first + 1)).await, Some(ReadValue::Ended { cause: EndCause::Invalid { .. } })));
     assert!(matches!(within(stream.pull(first)).await, Some(ReadValue::Snapshot { .. })));
+    within(stream.cancel()).await;
+    assert!(matches!(within(stream.pull(first)).await, Some(ReadValue::Ended { cause: EndCause::Cancelled })));
+    assert!(within(stream.pull(first)).await.is_none());
     within(db.close_database()).await.unwrap();
 }
 
@@ -196,4 +199,39 @@ async fn projected_entity_reuses_only_a_live_source() {
     }
     within(db.close_database()).await.unwrap();
     assert!(wrong.is_empty(), "incorrect source reuse after {wrong:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retired_entity_source_ends_its_reader_once() {
+    struct Screen;
+    impl crate::ffi::EntityMirror for Screen {}
+    let db = open().await;
+    let mut failures = Vec::new();
+    for action in ["pending", "between", "before claim"] {
+        let binding = db.projected_entity(db.session_epoch(), "Note".into(), action.into(), crate::ffi::ReadFetch::Never, "Note".into(), Arc::new(Screen));
+        let stream = binding.source.unwrap();
+        if action == "before claim" {
+            binding.lease.release();
+            within(crate::ffi::owners_drained(&db)).await.unwrap();
+        }
+        let reader = claimed(within(stream.claim_reader()).await);
+        if action != "before claim" {
+            assert!(matches!(within(stream.pull(reader)).await, Some(ReadValue::Snapshot { .. })));
+        }
+        let mut pending = Box::pin(stream.pull(reader));
+        if action == "pending" {
+            assert!(std::future::poll_fn(|cx| std::task::Poll::Ready(std::future::Future::poll(pending.as_mut(), cx).is_pending())).await);
+            within(crate::ffi::owners_drained(&db)).await.unwrap();
+        }
+        binding.lease.release();
+        within(crate::ffi::owners_drained(&db)).await.unwrap();
+        let first = within(pending).await;
+        let expected = if action == "pending" { EndCause::Closed } else { EndCause::Cancelled };
+        let next = within(stream.pull(reader)).await;
+        if first != Some(ReadValue::Ended { cause: expected }) || next.is_some() {
+            failures.push((action, first, next));
+        }
+    }
+    within(db.close_database()).await.unwrap();
+    assert!(failures.is_empty(), "expected one end then no value: {failures:?}");
 }
