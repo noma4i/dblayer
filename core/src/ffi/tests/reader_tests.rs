@@ -157,3 +157,39 @@ async fn boundary_reader_unknown_cancelled() {
     }
     within(db.close_database()).await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn projected_entity_reuses_only_a_live_source() {
+    struct Screen;
+    impl crate::ffi::EntityMirror for Screen {}
+    let db = open().await;
+    let mut wrong = Vec::new();
+    for action in ["cancel", "release", "drop pull", "other reader"] {
+        let acquire = || db.projected_entity(db.session_epoch(), "Note".into(), action.into(), crate::ffi::ReadFetch::Never, "Note".into(), Arc::new(Screen));
+        let first = acquire();
+        let stream = first.source.unwrap();
+        let reader = claimed(within(stream.claim_reader()).await);
+        assert!(matches!(within(stream.pull(reader)).await, Some(ReadValue::Snapshot { .. })));
+        match action {
+            "cancel" => within(stream.cancel()).await,
+            "release" => stream.release_reader(reader),
+            "drop pull" => {
+                let mut pending = Box::pin(stream.pull(reader));
+                assert!(std::future::poll_fn(|cx| std::task::Poll::Ready(std::future::Future::poll(pending.as_mut(), cx).is_pending())).await);
+                within(crate::ffi::owners_drained(&db)).await.unwrap();
+                drop(pending);
+                assert!(matches!(within(stream.pull(reader)).await, Some(ReadValue::Ended { cause: EndCause::Cancelled })));
+            }
+            _ => {
+                stream.release_reader(reader + 1);
+                assert!(matches!(within(stream.pull(reader + 1)).await, Some(ReadValue::Ended { .. })));
+            }
+        }
+        within(crate::ffi::owners_drained(&db)).await.unwrap();
+        let second = acquire();
+        let same = Arc::ptr_eq(&first.mirror, &second.mirror);
+        if same != (action == "other reader") || same == second.source.is_some() { wrong.push(action); }
+    }
+    within(db.close_database()).await.unwrap();
+    assert!(wrong.is_empty(), "incorrect source reuse after {wrong:?}");
+}

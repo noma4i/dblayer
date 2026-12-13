@@ -270,3 +270,53 @@ async fn a_forward_leaves_the_source_unchanged_upserts_the_answer_row_and_return
         rig.database.close_now();
     }
 }
+
+struct EntityScreen;
+impl crate::ffi::EntityMirror for EntityScreen {}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn projected_entity_readers_share_one_source_until_the_last_release() {
+    use crate::ffi::{ReadClaim, ReadFetch};
+    let rig = Rig::encrypted().await;
+    rig.login_ios("A").await;
+    let db = &rig.database;
+    let epoch = db.session_epoch();
+    let acquire = |id: &str, fetch| db.projected_entity(epoch, "User".into(), id.into(), fetch, "User".into(), Arc::new(EntityScreen));
+    let baseline = bound(db.subscription_census()).await.unwrap().observed_queries;
+    let mut opens = Vec::new();
+    for _ in 0..3 {
+        let database = db.clone();
+        opens.push(tokio::spawn(async move {
+            database.projected_entity(epoch, "User".into(), "user".into(), ReadFetch::Force, "User".into(), Arc::new(EntityScreen))
+        }));
+    }
+    let mut readers = Vec::new();
+    for open in opens { readers.push(bound(open).await.unwrap()); }
+    assert_eq!(readers.iter().filter(|r| r.source.is_some()).count(), 1);
+    let first = readers.swap_remove(readers.iter().position(|r| r.source.is_some()).unwrap());
+    assert!(readers.iter().all(|r| Arc::ptr_eq(&r.mirror, &first.mirror)));
+    let source = first.source.unwrap();
+    first.lease.release();
+    first.lease.release();
+    let ReadClaim::Claimed { reader } = bound(source.claim_reader()).await else { panic!("the surviving readers lost their source") };
+    assert!(matches!(bound(source.pull(reader)).await, Some(ReadValue::Snapshot { .. })));
+    assert_eq!(bound(db.subscription_census()).await.unwrap().observed_queries, baseline + 1);
+    for other in [acquire("other", ReadFetch::Never), acquire("user", ReadFetch::Never)] {
+        assert!(other.source.is_some() && !Arc::ptr_eq(&other.mirror, &first.mirror));
+    }
+    drop(readers);
+    settle(&rig).await;
+    assert_eq!(bound(db.subscription_census()).await.unwrap().observed_queries, baseline);
+    let fresh = acquire("user", ReadFetch::Force);
+    assert!(fresh.source.is_some() && !Arc::ptr_eq(&fresh.mirror, &first.mirror));
+    drop(source);
+    first.lease.release();
+    assert!(acquire("user", ReadFetch::Force).source.is_none());
+    bound(db.session_reset()).await.unwrap();
+    rig.login_ios("B").await;
+    let next = db.projected_entity(db.session_epoch(), "User".into(), "user".into(), ReadFetch::Force, "User".into(), Arc::new(EntityScreen));
+    assert!(next.source.is_some() && !Arc::ptr_eq(&fresh.mirror, &next.mirror));
+    let stale = acquire("user", ReadFetch::Force);
+    assert!(!Arc::ptr_eq(&stale.mirror, &fresh.mirror) && !Arc::ptr_eq(&stale.mirror, &next.mirror));
+    db.close_now();
+}
