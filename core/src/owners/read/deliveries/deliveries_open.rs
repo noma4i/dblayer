@@ -51,6 +51,7 @@ impl Delivery {
             wants: false,
             pending_read: None,
             deferred: None,
+            live_token: None,
         }
     }
 

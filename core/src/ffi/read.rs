@@ -73,7 +73,7 @@ pub enum ReadValue {
     Ended { cause: EndCause },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum ReadFetch {
     Never,
     Stale,
@@ -237,6 +237,7 @@ pub struct ReadStream {
     /// The epoch of the open, and the relation the request reads from the server.
     epoch: u64,
     load: Option<RelationLoad>,
+    released: std::sync::atomic::AtomicBool,
 }
 
 struct RelationLoad {
@@ -272,6 +273,14 @@ impl ReadStream {
         if ended.is_some() { return None; }
         *ended = Some(cause.clone());
         Some(ReadValue::Ended { cause })
+    }
+
+    /// Ends the stream in the core once, while its handles may still live.
+    pub(super) fn release(&self) {
+        if self.released.swap(true, std::sync::atomic::Ordering::SeqCst) { return; }
+        let Some(life) = self.life() else { return };
+        let stream = self.stream;
+        self.order.enter(move || life.release_stream(stream));
     }
 }
 
@@ -382,11 +391,7 @@ impl ReadStream {
 pub enum ReadClaim { Claimed { reader: u64 }, Ended { cause: EndCause } }
 
 impl Drop for ReadStream {
-    fn drop(&mut self) {
-        let Some(life) = self.life() else { return };
-        let stream = self.stream;
-        self.order.enter(move || life.release_stream(stream));
-    }
+    fn drop(&mut self) { self.release(); }
 }
 
 /// The tables a stream of `model` reads: its own, those of the rows its nested references read, and those of the children of derived fields.
@@ -525,7 +530,12 @@ impl Database {
     /// The session of the database now, read from the published value: no network and no storage.
     pub fn session_status(&self) -> Result<SessionStatus, DbError> { status_of_published(&self.life.published()) }
 
-    pub fn subscribe_values(&self, epoch: u64, request: ReadRequest) -> Arc<ReadStream> {
+    pub fn subscribe_values(&self, epoch: u64, request: ReadRequest) -> Arc<ReadStream> { self.subscribe(epoch, request, None) }
+}
+
+impl Database {
+    /// `token` goes with an entity stream to `Deliveries`, which holds it while the stream delivers (D-517).
+    pub(super) fn subscribe(&self, epoch: u64, request: ReadRequest, token: Option<Arc<()>>) -> Arc<ReadStream> {
         let stream = self.life.next_stream_id();
         let valid = if matches!(&request, ReadRequest::Entity { .. }) {
             let (db, me, request) = (self.db.clone(), self.me.clone(), request.clone());
@@ -534,7 +544,7 @@ impl Database {
                 let (view, waiting) = entity_view(&db, model, id, *fetch, false).ok()?;
                 let deferred = Self::deferred_of(me.clone(), &request, waiting);
                 Some((view, deferred))
-            }));
+            }), token);
             let revision = self.db.published_revision().load(std::sync::atomic::Ordering::Acquire);
             self.life.open_entity_stream(stream, prepare, epoch, revision);
             true
@@ -558,7 +568,7 @@ impl Database {
             (ReadRequest::List { query } | ReadRequest::Count { query }, true) => query.relation.as_ref().map(|relation| RelationLoad { model: query.model.clone(), relation: relation.clone(), params_json: query.params_json.clone() }),
             _ => None,
         };
-        Arc::new_cyclic(|me| ReadStream { me: me.clone(), database: self.me.clone(), order: Arc::default(), stream, ended: std::sync::Mutex::new(None), readers: Arc::new(std::sync::Mutex::new(ReadReaders::default())), wire, requests: matches!(request, ReadRequest::Requests), epoch, load })
+        Arc::new_cyclic(|me| ReadStream { me: me.clone(), database: self.me.clone(), order: Arc::default(), stream, ended: std::sync::Mutex::new(None), readers: Arc::new(std::sync::Mutex::new(ReadReaders::default())), wire, requests: matches!(request, ReadRequest::Requests), epoch, load, released: Default::default() })
     }
 }
 

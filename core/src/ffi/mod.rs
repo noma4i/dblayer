@@ -49,6 +49,8 @@ mod upload_rounds;
 mod preparer;
 mod event;
 pub use event::WireModelEvent;
+mod entity_projection;
+pub use entity_projection::{EntityBinding, EntityLease, EntityMirror};
 pub mod upload_wire;
 pub mod wire;
 

@@ -146,8 +146,9 @@ impl std::fmt::Debug for Rebind {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { formatter.write_str("Rebind") }
 }
 
+/// The view of an entity stream, built on the owner, and the token the stream holds while it is `Opening` or `Live`.
 #[derive(Clone)]
-pub struct EntityPreparation(pub std::sync::Arc<dyn Fn() -> Option<(View, Option<Deferred>)> + Send + Sync>);
+pub struct EntityPreparation(pub std::sync::Arc<dyn Fn() -> Option<(View, Option<Deferred>)> + Send + Sync>, pub Option<std::sync::Arc<()>>);
 
 impl std::fmt::Debug for EntityPreparation {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { formatter.write_str("EntityPreparation") }
@@ -437,6 +438,8 @@ struct Delivery {
     pending_read: Option<(u64, ReadVersion, Whole)>,
     /// The node read waits for the swap of the subject.
     deferred: Option<Deferred>,
+    /// The entity index reads it weakly to know that this source still delivers (D-517).
+    live_token: Option<std::sync::Arc<()>>,
 }
 
 fn entity_row(view: &View) -> Option<(String, &str)> {
@@ -548,8 +551,9 @@ impl DeliveriesState {
     }
 
     fn settle(&mut self, stream: StreamId) {
-        let Some(machine) = self.streams.get(&stream) else { return };
+        let Some(machine) = self.streams.get_mut(&stream) else { return };
         if !matches!(machine.stage, DeliveryStage::Opening | DeliveryStage::Live) {
+            machine.live_token = None;
             self.watchers.remove(&stream);
             let own = entity_row(&machine.view);
             for table in &machine.view.tables {
@@ -683,6 +687,8 @@ impl StateOwner for Deliveries {
                     None => (View::invalid(), false, None),
                 };
                 open(state, stream, epoch, identity, revision, (view, valid, deferred), &mut out);
+                if let Some(machine) = state.streams.get_mut(&stream) { machine.live_token = prepare.1; }
+                state.settle(stream);
             }
             DeliveryInput::Open { stream, view, epoch, identity, valid, revision, deferred } => {
                 open(state, stream, epoch, identity, revision, (view, valid, deferred), &mut out);
