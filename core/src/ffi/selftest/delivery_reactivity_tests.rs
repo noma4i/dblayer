@@ -113,7 +113,7 @@ pub(super) async fn feed_database_over(path: Option<String>, held: Arc<crate::ff
     let observed = (token.clone(), opened.clone());
     let cable = crate::transport::encrypted::cable::tests::peer_tests::CablePeer::observed(encrypted.clone(), move |event| {
         if let crate::transport::encrypted::cable::tests::peer_tests::PeerEvent::Subscribed(subscribed) = event { *observed.0.lock().unwrap() = Some(subscribed); observed.1.notify_one(); }
-    });
+    }).answering_close();
     let clock = crate::ffi::TestClock::new(1_000_000);
     let transport = Arc::new(FeedTransport { cable, token, opened, clock: clock.clone() });
     let database = bound(Database::open_with_clock(crate::ffi::Config { path }, crate::ffi::specs(models), crate::ffi::OpenPorts { partial_operations: true, transport: Some(transport.clone()), encrypted: Some(encrypted), credentials: Some(held.clone()), http: Some(world), endpoint: Some(crate::ffi::FAKE_ENDPOINT.into()), ..Default::default() }, clock)).await.unwrap();

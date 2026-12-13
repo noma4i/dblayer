@@ -37,6 +37,7 @@ pub(crate) struct CablePeer {
     next: Arc<AtomicUsize>,
     received: Arc<AtomicUsize>,
     observer: Option<Observer>,
+    answers_close: bool,
     contract: Option<Arc<Mutex<crate::server_contract::CableContract>>>,
 }
 
@@ -57,9 +58,10 @@ impl PlatformSocket for PeerLink {
         }
     }
 
-    fn close(&self, _: u16, _: String) {
+    fn close(&self, code: u16, reason: String) {
         if let Some(connection) = self.peer.connection(&self.token) { *connection.subscription.lock().unwrap() = None; }
         self.peer.observe(PeerEvent::Closed(self.token.clone()));
+        if self.peer.answers_close { self.peer.close_with(&self.token, code, &reason); }
     }
 
     fn cancel(&self) {}
@@ -67,7 +69,12 @@ impl PlatformSocket for PeerLink {
 
 impl CablePeer {
     pub(crate) fn new(config: crate::transport::EncryptedConfig) -> Self {
-        Self { config, connections: Arc::default(), next: Arc::default(), received: Arc::default(), observer: None, contract: None }
+        Self { config, connections: Arc::default(), next: Arc::default(), received: Arc::default(), observer: None, answers_close: false, contract: None }
+    }
+
+    pub(crate) fn answering_close(mut self) -> Self {
+        self.answers_close = true;
+        self
     }
 
     pub(crate) fn with_contract(mut self, contract: Arc<Mutex<crate::server_contract::CableContract>>) -> Self {

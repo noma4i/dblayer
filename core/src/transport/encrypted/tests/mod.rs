@@ -11,5 +11,5 @@ mod key_tests;
 mod origin_tests;
 mod persisted_query_tests;
 mod refused_sequence_tests;
-mod sealed_errors_tests;
+pub(crate) mod sealed_errors_tests;
 pub(crate) mod protocol_tests;

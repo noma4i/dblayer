@@ -26,6 +26,14 @@ const TABLE: [(&str, SessionCode); 11] = [
     ("ALREADY_AUTHENTICATED", SessionCode::AlreadyAuthenticated),
 ];
 
+pub(crate) fn expected_refusal_detail(server: &FakeServer, wire: &str, numbered: bool, confirmed: bool) -> String {
+    if wire != "SEQUENCE_CONFLICT" || !numbered { return json!({"error": wire}).to_string(); }
+    let seen = server.seen();
+    let held = seen.iter().rev().find_map(|request| request["sequence"].as_i64()).expect("the mutation carried a sequence");
+    let returned = if confirmed { held.to_string() } else { "none".into() };
+    format!("sequence conflict: source=server held_sequence={held} returned_sequence={returned}")
+}
+
 struct Rig {
     transport: Arc<EncryptedTransport>,
     server: Arc<FakeServer>,
@@ -90,7 +98,7 @@ async fn a_session_code_is_typed_keeps_the_credential_and_retains_only_conflicti
                 if code == SessionCode::Unauthenticated {
                     assert!(matches!(error, TransportError::Http { status: 401, .. }), "{case}: {error:?}");
                 } else {
-                    assert_eq!(error, TransportError::Session { code, detail: json!({ "error": wire }).to_string() }, "{case}: the detail is the unchanged body (wire.md:10)");
+                    assert_eq!(error, TransportError::Session { code, detail: expected_refusal_detail(&rig.server, wire, mutation, confirmed) }, "{case}: the detail matches the request class");
                 }
                 let retained = mutation && code == SessionCode::SequenceConflict;
                 assert_eq!((rig.credentials.value(), pending(&rig.db)), (credential.clone(), retained), "{case}: lifecycle sess_calling_sequence_conflict retains the conflicting pair, other terminal refusals clear it");

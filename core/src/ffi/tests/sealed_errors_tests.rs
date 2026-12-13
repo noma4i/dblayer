@@ -4,6 +4,7 @@ use super::encrypted_tests::{SubscriptionsOnly, ThroughServer};
 use super::session_guards_tests::{Rig, SOCIAL_BODY};
 use super::{Config, Database, DbError, EncryptedConfig, SessionCode};
 use crate::schema::{ActionDeclaration, Coverage, FieldSpec, ModelSpec, RelationSpec, RemoteShape, RemoteSpec, RootShape};
+use crate::transport::encrypted::tests::sealed_errors_tests::expected_refusal_detail;
 use crate::transport::encrypted::tests::vectors_tests::{origin, pin, public_key_der_b64};
 use crate::value::ScalarKind;
 
@@ -92,8 +93,8 @@ async fn a_session_code_in_a_sealed_answer_reaches_the_bridge_typed_for_every_en
                         continue;
                     } else {
                         let (got, detail) = session(error);
-                        let refusal = serde_json::from_str::<serde_json::Value>(&detail).ok().and_then(|body| body["error"].as_str().map(str::to_string));
-                        assert_eq!((got, refusal.as_deref()), (code, Some(wire)), "{case}: the error carries the refusal body unchanged, got {detail:?}");
+                        let expected = expected_refusal_detail(&rig.server, wire, entry == "run mutation", confirmed);
+                        assert_eq!((got, detail), (code, expected), "{case}");
                     }
                     assert_eq!((rig.credentials.inner.value(), rig.touched().1), (credential.clone(), 0), "{case}");
                 }
@@ -126,8 +127,8 @@ async fn a_session_code_on_a_queued_mutation_reaches_settled_typed_and_keeps_the
             }
             let Err(super::DbError::Rejected { failure, kept: true }) = outcome else { panic!("expected rejection: {outcome:?}") };
 
-            let refusal = serde_json::from_str::<serde_json::Value>(&failure.message).ok().and_then(|body| body["error"].as_str().map(str::to_string));
-            assert_eq!((failure.session_code, refusal.as_deref()), (Some(code), Some(wire)), "{case}: the failure carries the refusal body unchanged, got {:?}", failure.message);
+            let expected = expected_refusal_detail(&rig.server, wire, true, confirmed);
+            assert_eq!((failure.session_code, failure.message), (Some(code), expected), "{case}");
             assert_eq!((rig.credentials.inner.value(), rig.touched().1), (credential, 0), "{case}");
         }
     }

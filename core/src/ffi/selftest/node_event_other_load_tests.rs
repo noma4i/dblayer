@@ -49,7 +49,7 @@ pub(super) async fn open(world: Arc<World>) -> (Arc<Database>, Arc<Cable>, Arc<c
     let signal = cable_opened.clone();
     let peer = crate::transport::encrypted::cable::tests::peer_tests::CablePeer::observed(encrypted.clone(), move |event| {
         if let crate::transport::encrypted::cable::tests::peer_tests::PeerEvent::Subscribed(subscribed) = event { *observed.lock().unwrap() = Some(subscribed); signal.notify_one(); }
-    });
+    }).answering_close();
     let cable = Arc::new(Cable { peer, token, opened: cable_opened });
     let clock = crate::ffi::TestClock::new(1_000_000);
     let database = bound(Database::open_with_clock(crate::ffi::Config { path: None }, crate::ffi::specs(serde_json::to_string(&vec![presence]).unwrap()), crate::ffi::OpenPorts { partial_operations: true, transport: Some(cable.clone()), encrypted: Some(encrypted), credentials: Some(Arc::new(crate::ffi::tests::session_guards_tests::WatchedHeld::default())), http: Some(world), endpoint: Some(crate::ffi::FAKE_ENDPOINT.into()), ..Default::default() }, clock.clone())).await.unwrap();

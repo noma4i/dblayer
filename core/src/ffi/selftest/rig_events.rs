@@ -24,7 +24,7 @@ impl Events {
                 PeerEvent::Subscribed(subscribed) => crate::lock::effect(|| { seen.send_replace(Some(subscribed)); }),
                 PeerEvent::Closed(closed) => crate::lock::effect(|| { seen.send_if_modified(|token| { let live = token.as_deref() == Some(closed.as_str()); if live { *token = None; } live }); }),
             }
-        });
+        }).answering_close();
         Events { peer, token, streams: tokio::sync::Mutex::new(BTreeMap::new()) }
     }
 }
