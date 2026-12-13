@@ -318,5 +318,36 @@ async fn projected_entity_readers_share_one_source_until_the_last_release() {
     assert!(next.source.is_some() && !Arc::ptr_eq(&fresh.mirror, &next.mirror));
     let stale = acquire("user", ReadFetch::Force);
     assert!(!Arc::ptr_eq(&stale.mirror, &fresh.mirror) && !Arc::ptr_eq(&stale.mirror, &next.mirror));
+    let refused = stale.source.unwrap();
+    assert!(matches!(bound(refused.pull_next()).await, Some(ReadValue::Ended { cause: crate::ffi::EndCause::SessionEnded })));
     db.close_now();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn projected_entity_shares_a_pending_node_load_after_the_first_reader_leaves() {
+    use crate::ffi::ReadFetch;
+    for fetch in [ReadFetch::IfMissing, ReadFetch::Stale] {
+        let rig = Rig::encrypted().await;
+        rig.login_ios("A").await;
+        let db = &rig.database;
+        let epoch = db.session_epoch();
+        let open = || db.projected_entity(epoch, "User".into(), "other".into(), fetch, "User".into(), Arc::new(EntityScreen));
+        rig.world.answer_with("UserNode", json!({"data":{"node":{"__typename":"User","id":"other","name":"shared"}}}));
+        let before = rig.world.count("UserNode");
+        let gate = rig.world.hold_next("UserNode");
+        let first = open();
+        let source = first.source.unwrap();
+        gate.entered().await;
+        let second = open();
+        assert!(second.source.is_none() && Arc::ptr_eq(&first.mirror, &second.mirror));
+        first.lease.release();
+        gate.release();
+        settle(&rig).await;
+        let value = bound(db.read_row(epoch, "User".into(), "other".into())).await.unwrap().unwrap();
+        assert!(named(&value, "shared"));
+        assert!(matches!(bound(source.pull_next()).await, Some(ReadValue::Snapshot { .. })));
+        assert_eq!(rig.world.count("UserNode") - before, 1, "{fetch:?}");
+        second.lease.release();
+        db.close_now();
+    }
 }

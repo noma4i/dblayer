@@ -55,7 +55,12 @@ class NodeReadTest {
                 DBlayer.sessionReset()
                 second.projection.first { it.ended == EndCause.SessionEnded }
                 val stale = account.projectedEntity(Container, "c1", scope = this)
-                try { assertEquals(null, stale.value) } finally { stale.close() }
+                try {
+                    val terminal = stale.projection.first { it.ended != null }
+                    assertEquals(EndCause.SessionEnded, terminal.ended)
+                    assertEquals(null, terminal.revision)
+                    assertEquals(null, stale.value)
+                } finally { stale.close() }
             } finally {
                 second.close()
             }

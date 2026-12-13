@@ -83,6 +83,8 @@ extension BridgeProbeTests {
     try await DB.sessionReset()
     await eventually("the reader reports the epoch end") { second.projection.ended == .sessionEnded }
     let stale = scope.projectedEntity(Container.self, "c1")
+    await eventually("the stale scope ends before a snapshot") { stale.projection.ended == .sessionEnded }
+    #expect(stale.projection.revision == nil)
     #expect(stale.value == nil)
   }
 }
