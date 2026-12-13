@@ -3,6 +3,10 @@ package com.noma4i.dblayer
 import com.noma4i.dblayer.models.Container
 import com.noma4i.dblayer.models.Moment
 import com.noma4i.dblayer.models.modelsJSON
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -25,6 +29,41 @@ class NodeReadTest {
     }
 
     private fun MockTransport.callsOf(operation: String) = calls.filter { it.operationName == operation }
+
+    @Test
+    fun secondReaderReadsWarmValueSynchronously() = bounded {
+        val (transport, clock) = open()
+        transport.enqueue("ContainerNode", """{"data":{"node":{"id":"c1","title":"warm"}}}""")
+        Container.node("c1")
+        val account = AccountScope.current()
+        val job = Job(coroutineContext[Job])
+        val owner = CoroutineScope(coroutineContext + job)
+        val first = account.projectedEntity(Container, "c1", ReadFetch.NEVER, scope = owner)
+        try {
+            val revision = first.projection.first { it.rows.firstOrNull()?.title == "warm" }.revision
+            assertEquals(1uL, DBlayer.subscriptionCensus().observedQueries)
+            val second = account.projectedEntity(Container, "c1", ReadFetch.NEVER, scope = this)
+            try {
+                val initial = second.projection.value
+                val count = DBlayer.subscriptionCensus().observedQueries
+                assertEquals(Triple("warm", revision, 1uL), Triple(initial.rows.firstOrNull()?.title, initial.revision, count))
+                job.cancelAndJoin()
+                clock.advance(1000)
+                transport.enqueue("ContainerNode", """{"data":{"node":{"id":"c1","title":"next"}}}""")
+                Container.node("c1", force = true)
+                second.projection.first { it.rows.firstOrNull()?.title == "next" }
+                DBlayer.sessionReset()
+                second.projection.first { it.ended == EndCause.SessionEnded }
+                val stale = account.projectedEntity(Container, "c1", scope = this)
+                try { assertEquals(null, stale.value) } finally { stale.close() }
+            } finally {
+                second.close()
+            }
+        } finally {
+            job.cancel()
+            first.close()
+        }
+    }
 
     @Test
     fun nodePassesItsIdAndForceAndDecodesTheTypedRow() = bounded {

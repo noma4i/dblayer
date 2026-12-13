@@ -54,3 +54,35 @@ extension BridgeProbeTests {
     #expect(nodeCalls(transport, "ContainersByIds").first?.variablesJson == #"{"ids":["c1","c2"]}"#)
   }
 }
+
+extension BridgeProbeTests {
+  @MainActor
+  @Test
+  func secondReaderReadsWarmValueSynchronously() async throws {
+    let (transport, clock) = try await openNodeRig()
+    transport.enqueue("ContainerNode", reply: #"{"data":{"node":{"id":"c1","title":"warm"}}}"#)
+    _ = try await Container.node("c1")
+    let scope = try DB.account()
+    var first: ProjectedEntity<Container>? = scope.projectedEntity(Container.self, "c1", fetch: .never)
+    await eventually("the first reader has the row") { first?.value?.title == "warm" }
+    let revision = try #require(first?.projection.revision)
+    #expect(try await DB.subscriptionCensus().observedQueries == 1)
+    let second = scope.projectedEntity(Container.self, "c1", fetch: .never)
+    #expect(second.value?.title == "warm")
+    #expect(second.projection.revision == revision)
+    #expect(second.state != nil)
+    let observed = try await DB.subscriptionCensus().observedQueries
+    #expect(observed == 1)
+    weak var previous = first
+    first = nil
+    #expect(previous == nil)
+    clock.advance(by: 1)
+    transport.enqueue("ContainerNode", reply: #"{"data":{"node":{"id":"c1","title":"next"}}}"#)
+    _ = try await Container.node("c1", force: true)
+    await eventually("the remaining reader advances") { second.value?.title == "next" }
+    try await DB.sessionReset()
+    await eventually("the reader reports the epoch end") { second.projection.ended == .sessionEnded }
+    let stale = scope.projectedEntity(Container.self, "c1")
+    #expect(stale.value == nil)
+  }
+}
