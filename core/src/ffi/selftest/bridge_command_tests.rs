@@ -304,7 +304,12 @@ async fn projected_entity_readers_share_one_source_until_the_last_release() {
     for other in [acquire("other", ReadFetch::Never), acquire("user", ReadFetch::Never)] {
         assert!(other.source.is_some() && !Arc::ptr_eq(&other.mirror, &first.mirror));
     }
+    let peek = || db.peek_projected_entities(epoch, "User".into(), vec!["user".into()], ReadFetch::Force, "User".into());
+    let observed = peek();
+    assert_eq!(observed.len(), 1);
     drop(readers);
+    assert!(peek().is_empty());
+    assert!(Arc::ptr_eq(&observed[0], &first.mirror));
     settle(&rig).await;
     assert_eq!(bound(db.subscription_census()).await.unwrap().observed_queries, baseline);
     let fresh = acquire("user", ReadFetch::Force);

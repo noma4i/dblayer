@@ -186,6 +186,11 @@ async fn projected_entity_reuses_only_a_live_source() {
             }
         }
         within(crate::ffi::owners_drained(&db)).await.unwrap();
+        let peek = |decoder: &str| db.peek_projected_entities(db.session_epoch(), "Note".into(), vec![action.into()], crate::ffi::ReadFetch::Never, decoder.into());
+        assert!(peek("Different").is_empty());
+        let published = peek("Note");
+        assert_eq!(published.len(), usize::from(action == "other reader"), "{action}");
+        if let Some(hit) = published.first() { assert!(Arc::ptr_eq(hit, &first.mirror)); }
         let second = acquire();
         let same = Arc::ptr_eq(&first.mirror, &second.mirror);
         if same != (action == "other reader") || same == second.source.is_some() { wrong.push(action); }

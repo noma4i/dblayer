@@ -31,6 +31,38 @@ class NodeReadTest {
     private fun MockTransport.callsOf(operation: String) = calls.filter { it.operationName == operation }
 
     @Test
+    fun publishedEntitiesAreAvailableInRequestedOrderBeforeListDelivery() = bounded {
+        val (transport, _) = open()
+        val ids = listOf("c1", "c2", "c3")
+        transport.enqueue("ContainersByIds", """{"data":{"nodes":[{"id":"c1","title":"one"},{"id":"c2","title":"two"},{"id":"c3","title":"three"}]}}""")
+        Container.nodes(ids)
+        val account = AccountScope.current()
+        fun peek(keys: List<String>, fetch: ReadFetch = ReadFetch.NEVER) =
+            account.peekProjectedEntities(Container, keys, fetch).map { it.id }
+        val calls = transport.calls.size
+        val baseline = DBlayer.subscriptionCensus().observedQueries
+        assertEquals(emptyList<String>(), peek(ids))
+        assertEquals(baseline, DBlayer.subscriptionCensus().observedQueries)
+        val held = ids.map { account.projectedEntity(Container, it, scope = this) }
+        try {
+            held.forEach { reader -> reader.projection.first { it.rows.isNotEmpty() } }
+            val order = listOf("c3", "c1", "c2")
+            assertEquals(order, peek(order))
+            assertEquals(listOf("c3", "c1", "c3"), peek(listOf("c3", "absent", "c1", "c3")))
+            assertEquals(emptyList<String>(), peek(ids, ReadFetch.IF_MISSING))
+            assertEquals(emptyList<String>(), peek(listOf("absent"), ReadFetch.FORCE))
+            assertEquals(baseline + 3uL, DBlayer.subscriptionCensus().observedQueries)
+            assertEquals(calls, transport.calls.size)
+            held.first().close()
+            assertEquals(listOf("c3", "c2"), peek(order))
+            DBlayer.sessionReset()
+            assertEquals(emptyList<String>(), peek(order))
+            held.last().projection.first { it.ended == EndCause.SessionEnded }
+            assertEquals(emptyList<String>(), peek(order))
+        } finally { held.forEach { it.close() } }
+    }
+
+    @Test
     fun secondReaderReadsWarmValueSynchronously() = bounded {
         val (transport, clock) = open()
         transport.enqueue("ContainerNode", """{"data":{"node":{"id":"c1","title":"warm"}}}""")

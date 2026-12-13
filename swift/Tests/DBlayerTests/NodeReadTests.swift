@@ -58,6 +58,38 @@ extension BridgeProbeTests {
 extension BridgeProbeTests {
   @MainActor
   @Test
+  func publishedEntitiesAreAvailableInRequestedOrderBeforeListDelivery() async throws {
+    let (transport, _) = try await openNodeRig()
+    let ids = ["c1", "c2", "c3"]
+    transport.enqueue("ContainersByIds", reply: #"{"data":{"nodes":[{"id":"c1","title":"one"},{"id":"c2","title":"two"},{"id":"c3","title":"three"}]}}"#)
+    _ = try await Container.nodes(ids)
+    let account = try DB.account()
+    func peek(_ keys: [String], _ fetch: ReadFetch = .never) -> [String] {
+      account.peekProjectedEntities(Container.self, ids: keys, fetch: fetch).map(\.id)
+    }
+    let calls = transport.calls.count
+    let baseline = try await DB.subscriptionCensus().observedQueries
+    #expect(peek(ids).isEmpty)
+    #expect(try await DB.subscriptionCensus().observedQueries == baseline)
+    var held = ids.map { account.projectedEntity(Container.self, $0) }
+    await eventually("all three live rows have arrived") { held.allSatisfy { $0.value != nil } }
+    let order = ["c3", "c1", "c2"]
+    #expect(peek(order) == order)
+    #expect(peek(["c3", "absent", "c1", "c3"]) == ["c3", "c1", "c3"])
+    #expect(peek(ids, .ifMissing).isEmpty)
+    #expect(peek(["absent"], .force).isEmpty)
+    #expect(try await DB.subscriptionCensus().observedQueries == baseline + 3)
+    #expect(transport.calls.count == calls)
+    held.removeFirst()
+    #expect(peek(order) == ["c3", "c2"])
+    try await DB.sessionReset()
+    #expect(peek(order).isEmpty)
+    await eventually("end reaches live rows") { held.last?.projection.ended == .sessionEnded }
+    #expect(peek(order).isEmpty)
+  }
+
+  @MainActor
+  @Test
   func secondReaderReadsWarmValueSynchronously() async throws {
     let (transport, clock) = try await openNodeRig()
     transport.enqueue("ContainerNode", reply: #"{"data":{"node":{"id":"c1","title":"warm"}}}"#)
