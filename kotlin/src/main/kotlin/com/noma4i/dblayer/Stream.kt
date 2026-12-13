@@ -112,22 +112,27 @@ class ListProjection<Model : DBModel> private constructor(
     fun apply(value: ReadValue, decoder: ModelDecoder<Model>): ListProjection<Model>? = value.listDelivery(decoder)?.let(::apply)
 }
 
+/** Reads a stream of rows into [held] until the stream ends: each delivery is decoded and applied on [Dispatchers.Default]. A delivery that cannot be decoded asks the core for a snapshot. */
+private suspend fun <Model : DBModel> ValueStream.project(decoder: ModelDecoder<Model>, held: MutableStateFlow<ListProjection<Model>>) {
+    values.mapNotNull { value ->
+        try {
+            value.listDelivery(decoder)
+        } catch (error: kotlinx.coroutines.CancellationException) { throw error } catch (error: Exception) {
+            resync()
+            null
+        }
+    }.onEach {
+        held.value = held.value.apply(it)
+    }.flowOn(Dispatchers.Default).collect()
+}
+
 /** The screen model of a stream of rows: a StateFlow over a projection. It reads the stream until its scope completes, and the completion of the reading job ends the stream in the core, also when the scope was cancelled before the first delivery. Rows are decoded and applied on [Dispatchers.Default]. */
 class Projected<Model : DBModel>(val stream: ValueStream, decoder: ModelDecoder<Model>, scope: CoroutineScope) {
     private val held = MutableStateFlow(ListProjection<Model>())
     val projection: StateFlow<ListProjection<Model>> = held.asStateFlow()
     internal val reading: Job = scope.launch(start = CoroutineStart.ATOMIC) {
         try {
-            stream.values.mapNotNull { value ->
-                try {
-                    value.listDelivery(decoder)
-                } catch (error: kotlinx.coroutines.CancellationException) { throw error } catch (error: Exception) {
-                    stream.resync()
-                    null
-                }
-            }.onEach {
-                held.value = held.value.apply(it)
-            }.flowOn(Dispatchers.Default).collect()
+            stream.project(decoder, held)
         } finally {
             stream.close()
         }
@@ -144,6 +149,35 @@ class Projected<Model : DBModel>(val stream: ValueStream, decoder: ModelDecoder<
 
     fun close() {
         reading.cancel()
+    }
+}
+
+/** The projection of one live row, shared by all its readers. */
+internal class EntityProjection<Model : DBModel> : EntityMirror {
+    val held = MutableStateFlow(ListProjection<Model>())
+
+    /** The one reader of [stream]: it belongs to no caller and ends with the stream. */
+    fun read(stream: ValueStream, decoder: ModelDecoder<Model>) {
+        CoroutineScope(Dispatchers.Default).launch {
+            try {
+                stream.project(decoder, held)
+            } finally {
+                stream.close()
+            }
+        }
+    }
+}
+
+/** One reader of a live row. Readers of the same row, decoder and fetch share one stream and one projection, so a later reader has the row at once. [close] or the completion of the job of its scope ends only its own interest. */
+class ProjectedEntity<Model : DBModel> internal constructor(mirror: EntityProjection<Model>, private val lease: EntityLease, scope: CoroutineScope) {
+    val projection: StateFlow<ListProjection<Model>> = mirror.held.asStateFlow()
+    private val completion = scope.coroutineContext[Job]?.invokeOnCompletion { lease.release() }
+
+    val value: Model? get() = projection.value.rows.firstOrNull()
+
+    fun close() {
+        completion?.dispose()
+        lease.release()
     }
 }
 
@@ -257,6 +291,15 @@ class AccountScope private constructor(val epoch: ULong, internal val database: 
 
     /** One row by id. [fetch] tells when the library loads it from the server. */
     fun <Model : DBModel> entity(decoder: ModelDecoder<Model>, id: String, fetch: ReadFetch = ReadFetch.NEVER): ValueStream = database.openValueStream(epoch, ReadRequest.Entity(decoder.modelName, id, fetch))
+
+    /** One live row by id as a StateFlow. It does not wait: a row that another reader already shows is there at once. */
+    fun <Model : DBModel> projectedEntity(decoder: ModelDecoder<Model>, id: String, fetch: ReadFetch = ReadFetch.NEVER, scope: CoroutineScope): ProjectedEntity<Model> {
+        val binding = database.projectedEntity(epoch, decoder.modelName, id, fetch, decoder.javaClass.name, EntityProjection<Model>())
+        @Suppress("UNCHECKED_CAST")
+        val mirror = binding.mirror as EntityProjection<Model>
+        binding.source?.let { mirror.read(ValueStream(epoch, it), decoder) }
+        return ProjectedEntity(mirror, binding.lease, scope)
+    }
 
     fun <Model : DBModel> events(decoder: ModelDecoder<Model>): ValueStream = database.openValueStream(epoch, ReadRequest.Events(decoder.modelName))
 

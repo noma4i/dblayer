@@ -156,6 +156,9 @@ val moment = Moment.create(text = "hello", account = scope).optimisticValue   //
 user.attach(User.avatar, source = file, name = "a.png", mime = "image/png")   // typed file call
 ```
 
+When two screens show the same row, use [`scope.projectedEntity`](docs/live-data.md#sharing-a-live-row).
+The second screen can read the latest delivered value immediately. Each screen can stop reading independently.
+
 ### Encrypted sign-in
 
 Fetch config before opening the database. Both platforms use the same Rust code without credentials or local storage.

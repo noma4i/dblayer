@@ -24,6 +24,7 @@ Each piece of mutable state in the core has one owner with one queue. The owner 
 - Reads involving temporary models use their owning connection. Entirely in-memory databases also share their connection with the writer.
 - Parsing and normalization are done before the writer runs. Only the writer commits, one batch per transaction and one revision per batch.
 - A stream is a journal of at most 256 values in the core. A reader that is slower than the changes gets a restoring snapshot for row changes and a `lost` range for model events. Platforms keep no buffer. See [live data](live-data.md).
+- `scope.projectedEntity` returns immediately. One reader decodes updates off the calling thread for all matching views. Releasing the first view leaves the other readers active.
 - `scope.entity(Model, id)` opens a stream whose first value comes from the cache of the core.
 - Cancelling or dropping a stream stops its work at once without leaking tasks. Cancelling a pending `pull` cancels the stream: its next value is `Ended(Cancelled)` and no delivery follows.
 - A stream whose window loads from the server returns its handle at once. Its first value carries the rows and the state together.

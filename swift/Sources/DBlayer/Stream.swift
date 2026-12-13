@@ -136,6 +136,25 @@ public struct ListProjection<Model: DBModel>: Sendable {
   }
 }
 
+extension ValueStream {
+  /// Reads a stream of rows off the caller: each delivery is decoded and applied, and the finished projection goes to `receive`. A delivery that cannot be decoded asks the core for a snapshot.
+  fileprivate func project<Model: DBModel>(_ receive: @escaping @MainActor @Sendable (ListProjection<Model>) -> Void) -> Task<Void, Never> {
+    Task.detached {
+      var building = ListProjection<Model>()
+      for await value in self {
+        let delivery: ListDelivery<Model>?
+        do { delivery = try ListDelivery(value) } catch {
+          reader.resync()
+          continue
+        }
+        guard let delivery else { continue }
+        building.apply(delivery)
+        await receive(building)
+      }
+    }
+  }
+}
+
 /// The screen model of a stream of rows: Swift Observation over a projection. It reads the stream until it is released, and releasing it ends the stream in the core. Rows are decoded and applied off the main actor, the main actor only assigns the finished projection.
 @MainActor @Observable
 public final class Projected<Model: DBModel> {
@@ -153,19 +172,7 @@ public final class Projected<Model: DBModel> {
 
   public init(_ stream: ValueStream) {
     self.stream = stream
-    reading = Task.detached { [weak self] in
-      var building = ListProjection<Model>()
-      for await value in stream {
-        let delivery: ListDelivery<Model>?
-        do { delivery = try ListDelivery(value) } catch {
-          stream.reader.resync()
-          continue
-        }
-        guard let delivery, let self else { continue }
-        building.apply(delivery)
-        await self.receive(building)
-      }
-    }
+    reading = stream.project { [weak self] in self?.receive($0) }
   }
 
   private func receive(_ built: ListProjection<Model>) { projection = built }
@@ -178,6 +185,31 @@ public final class Projected<Model: DBModel> {
     let stream = stream
     Task { await stream.cancel() }
   }
+}
+
+/// The projection of one live row, shared by all its readers.
+@MainActor @Observable
+final class EntityProjection<Model: DBModel>: EntityMirror {
+  var projection = ListProjection<Model>()
+}
+
+/// One reader of a live row. Readers of the same row, model and `fetch` share one stream and one projection, so a later reader has the row at once. Releasing the reader ends only its own interest.
+@MainActor @Observable
+public final class ProjectedEntity<Model: DBModel> {
+  public var projection: ListProjection<Model> { mirror.projection }
+  public var value: Model? { projection.rows.first }
+  public var state: ReadState? { projection.state }
+  public var phase: ReadPhase? { projection.phase }
+  public var error: DbError? { projection.error }
+  public var isEnded: Bool { projection.ended != nil }
+  private let mirror: EntityProjection<Model>
+  private let lease: EntityLease
+
+  fileprivate init(_ mirror: EntityProjection<Model>, lease: EntityLease) {
+    (self.mirror, self.lease) = (mirror, lease)
+  }
+
+  deinit { lease.release() }
 }
 
 /// The screen model of a count stream.
@@ -365,6 +397,16 @@ public struct AccountScope: Sendable {
   /// One row by id. `fetch` tells when the library loads it from the server.
   public func entity<Model: DBModel>(_: Model.Type, _ id: String, fetch: ReadFetch = .never) -> ValueStream {
     database.openValueStream(epoch: epoch, request: .entity(model: Model.modelName, id: id, fetch: fetch))
+  }
+
+  /// One live row by id as an observable value. It does not wait: a row that another reader already shows is there at once.
+  @MainActor public func projectedEntity<Model: DBModel>(_: Model.Type, _ id: String, fetch: ReadFetch = .never) -> ProjectedEntity<Model> {
+    let binding = database.projectedEntity(epoch: epoch, model: Model.modelName, id: id, fetch: fetch, decoder: String(reflecting: Model.self), candidate: EntityProjection<Model>())
+    let mirror = binding.mirror as! EntityProjection<Model>
+    if let source = binding.source {
+      _ = ValueStream(epoch: epoch, reader: source).project { mirror.projection = $0 }
+    }
+    return ProjectedEntity(mirror, lease: binding.lease)
   }
 
   public func singleton<Model: DBSingleton>(_: Model.Type) throws -> ValueStream { try stream(Model.singleton) }

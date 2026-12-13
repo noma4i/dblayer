@@ -77,6 +77,30 @@ val stored = Moment.recent.read()
 val one = Moment.recent.readRow(id)
 ```
 
+## Sharing a live row
+
+Use `projectedEntity` when several views show the same row.
+The first reader starts one stream. Its value is empty until the first delivery.
+A second reader immediately sees the latest delivered row, revision and read state.
+Both readers receive later updates from that stream.
+
+```swift
+let author = scope.projectedEntity(User.self, userId)
+let row = author.value
+```
+
+```kotlin
+val author = scope.projectedEntity(User, userId, scope = screenScope)
+val row = author.value
+```
+
+Readers share data only within one database and account epoch, with the same model, id, decoder type and fetch mode.
+The default fetch mode reads local data only. Use `scope.entity` for a separate stream.
+
+In Swift, observe `author.projection.ended` on the main actor. Release the reader when its view disappears.
+In Kotlin, collect `author.projection` and check each projection's `ended` value. Call `author.close()` or cancel its scope.
+The last reader releases the stream. A later reader starts fresh. When the session ends, acquire a new account scope.
+
 ## Ephemeral values
 
 Ephemeral fields (see [models](models.md)) arrive in the same stream. A write or a timed reset puts the row in a delta, because the value is part of the row the reader holds.

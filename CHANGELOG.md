@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Share a live row across views with independent readers through `AccountScope.projectedEntity`.
+
 ## 6.58.1 - 2026-12-13
 
 ### Fixed
