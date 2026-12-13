@@ -92,7 +92,7 @@ fn win_loading_error_keeps_the_type_of_the_failure() {
     use crate::ffi::DbError;
     use crate::owners::contract::{ErrorClass, RequestError};
     let key = WindowKey { model: "Item".into(), name: "items".into() };
-    for failure in [DbError::Invalid { detail: "bad".into() }, DbError::Storage { detail: "disk".into() }, DbError::Dropped { detail: "gone".into() }, DbError::Runtime { detail: "task".into() }, DbError::Interrupted { detail: "epoch".into() }] {
+    for failure in [DbError::Invalid { detail: "bad".into() }, DbError::Storage { detail: "disk".into() }, DbError::Dropped { detail: "gone".into() }, DbError::Runtime { detail: "task".into() }, DbError::Interrupted { detail: "epoch".into(), discard_reason: None }] {
         let mut state = state();
         no_wait(&mut state);
         let _ = Windows::step(&mut state, WindowsInput::WindowRead { key: key.clone(), read_id: 1, result: Ok(None) }, crate::runtime::Time(0));

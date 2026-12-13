@@ -40,7 +40,7 @@ pub(crate) trait FakeHttp: Send + Sync {
 
 fn failed(error: DbError) -> RawOutcome {
     let message = match &error {
-        DbError::Network { detail } | DbError::Offline { detail } | DbError::Interrupted { detail } | DbError::Security { detail, .. } | DbError::Http { detail, .. } => detail.clone(),
+        DbError::Network { detail } | DbError::Offline { detail } | DbError::Interrupted { detail, .. } | DbError::Security { detail, .. } | DbError::Http { detail, .. } => detail.clone(),
         other => other.to_string(),
     };
     match error {

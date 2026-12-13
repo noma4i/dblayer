@@ -436,6 +436,10 @@ fn out_server_removed_row_all_stages() {
         assert_eq!(twin.batch_ops(), vec![StoreOp::RemoveIntent { op_id: id }, StoreOp::ReleasePendingOwner { request_id }, StoreOp::RemoveAnswer { request_id }], "{stage:?}");
         twin.post(input);
         let effects = twin.committed(id);
+        if stage == St::Submitting {
+            let command = answers(&effects, SUBMIT_REPLY);
+            assert!(matches!(command.as_slice(), [OutboxAnswer::Err(Fault::Discarded { reason: crate::ffi::DiscardReason::TargetRemovedWhileWaiting })]), "{command:?}");
+        }
         let answers = if stage == St::Failed {
             let receipt = twin.receipt(id, EPOCH);
             answers(&twin.post(OutboxInput::Outcome { receipt, reply: WAITER , discard_on_failure: false}), WAITER)

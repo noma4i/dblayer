@@ -69,7 +69,7 @@ async fn sess_prop_security_code_kept() {
 
 pub(in super::super) fn failure(error: TransportError) -> DbError {
     match error {
-        TransportError::Interrupted(detail) => DbError::Interrupted { detail },
+        TransportError::Interrupted(detail) => DbError::Interrupted { detail, discard_reason: None },
         error => DbError::Network { detail: error.to_string() },
     }
 }

@@ -19,7 +19,7 @@ struct ThroughServer(Arc<FakeServer>);
 
 fn failure(error: TransportError) -> DbError {
     match error {
-        TransportError::Interrupted(detail) => DbError::Interrupted { detail },
+        TransportError::Interrupted(detail) => DbError::Interrupted { detail, discard_reason: None },
         error => DbError::Network { detail: error.to_string() },
     }
 }

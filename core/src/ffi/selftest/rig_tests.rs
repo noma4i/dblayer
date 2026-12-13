@@ -390,7 +390,7 @@ impl Switchable {
     fn current(&self) -> Result<Arc<World>, DbError> {
         self.target.lock().unwrap().clone().ok_or_else(|| match self.invalid {
             true => DbError::Invalid { detail: "No test transport".into() },
-            false => DbError::Interrupted { detail: "transport unavailable during reset".into() },
+            false => DbError::Interrupted { detail: "transport unavailable during reset".into(), discard_reason: None },
         })
     }
 }

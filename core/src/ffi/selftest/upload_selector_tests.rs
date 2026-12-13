@@ -36,7 +36,7 @@ async fn boundary_selector_without_action() {
 
         bound(rig.database.discard(epoch, "Chat".into(), "c1".into(), None)).await.unwrap();
         let (ended, kept) = if transfer_first { (transfer, mutation) } else { (mutation, transfer) };
-        assert!(matches!(bound(rig.database.confirmed(ended, false)).await, Err(DbError::Interrupted { detail }) if detail.to_lowercase().contains("discard")), "transfer_first {transfer_first}: the first operation ended");
+        assert!(matches!(bound(rig.database.confirmed(ended, false)).await, Err(DbError::Interrupted { detail, discard_reason: None }) if detail.to_lowercase().contains("discard")), "transfer_first {transfer_first}: the first operation ended");
 
         rig.database.set_online(true).await.unwrap();
         assert!(bound(rig.database.confirmed(kept, false)).await.is_ok(), "transfer_first {transfer_first}: the other operation went out");

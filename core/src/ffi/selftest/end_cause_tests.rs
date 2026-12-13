@@ -16,7 +16,7 @@ fn err_tag(error: &DbError) -> String {
         DbError::NoSession { .. } => "NoSession".into(),
         DbError::Invalid { .. } => "Invalid".into(),
         DbError::Storage { .. } => "Storage".into(),
-        DbError::Interrupted { detail } => {
+        DbError::Interrupted { detail, .. } => {
             let lower = detail.to_lowercase();
             if lower.contains("cancel") {
                 "Interrupted(cancelled)".into()

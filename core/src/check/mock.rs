@@ -157,9 +157,9 @@ impl Mock {
     /// Fails every waiting request with `Interrupted`. The runner calls it before a close: the app's transport cancels its calls when the database closes.
     pub fn release_all(&self) {
         let mut inner = locked(self);
-        for (_, sender) in inner.waiting.drain() { deliver(sender, Err(DbError::Interrupted { detail: "closed".into() })); }
-        for (_, sender) in inner.waiting_puts.drain() { deliver(sender, Err(DbError::Interrupted { detail: "closed".into() })); }
-        for (_, (_, sender)) in inner.waiting_http.drain() { deliver(sender, Err(DbError::Interrupted { detail: "closed".into() })); }
+        for (_, sender) in inner.waiting.drain() { deliver(sender, Err(DbError::Interrupted { detail: "closed".into(), discard_reason: None })); }
+        for (_, sender) in inner.waiting_puts.drain() { deliver(sender, Err(DbError::Interrupted { detail: "closed".into(), discard_reason: None })); }
+        for (_, (_, sender)) in inner.waiting_http.drain() { deliver(sender, Err(DbError::Interrupted { detail: "closed".into(), discard_reason: None })); }
     }
 
     pub fn ready(&self, id: &str) -> bool {
@@ -177,7 +177,7 @@ impl Mock {
     async fn wait(&self, kind: &'static str, request: &TransportRequest) -> Reply {
         let (sender, receiver) = oneshot::channel();
         self.record(kind, purpose_name(request.purpose), |inner, id| { inner.waiting.insert(id, sender); });
-        receiver.await.unwrap_or_else(|_| Err(DbError::Interrupted { detail: "the mock was dropped".into() }))
+        receiver.await.unwrap_or_else(|_| Err(DbError::Interrupted { detail: "the mock was dropped".into(), discard_reason: None }))
     }
 }
 
@@ -192,7 +192,7 @@ impl FakeTransport for Mock {
     async fn put(&self, _: String, _: HashMap<String, String>, _: PutFile, _: TransferIdentity, _: Arc<ByteProgress>) -> Result<PutReply, DbError> {
         let (sender, receiver) = oneshot::channel();
         self.record("put", purpose_name(NetworkPurpose::Transfer), |inner, id| { inner.waiting_puts.insert(id, sender); });
-        receiver.await.unwrap_or_else(|_| Err(DbError::Interrupted { detail: "the mock was dropped".into() }))
+        receiver.await.unwrap_or_else(|_| Err(DbError::Interrupted { detail: "the mock was dropped".into(), discard_reason: None }))
     }
 }
 
@@ -203,7 +203,7 @@ impl FakeHttp for Mock {
         let request = decrypt_request(&body).map_err(|detail| DbError::Invalid { detail })?;
         let (sender, receiver) = oneshot::channel();
         self.record("http", purpose_name(purpose), |inner, id| { inner.bodies.insert(id.clone(), request.clone()); inner.waiting_http.insert(id, (request, sender)); });
-        receiver.await.unwrap_or_else(|_| Err(DbError::Interrupted { detail: "the mock was dropped".into() }))
+        receiver.await.unwrap_or_else(|_| Err(DbError::Interrupted { detail: "the mock was dropped".into(), discard_reason: None }))
     }
 }
 

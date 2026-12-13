@@ -621,7 +621,7 @@ fn outcome_name<Value>(result: Result<Value, DbError>) -> Result<String, DbError
         Err(DbError::Invalid { .. }) => "ended invalid".into(),
         Err(DbError::Storage { .. }) => "ended storage".into(),
         Err(DbError::Internal { .. }) => "ended internal".into(),
-        Err(DbError::Interrupted { detail }) => format!("ended {}", detail.to_lowercase()),
+        Err(DbError::Interrupted { detail, .. }) => format!("ended {}", detail.to_lowercase()),
         Err(error) => return Err(error),
     })
 }

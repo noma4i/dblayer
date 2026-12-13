@@ -145,11 +145,11 @@ impl Watched {
     /// What `loaded()` of a platform returns: the position of the first settled state, or the error it fails with.
     pub(crate) async fn wait_for_initial_load(&self) -> Result<u64, DbError> {
         let mut settled = self.settled.clone();
-        let seen = settled.wait_for(Option::is_some).await.map_err(|_| DbError::Interrupted { detail: "the stream is gone".into() })?.clone();
+        let seen = settled.wait_for(Option::is_some).await.map_err(|_| DbError::Interrupted { detail: "the stream is gone".into(), discard_reason: None })?.clone();
         if let Some(cause) = self.ended.lock().unwrap().clone() {
             if !matches!(seen, Some(Err(DbError::Invalid { .. }))) { return Err(super::cause_error(&cause)); }
         }
-        seen.unwrap_or_else(|| Err(DbError::Interrupted { detail: "the stream is gone".into() }))
+        seen.unwrap_or_else(|| Err(DbError::Interrupted { detail: "the stream is gone".into(), discard_reason: None }))
     }
 
     /// What `cancel()` of a platform does: it returns once the stream is cancelled.
@@ -227,7 +227,7 @@ impl Database {
 
     /// What `loaded()` of a platform returns for the stream.
     pub(crate) async fn loaded(&self, id: u64) -> Result<u64, DbError> {
-        let Some(watched) = self.watched_by(id) else { return Err(DbError::Interrupted { detail: "the stream is not read".into() }) };
+        let Some(watched) = self.watched_by(id) else { return Err(DbError::Interrupted { detail: "the stream is not read".into(), discard_reason: None }) };
         watched.wait_for_initial_load().await
     }
 
@@ -249,7 +249,7 @@ impl Database {
 
     /// Loads the relation of the stream again from the server.
     pub(crate) async fn refresh_stream(&self, id: u64) -> Result<(), DbError> {
-        let Some(watched) = self.watched_by(id).filter(|watched| watched.ended.lock().unwrap().is_none()) else { return Err(DbError::Interrupted { detail: "the stream is gone".into() }) };
+        let Some(watched) = self.watched_by(id).filter(|watched| watched.ended.lock().unwrap().is_none()) else { return Err(DbError::Interrupted { detail: "the stream is gone".into(), discard_reason: None }) };
         if let ReadRequest::Entity { model, id, .. } = &watched.request {
             let spec = self.db.spec(model)?;
             let relation = super::read::node_read(spec).map(|relation| relation.name.clone()).ok_or_else(|| DbError::Invalid { detail: format!("{model} declares no node read") })?;

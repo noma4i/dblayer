@@ -3,6 +3,22 @@ import Testing
 @testable import DBlayer
 
 struct TransportFailureTests {
+  @Test
+  func interruptionRoundTripKeepsEachReasonWithItsError() throws {
+    for expected in [DiscardReason.targetRemovedWhileWaiting, nil] {
+      let error = DbError.Interrupted(detail: "Discarded", discardReason: expected)
+      let returned = try FfiConverterTypeDbError_lift(FfiConverterTypeDbError_lower(error))
+      guard case let .Interrupted(detail, reason) = returned else {
+        Issue.record("the error changed kind")
+        return
+      }
+      #expect(detail == "Discarded")
+      #expect(reason == expected)
+      #expect(reason?.rawValue == (expected == nil ? nil : "target_removed_while_waiting"))
+      #expect(returned.localizedDescription == "DBlayer.DbError.Interrupted(detail: \"Discarded\")")
+    }
+  }
+
   struct Case: Sendable, CustomTestStringConvertible {
     let name: String
     let error: any Error & Sendable

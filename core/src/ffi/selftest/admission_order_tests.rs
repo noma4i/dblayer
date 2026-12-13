@@ -80,13 +80,13 @@ async fn invoke(name: &str, database: &Arc<Database>, args: &Args) -> Option<Res
 async fn invoke_bounded(name: &str, database: &Arc<Database>, args: &Args) -> Option<Result<(), DbError>> {
     match tokio::time::timeout(std::time::Duration::from_millis(400), invoke(name, database, args)).await {
         Ok(result) => result,
-        Err(_) => Some(Err(DbError::Interrupted { detail: "matrix timeout".into() })),
+        Err(_) => Some(Err(DbError::Interrupted { detail: "matrix timeout".into(), discard_reason: None })),
     }
 }
 
 fn observed(result: &Result<(), DbError>) -> &'static str {
     match result {
-        Err(DbError::Interrupted { detail }) if detail == "matrix timeout" => "hangs",
+        Err(DbError::Interrupted { detail, .. }) if detail == "matrix timeout" => "hangs",
         Err(DbError::Closed { .. }) => "Closed",
         Err(DbError::NoSession { .. }) => "NoSession",
         Err(DbError::Invalid { .. }) => "Invalid",

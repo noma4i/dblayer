@@ -30,7 +30,7 @@ fn names(rig: &Rig, rows: &Rows) -> Vec<(String, Cell)> { rows.0.lock().unwrap()
 
 #[tokio::test(flavor = "multi_thread")]
 async fn connection_removal_hides_chat_before_the_reply_and_defers_its_cascade() {
-    for (decision, refused, deleted_by_feed) in [("REMOVE", true, false), ("REMOVE", false, false), ("REMOVE", true, true), ("ACCEPT", false, false)] {
+    for (decision, refused, deleted_by_feed) in [("REMOVE", true, false), ("REMOVE", false, false), ("REMOVE", true, true), ("ACCEPT", false, false), ("REJECT", false, true)] {
         let rig = Rig::encrypted_edited(false, false, false, events(|models| {
             add_chat(models);
             add_profile(models);
@@ -69,7 +69,7 @@ async fn connection_removal_hides_chat_before_the_reply_and_defers_its_cascade()
             assert!(!history(), "the server event deletes the history while the answer waits");
         }
         hold.release();
-        assert_eq!(bound(rig.database.confirmed(receipt, false)).await.is_err(), refused);
+        assert_eq!(bound(rig.database.confirmed(receipt, decision == "REJECT")).await.is_err(), refused);
         let deleted = deleted_by_feed || (removing && !refused);
         settled(&rig, "the outcome preserves the newest chat and history state", || list.emptied() == deleted && entity.emptied() == deleted && history() != deleted).await;
         assert_eq!(rig.world.log().iter().filter(|request| request.operation == "AnswerConnection").count(), 1);

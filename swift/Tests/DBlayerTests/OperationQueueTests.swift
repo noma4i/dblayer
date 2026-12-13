@@ -48,6 +48,13 @@ extension BridgeProbeTests {
     _ = try await moment.update(text: "second")
     #expect(await queue.first("both updates are present") { $0.count == 2 && $0.contains { $0.status == .failed } } != nil)
     try await moment.discard(action: "update", in: scope)
+    do {
+      _ = try await first.confirmed(discardOnFailure: true)
+      Issue.record("the discarded receipt confirmed")
+    } catch let DbError.Interrupted(detail, reason) {
+      #expect(detail == "Discarded")
+      #expect(reason == nil)
+    }
     let remaining = try #require(await queue.first("the failed update is gone") { $0.count == 1 && $0[0].status == .pending })
     #expect(remaining[0].action == "update")
     #expect(try await Moment.find(moment.id).current()?.text == "second")

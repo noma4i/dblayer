@@ -4,7 +4,7 @@ const GATE_TEMPLATE: &str = "    let task = Task {\n    }\n    let handle = foo(
 
 fn swift_template() -> String {
     let calls = "    uniffi_dblayer_fn_method_database_session_call(\n        pollFunc: ffi_dblayer_rust_future_poll_rust_buffer,\n    uniffi_dblayer_fn_func_fetch_server_config(\n        pollFunc: ffi_dblayer_rust_future_poll_rust_buffer,\n";
-    format!("head\nfileprivate func uniffiRustCallAsync<F, T>(\n    old\n// Callback handlers for an async calls.\n{calls}fatalError(\"Cancellation not supported yet\")\n{GATE_TEMPLATE}{GATE_TEMPLATE}")
+    format!("head\nfileprivate func uniffiRustCallAsync<F, T>(\n    old\n// Callback handlers for an async calls.\n{calls}fatalError(\"Cancellation not supported yet\")\n{GATE_TEMPLATE}{GATE_TEMPLATE}enum DbError: Error {{\n    case Interrupted(detail: String, discardReason: DiscardReason?\n    )\n        String(reflecting: self)\n}}\n#if compiler(>=6)\n")
 }
 
 fn kotlin_template(methods: usize) -> String {
@@ -13,6 +13,14 @@ fn kotlin_template(methods: usize) -> String {
         text.push_str("    val job = GlobalScope.launch coroutineBlock@ {\n    uniffiOutDroppedCallback.uniffiSetValue(UniffiForeignFutureDroppedCallbackStruct(handle, uniffiForeignFutureDroppedCallbackImpl))\n");
     }
     text.push_str("        uniffiContinuationHandleMap.remove(data).resume(pollResult)\n    external fun ffi_dblayer_rustbuffer_alloc(`size`: Long,uniffi_out_err: UniffiRustCallStatus, \n");
+    text.push_str(r#"    class Interrupted(
+        val `detail`: kotlin.String,
+        val `discardReason`: DiscardReason?
+        ) : DbException() {
+        override val message
+            get() = "detail=${ `detail` }, discardReason=${ `discardReason` }"
+    }
+"#);
     for index in 0..methods {
         let (kind, call) = match index % 3 {
             0 => ("RustBuffer", "uniffiTraitInterfaceCallAsyncWithError"),

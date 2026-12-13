@@ -68,6 +68,13 @@ class OperationQueueTest {
             moment.update(text = GraphQLNullable.Value("second"))
             awaitWithin("both updates are present") { queue.until { it.size == 2 && it.any { op -> op.status == OperationQueueStatus.FAILED } } }
             moment.discard("update", scope)
+            try {
+                first.confirmed(discardOnFailure = true)
+                throw AssertionError("the discarded receipt confirmed")
+            } catch (error: DbException.Interrupted) {
+                assertEquals("Discarded", error.detail)
+                assertEquals(null, error.discardReason)
+            }
             val remaining = awaitWithin("the failed update is gone") { queue.until { it.size == 1 && it[0].status == OperationQueueStatus.PENDING } }
             assertEquals("update", remaining.single().action)
             assertEquals("second", Moment.find(moment.id).current()?.text)

@@ -160,7 +160,7 @@ private func outcomeName(_ database: Database, _ receipt: WireOperationReceipt) 
   } catch DbError.Invalid { return "ended invalid"
   } catch DbError.Storage { return "ended storage"
   } catch DbError.Internal { return "ended internal"
-  } catch let DbError.Interrupted(detail) { return "ended \(detail.lowercased())"
+  } catch let DbError.Interrupted(detail, _) { return "ended \(detail.lowercased())"
   } catch { return "failed \(error)" }
 }
 
