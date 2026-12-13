@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Finish new iterators on a released stream after one `closed` value.
+
 ## 6.59.0 - 2026-12-13
 
 ### Added

@@ -357,7 +357,7 @@ impl ReadStream {
     pub async fn claim_reader(&self) -> ReadClaim { let Some(this_stream) = self.me.upgrade() else { return ReadClaim::Ended { cause: EndCause::Closed } }; super::database::on_core(self.scope(), async move {
         {
             let readers = this_stream.readers.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(reader) = readers.claimed.filter(|id| readers.released.contains(id)) { return ReadClaim::Claimed { reader }; }
+            if readers.claimed.is_some_and(|id| readers.released.contains(&id)) { return ReadClaim::Ended { cause: EndCause::Closed }; }
         }
         let Some(life) = this_stream.life() else { return ReadClaim::Ended { cause: EndCause::Closed } };
         let reader = crate::runtime::next_id(crate::runtime::IdSpace::Reader);

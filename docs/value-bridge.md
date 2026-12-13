@@ -96,7 +96,7 @@ An action with an `optimistic` line shows its change at once as unsent and ends 
 
 ## Claiming a reader
 
-Apps read a `ValueStream`. A direct user of the bridge calls `claimReader()` on a read stream once. It returns `Claimed` with the reader number for `pull`, or `Ended` with the cause `invalid` when another reader already holds the stream. A stream that ended by itself still returns `Claimed`: `pull` then returns the `ended` value.
+Apps read a `ValueStream`. A direct user of the bridge calls `claimReader()` on a read stream once. It returns `Claimed` with the reader number for `pull`, or `Ended` with the cause `invalid` when another reader already holds the stream. A stream that ended by itself still returns `Claimed`: `pull` then returns the `ended` value. After release, each later claim returns `Ended` with the cause `closed` and no reader number. Each new iterator or collector receives `closed` once and finishes. `pull` with the released number still returns `ended` with the cause `closed`.
 
 ```swift
 switch await reader.claimReader() {
