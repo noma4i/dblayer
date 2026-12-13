@@ -147,7 +147,9 @@ class ValueBridgeTest {
             val stream = AccountScope.current().stream(User.profile)
             val first = awaitWithin("the first list value") { stream.values.first() }
             assertTrue("the first reader receives a snapshot: $first", first is ReadValue.Snapshot)
-            val next = awaitWithin("the released stream ends closed") { stream.values.first() }
+            val values = awaitWithin("the released stream ends after one closed value") { stream.values.take(2).toList() }
+            assertEquals(1, values.size)
+            val next = values.single()
             assertTrue("the released stream ends closed: $next", next is ReadValue.Ended && next.cause is EndCause.Closed)
             val another = awaitWithin("another reader sees the closed stream") { stream.values.first() }
             assertTrue("the next reader sees closed: $another", another is ReadValue.Ended && another.cause is EndCause.Closed)

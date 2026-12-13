@@ -43,8 +43,7 @@ async fn boundary_reader_early_exit() {
     stream.release_reader(reader);
     assert!(matches!(within(stream.pull(reader)).await, Some(ReadValue::Ended { cause: EndCause::Closed })));
     assert!(matches!(within(stream.pull(reader)).await, Some(ReadValue::Ended { cause: EndCause::Closed })));
-    let again = claimed(within(stream.claim_reader()).await);
-    assert!(matches!(within(stream.pull(again)).await, Some(ReadValue::Ended { cause: EndCause::Closed })));
+    assert!(matches!(within(stream.claim_reader()).await, ReadClaim::Ended { cause: EndCause::Closed }));
     within(db.close_database()).await.unwrap();
 }
 

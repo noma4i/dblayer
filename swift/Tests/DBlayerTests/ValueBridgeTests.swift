@@ -122,6 +122,7 @@ extension BridgeProbeTests {
     first = nil
     let next = Cursor(stream)
     guard case .ended(.closed)? = await next.next("the released stream ends closed") else { Issue.record("the released stream did not end closed"); return }
+    #expect(await next.next("the released stream finishes after closed") == nil)
     let another = Cursor(stream)
     guard case .ended(.closed)? = await another.next("another reader sees the closed stream") else { Issue.record("the next reader did not see closed"); return }
   }
