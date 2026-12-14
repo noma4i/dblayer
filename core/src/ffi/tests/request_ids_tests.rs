@@ -43,9 +43,7 @@ async fn sess_request_ids_unique_per_process() {
 
 const OPERATIONS_WITH_UPLOADS: &str = r#"[{"name":"Feed","document":"query Feed { moments { id text } }","rootPath":"moments"},{"name":"MakeMoment","document":"mutation MakeMoment { makeMoment { id text } }","rootPath":"makeMoment"},{"name":"CreateBlob","document":"mutation CreateBlob { createBlob { url headers signedId blobId } }"},{"name":"InitMultipart","document":"mutation InitMultipart { initMultipart { key uploadId } }"},{"name":"PresignParts","document":"mutation PresignParts { presignParts { parts { partNumber url } } }"},{"name":"CompleteMultipart","document":"mutation CompleteMultipart { completeMultipart { signedId blobId } }"},{"name":"AbortMultipart","document":"mutation AbortMultipart { abortMultipart { ok } }"}]"#;
 
-/// Refuses every named operation with a transient server error (503), then a permanent one (400) once
-/// `fatal` is set, so each owner backs off once and its retry resolves. Session traffic without an
-/// operation name (the social sign-in) reaches the server.
+/// Numbered retries settle on the server. Unnumbered retries receive HTTP 400.
 struct RefusingHttp {
     session: super::encrypted_tests::ThroughServer,
     fatal: std::sync::atomic::AtomicBool,
@@ -58,7 +56,12 @@ impl super::FakeHttp for RefusingHttp {
         if path != "/api/ticket" && request["body"]["operationName"].as_str().is_none() {
             return super::FakeHttp::post(&self.session, path, body, purpose).await;
         }
-        let status = if self.fatal.load(std::sync::atomic::Ordering::SeqCst) { 400 } else { 503 };
+        let fatal = self.fatal.load(std::sync::atomic::Ordering::SeqCst);
+        if fatal && request["sequence"].is_number() {
+            self.session.0.refuse_next("FORBIDDEN", true);
+            return super::FakeHttp::post(&self.session, path, body, purpose).await;
+        }
+        let status = if fatal { 400 } else { 503 };
         Ok(super::EncryptedReply { status, body: String::new() })
     }
 }
