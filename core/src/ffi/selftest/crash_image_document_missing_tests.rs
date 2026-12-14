@@ -104,7 +104,7 @@ async fn sess_held_pair_document_missing_any_origin() {
 const INVALID_INPUT: &str = r#"{"errors":[{"extensions":{"code":"INVALID_INPUT"},"message":"INVALID_INPUT"}]}"#;
 
 #[tokio::test(flavor = "multi_thread")]
-async fn sess_refused_held_pair_is_not_sent_again_and_spends_no_number() {
+async fn sess_refused_restored_pair_keeps_its_number_until_confirmed() {
     let (stand, clock) = super::crash_image_support::timed_stand();
     let directory = tempfile::tempdir().unwrap();
     let live = directory.path().join("live.sqlite");
@@ -122,6 +122,7 @@ async fn sess_refused_held_pair_is_not_sent_again_and_spends_no_number() {
     database.close_now();
     let (fresh, reopened, clock) = reopen_timed(&image, &secret, &operations, |fresh| {
         fresh.script.enqueue("CreateMoment", Answer::Unconfirmed(INVALID_INPUT.into()));
+        fresh.script.data("CreateMoment", CREATED);
         fresh.script.data("CreateMoment", NEXT);
     }, false).await;
     advancing(&clock, drained(&reopened)).await;
@@ -129,8 +130,10 @@ async fn sess_refused_held_pair_is_not_sent_again_and_spends_no_number() {
     bound(reopened.send(plain("Moment", r#"{"text":"second"}"#, epoch))).await.unwrap();
     advancing(&clock, drained(&reopened)).await;
     let pairs = fresh.script.operation_pairs("CreateMoment");
-    assert_eq!(pairs.len(), 2, "the refused pair is not sent again: {pairs:?}");
-    assert_eq!(pairs[1].1, pairs[0].1, "the refusal spent no number: {pairs:?}");
+    assert_eq!(pairs.len(), 3, "one refusal, one replay and one new write: {pairs:?}");
+    assert_eq!(pairs[1], pairs[0], "the original pair survives an unnumbered refusal");
+    assert_ne!(pairs[2].0, pairs[0].0);
+    assert_eq!(pairs[2].1, Some(pairs[0].1.unwrap() + 1));
     bound(reopened.close_database()).await.unwrap();
     assert_eq!(pending_rows(&image), 0, "no pair is left");
 }

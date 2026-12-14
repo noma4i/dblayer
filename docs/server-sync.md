@@ -266,7 +266,11 @@ The errors `UNAUTHENTICATED` and `ACCOUNT_UNAVAILABLE` inside `errors[].extensio
 
 ### Recover a queued mutation
 
-Recovery depends on the response and whether it confirms the sequence:
+Recovery depends on the response and whether it confirms the sequence.
+
+A numbered request is unresolved after an attempt with an unknown outcome: a lost or unreadable answer, an oversized answer, a network loss during the request or a temporary HTTP status. A saved request is unresolved when the database opens. The server may have accepted it, so only an answer with its sequence, a sequence conflict or the end of the session settles it. A later refusal without the sequence (HTTP status, request size, certificate failure, `unauthenticated`) keeps the request pending. The library repeats it unchanged with the usual delays, and later writes wait. A call that runs out of its retry budget returns an error, and its request stays pending.
+
+The table below covers a request that has no earlier unknown outcome:
 
 | The refusal                                                                      | The request                                                                          | Do                                                                             |
 | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------ |
@@ -278,10 +282,10 @@ Recovery depends on the response and whether it confirms the sequence:
 | lost connection, timeout, HTTP 408, 429 or 5xx                                   | pending                                                                              | the durable owner repeats the saved request under the [retry policy](#retries) |
 | stored request whose path is now declared sessionless                            | removed without sending or advancing the sequence                                    | nothing to do                                                                  |
 
-The permanent statuses apply to the first send and every repeat through the same settlement code.
+The permanent statuses remove the request only while no earlier attempt is unresolved.
 The first send still throws its HTTP error. Opening the database again sends nothing after removal.
 The [retry owner](#retries) preserves Pending across temporary failures.
-HTTP 401 returns `Unauthorized` at once and removes the pending request. The session, data and credential stay.
+HTTP 401 on a request with no unresolved attempt returns `Unauthorized` at once and removes the pending request. The session, data and credential stay.
 HTTP 401 and the `UNAUTHENTICATED` code reach the caller as `Unauthorized`: the session, its data and the credential stay. HTTP 403 stays `Http(403)`.
 Opening the database with a session sends the stored request. The application calls nothing.
 
@@ -542,7 +546,7 @@ Rules of the session:
 - Missing sequence state for a stored credential returns the typed session error above before sending. Its detail remains `lost session sequence state for the stored credential`.
 - This error preserves the credential and pending request. The application decides how to recover. The core never guesses sequence numbers.
 - Only an absent credential creates a new credential. `sessionReset()` and a `revoked` answer clear the credential, session row and pending request.
-- HTTP 503 and a lost connection wait for automatic retry. HTTP 400 returns immediately.
+- HTTP 503 and a lost connection wait for automatic retry. HTTP 400 returns immediately, unless an earlier attempt of the request is [unresolved](#recover-a-queued-mutation).
 
 The JWE size is checked before the pending row is saved and before the HTTP send.
 If the size exceeds 256 KiB, Swift gets `DbError.RequestTooLarge(size:limit:)` and Kotlin gets `DbException.RequestTooLarge` with the fields `size` and `limit`.
@@ -550,7 +554,7 @@ This local refusal does not change the sequence of the existing session and crea
 The next short request is sent without `sessionReset()`.
 The check applies to reads, `sessionCall`, the `logout` call and every request with a sequence.
 A local refusal of the full document does not use the next sequence.
-A real HTTP 413 returns `Http` and removes Pending without spending its sequence.
+A real HTTP 413 returns `Http` and removes Pending without spending its sequence, unless an earlier attempt is [unresolved](#recover-a-queued-mutation).
 
 ### Upload failures
 
@@ -570,7 +574,7 @@ The second answer is final: a second `PERSISTED_QUERY_NOT_FOUND` goes to your ap
 
 - A query is sent again as a new request: new request id, new response key. The server reports the miss before it records the request id, so nothing is spent.
 - A request with a sequence (mutation, call, the final mutation of an upload) goes first with the hash alone. If the server does not know the document, the core sends the full document under the same number and a new request id. Each pair keeps its bytes after a retry, a release and a restart.
-- An answer without `sequence` (for example `PERSISTED_QUERY_NOT_FOUND` or `INVALID_INPUT`, which the server answers before it checks the sequence) did not spend the number: the core removes the pending request, returns the answer and sends the next call under the same number.
+- An answer without `sequence` (for example `PERSISTED_QUERY_NOT_FOUND` or `INVALID_INPUT`, which the server answers before it checks the sequence) did not spend the number: the core removes the pending request, returns the answer and sends the next call under the same number. An [unresolved](#recover-a-queued-mutation) request stays pending instead.
 
 The server registry fills itself. The first read of a document after the app is installed (or after the server lost the registry) costs 2 requests: the miss and the send with the document, which the server stores. Every later read of that document, from any device, is one hash-only request. If the server registers the documents in advance through its deployment tooling, there are no misses and every read is one hash-only request.
 

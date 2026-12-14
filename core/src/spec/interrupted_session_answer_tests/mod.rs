@@ -38,8 +38,23 @@ impl Rig {
         self.send(SessionInput::RestoreReady { epoch: 3 }).iter().find_map(|effect| match effect { SessionEffect::HttpRequest { attempt_id, .. } => Some(*attempt_id), _ => None }).unwrap()
     }
 
-    fn refuse(&mut self, attempt_id: u64) -> Vec<SessionEffect> {
+    fn retry(&mut self, attempt_id: u64) -> u64 {
         let effects = self.send(SessionInput::HttpError { request_id: 11, attempt_id, temporary: false, auth: false, status: 0, too_large: Some((262145, 262144)), security: None, body: None });
+        assert!(effects.is_empty(), "an unnumbered rejection cannot settle the saved pair: {effects:?}");
+        let retry = self.send(SessionInput::Tick);
+        let [SessionEffect::HttpRequest { pending, attempt_id: next }] = &retry[..] else { panic!("missing retry: {retry:?}") };
+        assert_eq!((pending.request_id, pending.sequence), (11, 1));
+        assert_ne!(*next, attempt_id);
+        *next
+    }
+
+    fn confirmed_refusal(&mut self, attempt_id: u64) -> Vec<SessionEffect> {
+        let attempt_id = self.retry(attempt_id);
+        self.send(SessionInput::Response { request_id: 11, attempt_id, body: REFUSED.into(), sequence: Some(1), refusal: Some(crate::transport::SessionCode::Unauthenticated), kind: crate::transport::AnswerKind::Answered { sequence: Some(1) } })
+    }
+
+    fn refuse(&mut self, attempt_id: u64) -> Vec<SessionEffect> {
+        let effects = self.confirmed_refusal(attempt_id);
         let batch = effects.iter().find_map(|effect| match effect { SessionEffect::CommitLanding { batch, .. } => Some(*batch), _ => None }).unwrap();
         self.send(SessionInput::Committed(committed_at(batch, 1, &[])))
     }
@@ -52,7 +67,8 @@ impl Rig {
 }
 
 fn ask_answer(id: u64) -> SessionInput { SessionInput::SessionResume { reply: id } }
-fn too_large() -> SessionError { SessionError::TooLarge { size: 262145, limit: 262144 } }
+const REFUSED: &str = r#"{"errors":[{"extensions":{"code":"UNAUTHENTICATED"}}]}"#;
+fn refusal() -> SessionError { SessionError::Session { code: crate::transport::SessionCode::Unauthenticated, body: REFUSED.into() } }
 fn answer(id: u64, result: Result<Option<String>, SessionError>) -> SessionEffect { SessionEffect::ResumeReply { id, answer: result } }
 
 #[test]
@@ -85,7 +101,7 @@ fn sess_resume_waiter_answered() {
     let attempt = rig.start();
     rig.send(ask_answer(1));
     rig.send(ask_answer(2));
-    assert_eq!(rig.refuse(attempt), [answer(1, Err(too_large())), answer(2, Ok(None))]);
+    assert_eq!(rig.refuse(attempt), [answer(1, Err(refusal())), answer(2, Ok(None))]);
     assert_eq!(rig.send(ask_answer(3)), [answer(3, Ok(None))]);
 }
 
@@ -95,7 +111,7 @@ fn sess_restored_answer_kept() {
     rig.restore();
     let attempt = rig.start();
     assert!(rig.refuse(attempt).is_empty());
-    assert_eq!(rig.take_answer(1), [answer(1, Err(too_large()))]);
+    assert_eq!(rig.take_answer(1), [answer(1, Err(refusal()))]);
 }
 
 #[test]
@@ -107,7 +123,7 @@ fn sess_resume_takes_answer() {
     let effects = rig.send(ask_answer(1));
     let [SessionEffect::CommitResumeAnswer { batch, epoch: 3, answer: None }] = effects[..] else { panic!("the answer must be removed: {effects:?}") };
     assert!(rig.send(ask_answer(2)).is_empty());
-    assert_eq!(rig.send(SessionInput::Committed(committed_at(batch, 1, &[]))), [answer(1, Err(too_large())), answer(2, Ok(None))]);
+    assert_eq!(rig.send(SessionInput::Committed(committed_at(batch, 1, &[]))), [answer(1, Err(refusal())), answer(2, Ok(None))]);
     assert_eq!(rig.send(ask_answer(3)), [answer(3, Ok(None))]);
 }
 
@@ -122,7 +138,7 @@ fn sess_resume_take_rejected() {
     assert!(rig.send(ask_answer(2)).is_empty());
     let rejected = rig.send(SessionInput::Rejected(Rejected { batch, reason: RejectReason::Storage("disk".into()) }));
     assert!(matches!(&rejected[..], [SessionEffect::ResumeReply { id: 1, answer: Err(SessionError::Storage(_)) }, SessionEffect::ResumeReply { id: 2, answer: Err(SessionError::Storage(_)) }]));
-    assert_eq!(rig.take_answer(3), [answer(3, Err(too_large()))]);
+    assert_eq!(rig.take_answer(3), [answer(3, Err(refusal()))]);
     assert_eq!(rig.send(ask_answer(4)), [answer(4, Ok(None))]);
 }
 
@@ -153,7 +169,7 @@ fn sess_resume_take_closing() {
         assert!(!closing.iter().any(|effect| matches!(effect, SessionEffect::Drained(_) | SessionEffect::ResumeReply { .. })), "the Store result is pending: {closing:?}");
         let outcome = if committed { SessionInput::Committed(committed_at(batch, 1, &[])) } else { SessionInput::Rejected(Rejected { batch, reason: RejectReason::Storage("disk".into()) }) };
         let actual = rig.send(outcome);
-        let replies = if committed { vec![answer(1, Err(too_large())), answer(2, Ok(None))] } else { vec![answer(1, Err(SessionError::Closed)), answer(2, Err(SessionError::Closed))] };
+        let replies = if committed { vec![answer(1, Err(refusal())), answer(2, Ok(None))] } else { vec![answer(1, Err(SessionError::Closed)), answer(2, Err(SessionError::Closed))] };
         assert_eq!(actual.iter().filter(|effect| matches!(effect, SessionEffect::ResumeReply { .. })).cloned().collect::<Vec<_>>(), replies);
         assert!(matches!(actual.last(), Some(SessionEffect::Drained(_))), "Drained follows the replies: {actual:?}");
     }
@@ -199,7 +215,7 @@ fn sess_epoch_ended_stale() {
     let attempt = rig.start();
     rig.send(ask_answer(1));
     assert!(rig.send(SessionInput::EpochEnded(EpochEnded { epoch: 2, cause: Cause::SessionReset })).is_empty());
-    assert_eq!(rig.refuse(attempt), [answer(1, Err(too_large()))]);
+    assert_eq!(rig.refuse(attempt), [answer(1, Err(refusal()))]);
     assert_eq!(rig.det.state(rig.address).unwrap().credential().unwrap().digest, 4);
 }
 
@@ -241,7 +257,7 @@ fn sess_wait_resume() {
     let attempt = refused.start();
     refused.send(ask_answer(1));
     refused.send(ask_answer(2));
-    assert_eq!(refused.refuse(attempt), [answer(1, Err(too_large())), answer(2, Ok(None))], "the error of the restored call goes to the first consumer");
+    assert_eq!(refused.refuse(attempt), [answer(1, Err(refusal())), answer(2, Ok(None))], "the error of the restored call goes to the first consumer");
 
     let mut ended = Rig::new();
     ended.restore();

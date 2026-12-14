@@ -18,15 +18,13 @@ pub(super) fn login_response(rig: &mut Rig, attempt: u64) -> Vec<SessionEffect> 
 }
 
 pub(super) fn login_refused(rig: &mut Rig, attempt: u64) -> Vec<SessionEffect> {
-    let landing = rig.send(SessionInput::HttpError { request_id: 11, attempt_id: attempt, temporary: false, auth: false, status: 0, too_large: None, security: None, body: None });
+    let landing = rig.confirmed_refusal(attempt);
     commit_landing(rig, &landing)
 }
 
 pub(super) fn publish(rig: &mut Rig, state: PublishedState) -> Vec<SessionEffect> {
     rig.send(SessionInput::Published(Published { epoch: 3, identity: Some(4), generation: 0, state, pending_authentication: false, closed: false }))
 }
-
-pub(super) fn http_failure() -> SessionError { SessionError::Http { status: 0 } }
 
 pub(super) fn clearing_op(effects: &[SessionEffect]) -> u64 {
     let [SessionEffect::ClearSecret { secret_op_id }] = effects else { panic!("only the secret is cleared: {effects:?}") };
@@ -59,12 +57,12 @@ fn sess_landing_restored_login_failed() {
     let mut rig = Rig::new();
     let attempt = restored_login(&mut rig);
     rig.send(ask_answer(1));
-    let landing = rig.send(SessionInput::HttpError { request_id: 11, attempt_id: attempt, temporary: false, auth: false, status: 0, too_large: None, security: None, body: None });
-    assert!(landing.iter().any(|effect| matches!(effect, SessionEffect::CommitLanding { resume_answer: Some(Err(error)), erase_session: true, .. } if *error == http_failure())), "{landing:?}");
+    let landing = rig.confirmed_refusal(attempt);
+    assert!(landing.iter().any(|effect| matches!(effect, SessionEffect::CommitLanding { resume_answer: Some(Err(error)), erase_session: true, .. } if *error == refusal())), "{landing:?}");
     let op = clearing_op(&commit_landing(&mut rig, &landing));
     assert!(rig.det.state(rig.address).unwrap().credential().is_none(), "digest and sequence of the new credential are erased");
     let effects = rig.send(SessionInput::SecretCleared { secret_op_id: op, ok: true });
-    assert_eq!(finish_take(&mut rig, effects), [answer(1, Err(http_failure()))]);
+    assert_eq!(finish_take(&mut rig, effects), [answer(1, Err(refusal()))]);
 }
 
 #[test]
@@ -75,13 +73,13 @@ fn sess_restored_secret_cleared() {
     rig.send(ask_answer(2));
     let op = clearing_op(&login_refused(&mut rig, attempt));
     let effects = rig.send(SessionInput::SecretCleared { secret_op_id: op, ok: true });
-    assert_eq!(finish_take(&mut rig, effects), [answer(1, Err(http_failure())), answer(2, Ok(None))]);
+    assert_eq!(finish_take(&mut rig, effects), [answer(1, Err(refusal())), answer(2, Ok(None))]);
     let mut kept = Rig::new();
     let attempt = restored_login(&mut kept);
     let op = clearing_op(&login_refused(&mut kept, attempt));
     let effects = kept.send(SessionInput::SecretCleared { secret_op_id: op, ok: true });
     assert!(effects.is_empty(), "{effects:?}");
-    assert_eq!(kept.take_answer(3), [answer(3, Err(http_failure()))]);
+    assert_eq!(kept.take_answer(3), [answer(3, Err(refusal()))]);
     assert_eq!(kept.send(ask_answer(4)), [answer(4, Ok(None))]);
 }
 

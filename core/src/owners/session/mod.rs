@@ -341,6 +341,8 @@ pub struct SessionState {
     /// The `Session{digest}` that the first sign-in writes with its pair: the repeat carries it again.
     write_session: Option<Digest>,
     detach_error: Option<SessionError>,
+    /// The numbered pair whose earlier attempt the server may have accepted.
+    unresolved: Option<RequestId>,
     operations: Vec<SessionOperation>,
     actions: std::collections::HashMap<String, AuthenticationAction>,
     next_batch: BatchId,

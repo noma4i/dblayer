@@ -32,10 +32,16 @@ fn sess_landing_detached_committed() {
         kept.feed_all([super::session_owner_release_tests::owned_mutate(author, owner, 11), committed()]);
         assert_eq!(kept.feed(Input::Release { req_id: 11 }), vec![answer(author, 11, Outcome::Dropped)], "author {author}: Dropped answers the Release");
         if terminal_author == crate::owners::session::RELEASED_INIT_AUTHOR {
-            let temporary = kept.http_error(true, false);
-            assert_eq!(kept.feed(temporary), vec![RefEffect::ScheduleTick]);
-            let retry = kept.feed(Input::Tick);
-            assert!(matches!(&retry[..], [RefEffect::HttpRequest { pending, .. }] if pending.request_id == 11 && pending.author == Some(terminal_author)));
+            let attempt_id = kept.aid();
+            assert_eq!(kept.feed(Input::Online(false)), vec![RefEffect::HttpCancel { attempt_id }]);
+            let resumed = kept.feed(Input::Online(true));
+            assert!(matches!(&resumed[..], [RefEffect::HttpRequest { pending, .. }] if pending.request_id == 11 && pending.author == Some(terminal_author)));
+            for temporary in [true, false] {
+                let failure = kept.http_error(temporary, false);
+                assert_eq!(kept.feed(failure), vec![RefEffect::ScheduleTick]);
+                let retry = kept.feed(Input::Tick);
+                assert!(matches!(&retry[..], [RefEffect::HttpRequest { pending, .. }] if pending.request_id == 11 && pending.author == Some(terminal_author)));
+            }
         }
         let input = kept.response(1);
         let landing = kept.feed(input);

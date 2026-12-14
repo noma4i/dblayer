@@ -7,6 +7,11 @@ fn body_refused(body: &str) -> bool {
     found
 }
 
+impl PendingCall {
+    /// The author that sends the pair again after a nonterminal outcome: a released Init recipient hears only the terminal one.
+    fn retry_author(&self) -> Option<AuthorId> { self.author.filter(|author| *author != RELEASED_INIT_AUTHOR) }
+}
+
 impl SessionState {
     fn retry_direct(&mut self, pending: PendingCall, attempts: u64, error: SessionError, fx: &mut Vec<SessionEffect>) {
         let exhausted = crate::runtime::RetryPolicy::Http.limit().is_some_and(|limit| attempts + 1 >= u64::from(limit));
@@ -173,6 +178,7 @@ impl SessionState {
                     let author = if matches!(held.owner, Some(MutateOwner::Transfer { step: crate::owners::write::upload::UploadStage::Init, .. })) { Some(RELEASED_INIT_AUTHOR) } else { held.owner.as_ref().and_then(author_of).filter(|author| *author == OUTBOX_AUTHOR) };
                     self.start_calling(PendingCall { author, owner: Some(MutateOwner::Detached), ..held }, fx);
                 } else if let (Some(pending), true) = (pending, epoch == self.epoch && self.current(epoch)) {
+                    if pending_of(&self.phase).is_none() { self.mark_unresolved(&pending); }
                     match pending.owner {
                         None if pending.author.is_none() => self.restored_direct = Some(PendingCall { epoch, ..pending }),
                         Some(MutateOwner::Detached) => self.restored_detached = Some(PendingCall { epoch, ..pending }),
@@ -219,6 +225,7 @@ impl SessionState {
                 self.restore_floor = epoch + 1;
                 self.restore_error = None;
                 if is_ended(cause) {
+                    self.unresolved = None;
                     if self.after_publish.as_ref().is_some_and(|held| matches!(held.wait, PublishWait::Identity { .. })) {
                         if let Some(held) = self.after_publish.take() { reply(fx, held.reply, Err(SessionError::NoSession)); }
                     }
@@ -389,7 +396,8 @@ impl SessionState {
         match phase {
             SessionPhase::Calling { pending, attempts, phase: AttemptPhase::InFlight(attempt_id) } if !self.sendable(&pending) => {
                 fx.push(SessionEffect::HttpCancel { attempt_id });
-                if let Some(author) = pending.author {
+                self.mark_unresolved(&pending);
+                if let Some(author) = pending.retry_author() {
                     fx.push(SessionEffect::Answer { author, req_id: pending.request_id, outcome: AuthorOutcome::Dropped });
                     self.phase = SessionPhase::PendingHeld { pending, told: true };
                 } else {
@@ -423,6 +431,7 @@ impl SessionState {
             (Some(_), SecretState::Missing) => self.missing_secret(fx),
             (Some(credential), SecretState::Present(digest)) if digest != credential.digest => self.phase = SessionPhase::SecretMismatch,
             (Some(_), _) => {
+                if let Some(pending) = &pending { self.mark_unresolved(pending); }
                 match pending {
                     Some(pending) if pending.owner.as_ref().and_then(author_of).is_some() => {
                         let author = pending.owner.as_ref().and_then(author_of).or(pending.author);
@@ -656,6 +665,7 @@ impl SessionState {
             (SessionPhase::Calling { pending, attempts, phase }, input) => self.calling(pending, attempts, phase, input, fx),
             (SessionPhase::Landing { pending, batch, answer, identity, sequence, server_ended, authentication, .. }, SessionInput::Committed(Committed { batch: committed, .. })) if committed == batch => {
                 self.write_settled();
+                if sequence.is_some() && self.unresolved == Some(pending.request_id) { self.unresolved = None; }
                 let confirmed = answer.is_ok() && authentication == Some(false) && self.published_pending;
                 let published = identity.filter(|_| answer.is_ok()).or_else(|| self.credential.as_ref().map(|credential| credential.digest).filter(|_| confirmed));
                 match published {
@@ -728,13 +738,14 @@ impl SessionState {
             if let SessionPhase::Landing { batch, .. } = &self.phase { self.failed_batch = Some(*batch); }
             return;
         }
+        let input = self.keep_unresolved(&pending, phase, input);
         match input {
             SessionInput::GateClosed { request_id, attempt_id } if mine(request_id, attempt_id) => {
                 self.phase = SessionPhase::Calling { pending, attempts, phase: AttemptPhase::WaitingNetwork };
             }
             SessionInput::Response { request_id, attempt_id, body, sequence, refusal, kind } if mine(request_id, attempt_id) => {
                 if let crate::transport::AnswerKind::Transient { reason } = &kind {
-                    if let Some(author) = pending.author.filter(|author| *author != RELEASED_INIT_AUTHOR) {
+                    if let Some(author) = pending.retry_author() {
                         fx.push(SessionEffect::Answer { author, req_id: pending.request_id, outcome: AuthorOutcome::Response { body, kind, pending_retained: false } });
                         self.phase = SessionPhase::PendingHeld { pending, told: true };
                     } else { self.retry_direct(pending, attempts, SessionError::Graphql { code: reason.clone(), body }, fx); }
@@ -742,6 +753,7 @@ impl SessionState {
                 }
                 if matches!(kind, crate::transport::AnswerKind::DocumentMissing) {
                     if let Some(document) = pending.document.clone() {
+                        self.unresolved = None;
                         self.persist(PendingCall { body: document, document: None, ..pending }, None, fx);
                         return;
                     }
@@ -780,7 +792,7 @@ impl SessionState {
             }
             SessionInput::HttpError { request_id, attempt_id, security: Some((code, detail)), .. } if mine(request_id, attempt_id) => self.land(pending, Err(SessionError::Security { code, detail }), None, None, false, fx),
             SessionInput::HttpError { request_id, attempt_id, temporary: true, status, body, .. } if mine(request_id, attempt_id) => {
-                if let Some(author) = pending.author.filter(|author| *author != RELEASED_INIT_AUTHOR) {
+                if let Some(author) = pending.retry_author() {
                     match body {
                         Some(body) => {
                             let outcome = match serde_json::from_str(&body) {
@@ -801,7 +813,7 @@ impl SessionState {
                 }
             }
             SessionInput::AnswerTooLarge { request_id, attempt_id, limit } if mine(request_id, attempt_id) => {
-                if let Some(author) = pending.author.filter(|author| *author != RELEASED_INIT_AUTHOR) {
+                if let Some(author) = pending.retry_author() {
                     author_error_retained(fx, author, pending.request_id, ErrorClass::Network, SessionError::ResponseTooLarge { limit }, true);
                     self.phase = SessionPhase::PendingHeld { pending, told: true };
                 } else if pending.class == OperationClass::Sessionless { self.land(pending, Err(SessionError::ResponseTooLarge { limit }), None, None, false, fx); }
@@ -816,7 +828,7 @@ impl SessionState {
                 self.land(pending, Err(error), None, None, false, fx);
             }
             SessionInput::Dropped { request_id, attempt_id } if mine(request_id, attempt_id) => {
-                if let Some(author) = pending.author {
+                if let Some(author) = pending.retry_author() {
                     fx.push(SessionEffect::Answer { author, req_id: pending.request_id, outcome: AuthorOutcome::Dropped });
                     self.phase = SessionPhase::PendingHeld { pending, told: true };
                 } else { self.retry_direct(pending, attempts, SessionError::Network, fx); }

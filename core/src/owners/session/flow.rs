@@ -8,7 +8,7 @@ impl SessionState {
     }
 
     pub fn with_operations(operations: Vec<SessionOperation>, online: Option<bool>) -> Self {
-        Self { phase: SessionPhase::Idle, credential: None, answer_kind: None, queue: VecDeque::new(), online, ordinary: true, epoch: 0, published: PublishedState::Session, published_pending: false, after_publish: None, external_revoked: Default::default(), restored_direct: None, restored_detached: None, restored_transfer: None, released: BTreeSet::new(), restored: false, restored_active: None, restored_answer: None, resume_taking: None, resume_saving: None, resume_landing_saved: false, restore_error: None, resume_waiters: Vec::new(), resume_published: None, resume_clearing: None, failed_batch: None, write_failures: 0, write_session: None, detach_error: None, operations, actions: Default::default(), next_batch: 1, next_attempt: 1, next_secret: 1, restore_ready: false, restore_floor: 0, adopt: false, held: None }
+        Self { phase: SessionPhase::Idle, credential: None, answer_kind: None, queue: VecDeque::new(), online, ordinary: true, epoch: 0, published: PublishedState::Session, published_pending: false, after_publish: None, external_revoked: Default::default(), restored_direct: None, restored_detached: None, restored_transfer: None, released: BTreeSet::new(), restored: false, restored_active: None, restored_answer: None, resume_taking: None, resume_saving: None, resume_landing_saved: false, restore_error: None, resume_waiters: Vec::new(), resume_published: None, resume_clearing: None, failed_batch: None, write_failures: 0, write_session: None, detach_error: None, unresolved: None, operations, actions: Default::default(), next_batch: 1, next_attempt: 1, next_secret: 1, restore_ready: false, restore_floor: 0, adopt: false, held: None }
     }
 
     pub fn with_actions(mut self, actions: std::collections::HashMap<String, AuthenticationAction>) -> Self {
@@ -187,6 +187,37 @@ impl SessionState {
         } else {
             self.phase = SessionPhase::Calling { pending, attempts: 0, phase: AttemptPhase::WaitingNetwork };
         }
+    }
+
+    /// The server may have accepted a numbered pair: only a numbered outcome or the end of the session settles it.
+    pub(super) fn mark_unresolved(&mut self, pending: &PendingCall) {
+        if pending.class != OperationClass::Sessionless { self.unresolved = Some(pending.request_id); }
+    }
+
+    /// A lost outcome of the attempt in flight marks the pair; a later refusal without its number counts as one more lost answer.
+    pub(super) fn keep_unresolved(&mut self, pending: &PendingCall, phase: AttemptPhase, input: SessionInput) -> SessionInput {
+        let (request_id, attempt_id) = match &input {
+            SessionInput::Dropped { request_id, attempt_id }
+            | SessionInput::AnswerTooLarge { request_id, attempt_id, .. }
+            | SessionInput::HttpError { request_id, attempt_id, .. }
+            | SessionInput::Response { request_id, attempt_id, .. } => (*request_id, *attempt_id),
+            _ => return input,
+        };
+        if request_id != pending.request_id || phase != AttemptPhase::InFlight(attempt_id) { return input; }
+        let refused = match &input {
+            SessionInput::HttpError { temporary, .. } => !temporary,
+            SessionInput::Response { sequence: None, refusal, kind, .. } => {
+                let recovers = matches!(kind, crate::transport::AnswerKind::DocumentMissing) && pending.document.is_some();
+                *refusal != Some(crate::transport::SessionCode::SequenceConflict) && !matches!(kind, crate::transport::AnswerKind::Transient { .. }) && !recovers
+            }
+            SessionInput::Response { .. } => false,
+            _ => {
+                self.mark_unresolved(pending);
+                false
+            }
+        };
+        if matches!(input, SessionInput::HttpError { temporary: true, .. }) { self.mark_unresolved(pending); }
+        if refused && self.unresolved == Some(pending.request_id) { SessionInput::Dropped { request_id, attempt_id } } else { input }
     }
 
     /// The pair went out once before the restart: the send counts.
