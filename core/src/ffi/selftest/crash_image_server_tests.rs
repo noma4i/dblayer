@@ -64,7 +64,7 @@ impl FakeHttp for Recording {
     }
 }
 
-async fn open(path: &Path, http: Arc<Recording>, credentials: Arc<WatchedHeld>, clock: Arc<TestClock>) -> Arc<Database> {
+async fn open(path: &Path, http: Arc<dyn crate::ffi::EncryptedHttp>, credentials: Arc<WatchedHeld>, clock: Arc<TestClock>) -> Arc<Database> {
     let restored = credentials.inner.value().is_some();
     let ports = OpenPorts { partial_operations: true, transport: Some(Arc::new(Puts::default())), encrypted: Some(EncryptedConfig { origin: origin().into(), server_key: public_key_der_b64().into(), pin: pin().into(), ..crate::transport::encrypted::tests::protocol_tests::config() }), credentials: Some(credentials), http: Some(http), endpoint: Some(crate::ffi::FAKE_ENDPOINT.into()), ..Default::default() };
     let config = Config { path: Some(path.to_string_lossy().into_owned()) };
@@ -299,4 +299,61 @@ fn an_interactive_call_beside_a_queued_mutation_both_end() {
             database.close_now();
         });
     });
+}
+
+struct SecondAttempt {
+    server: Arc<FakeServer>,
+    fault: &'static str,
+    calls: Mutex<Vec<(u64, Option<u64>)>>,
+}
+
+#[async_trait]
+impl crate::ffi::EncryptedHttp for SecondAttempt {
+    fn app_headers(&self) -> std::collections::HashMap<String, String> { Default::default() }
+    fn rotate_connections(&self) {}
+    async fn send(&self, request: crate::transport::HttpRequest) -> crate::transport::RawOutcome {
+        use crate::transport::{RawFailure, RawOutcome};
+        if request.operation == "Ping" {
+            let mut calls = self.calls.lock().unwrap();
+            calls.push((request.request_id, request.sequence));
+            if calls.len() == 2 {
+                match self.fault {
+                    "unauthorized" => self.server.refuse_next("UNAUTHENTICATED", false),
+                    "handshake" | "trust" => return RawOutcome::Failed { failure: RawFailure {
+                        domain: "NSURLErrorDomain".into(), code: Some(if self.fault == "trust" { -1202 } else { -1200 }), message: self.fault.into(),
+                    } },
+                    "bad request" => return RawOutcome::response(400, ""),
+                    "too large" => return RawOutcome::response(413, ""),
+                    _ => unreachable!(),
+                }
+            }
+        }
+        crate::ffi::EncryptedHttp::send(&ThroughServer(self.server.clone()), request).await
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_refusal_cannot_settle_an_earlier_lost_answer() {
+    for fault in ["handshake", "bad request", "too large", "unauthorized", "trust"] {
+        let clock = TestClock::new(1_000_000);
+        let server = server(&clock);
+        let dir = tempfile::tempdir().unwrap();
+        let http = Arc::new(SecondAttempt { server: server.clone(), fault, calls: Mutex::default() });
+        let database = open(&dir.path().join("live.sqlite"), http.clone(), Arc::new(WatchedHeld::default()), clock.clone()).await;
+        quiet(&database, &clock).await;
+        let executed = server.executed().len();
+        server.lose_next_answer();
+        for _ in 0..2 {
+            let answer = advancing_by(&clock, 5_000, bound(call(database.clone(), database.session_epoch(), "Ping"))).await;
+            assert!(answer.is_ok(), "{fault}: {answer:?}");
+        }
+        let calls = http.calls.lock().unwrap().clone();
+        assert_eq!(calls.len(), 4, "{fault}");
+        let (id, sequence) = calls[0];
+        assert_eq!(&calls[..3], &[(id, sequence); 3], "{fault}");
+        assert_ne!(calls[3].0, id, "{fault}");
+        assert_eq!(calls[3].1, Some(sequence.unwrap() + 1), "{fault}");
+        assert_eq!(server.executed().len() - executed, 2, "{fault}");
+        database.close_now();
+    }
 }
