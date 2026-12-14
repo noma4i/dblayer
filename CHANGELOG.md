@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 6.59.1 - 2026-12-14
 
 ### Fixed
 
