@@ -16,7 +16,10 @@ fn sess_transport_classify_table() {
         (failure("java.util.concurrent.CancellationException", None), [interrupted(), interrupted(), interrupted()]),
         (failure("kotlinx.coroutines.JobCancellationException", None), [interrupted(), interrupted(), interrupted()]),
         (failure(url, Some(-999)), [interrupted(), interrupted(), interrupted()]),
-        (failure("javax.net.ssl.SSLHandshakeException", None), [tls(), tls(), tls()]),
+        (failure("javax.net.ssl.SSLHandshakeException", None), [network(), interrupted(), network()]),
+        (failure("java.security.cert.CertificateException", None), [tls(), tls(), tls()]),
+        (failure("java.security.cert.CertPathValidatorException", None), [tls(), tls(), tls()]),
+        (failure(url, Some(-1200)), [network(), interrupted(), network()]),
         (failure("javax.net.ssl.SSLPeerUnverifiedException", None), [tls(), tls(), tls()]),
         (failure("java.net.UnknownHostException", None), [network(), network(), network()]),
         (failure("java.net.ConnectException", None), [network(), network(), network()]),
@@ -30,7 +33,7 @@ fn sess_transport_classify_table() {
         (failure("url", None), [network(), interrupted(), network()]),
         (failure(url, None), [network(), interrupted(), network()]),
     ];
-    table.extend([-1200, -1201, -1202, -1203, -1204, -1205, -1206].map(|code| (failure(url, Some(code)), [tls(), tls(), tls()])));
+    table.extend([-1201, -1202, -1203, -1204, -1205, -1206].map(|code| (failure(url, Some(code)), [tls(), tls(), tls()])));
     table.extend([-1003, -1004, -1006, -1009, -1018, -1020].map(|code| (failure(url, Some(code)), [network(), network(), network()])));
     for (raw, [query, mutation, post]) in table {
         assert_eq!(classify(&raw, Query), query, "{raw:?} query");

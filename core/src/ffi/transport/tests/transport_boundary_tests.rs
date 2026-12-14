@@ -143,3 +143,13 @@ async fn transport_prop_exchange_bounded() {
     assert!(within(query).await.unwrap().is_err());
     assert!(matches!(within(mutation).await.unwrap(), Err(TransportError::Interrupted(_))), "a mutation that may have reached the server stays Interrupted");
 }
+
+#[tokio::test]
+async fn a_read_rotates_after_an_interrupted_handshake() {
+    let failure = RawFailure { domain: "NSURLErrorDomain".into(), code: Some(-1200), message: "handshake".into() };
+    let port = Scripted::new(vec![Some(RawOutcome::Failed { failure })]);
+    let (transport, _) = clocked(&port);
+    let result = within(transport.query(request())).await;
+    assert!(matches!(result, Err(TransportError::Network(_))), "{result:?}");
+    assert_eq!(port.log(), ["send on 0", "rotate"]);
+}

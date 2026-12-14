@@ -35,6 +35,7 @@ struct TransportFailureTests {
     Case(name: "not connected", error: URLError(.notConnectedToInternet), domain: NSURLErrorDomain, code: -1009),
     Case(name: "timeout", error: URLError(.timedOut), domain: NSURLErrorDomain, code: -1001),
     Case(name: "connection lost", error: URLError(.networkConnectionLost), domain: NSURLErrorDomain, code: -1005),
+    Case(name: "handshake", error: URLError(.secureConnectionFailed), domain: NSURLErrorDomain, code: -1200),
     Case(name: "untrusted", error: URLError(.serverCertificateUntrusted), domain: NSURLErrorDomain, code: -1202)
   ]
 

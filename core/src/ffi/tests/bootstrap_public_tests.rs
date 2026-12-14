@@ -161,3 +161,36 @@ async fn life_prop_bootstrap_start_orders() {
     }
     assert!(configs.iter().all(|config| *config == configs[0]), "the result differs across orders");
 }
+
+struct FailedHandshake(AtomicUsize);
+
+#[async_trait]
+impl crate::ffi::EncryptedHttp for FailedHandshake {
+    fn app_headers(&self) -> std::collections::HashMap<String, String> { Default::default() }
+    fn rotate_connections(&self) {}
+    async fn send(&self, _: crate::transport::HttpRequest) -> crate::transport::RawOutcome {
+        use crate::transport::{RawFailure, RawOutcome};
+        match self.0.fetch_add(1, Ordering::SeqCst) {
+            0 => RawOutcome::Failed { failure: RawFailure { domain: "NSURLErrorDomain".into(), code: Some(-1200), message: "handshake".into() } },
+            1 => RawOutcome::response(400, ""),
+            _ => panic!("unexpected bootstrap attempt"),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bootstrap_retries_an_interrupted_handshake() {
+    let (platform, _started) = Platform::reporting(&[true]);
+    let http = Arc::new(FailedHandshake(AtomicUsize::new(0)));
+    let clock = TestClock::new(1_800_000_000_000);
+    let ports = super::FetchPorts { http: http.clone(), retries: None, observers: Some(platform) };
+    let mut call = Box::pin(super::fetch_server_config_with_clock(config(), AppPlatform::Ios, "1.2".into(), None, ports, clock.clone()));
+    within(async {
+        tokio::select! {
+            answer = &mut call => panic!("ended before retry: {answer:?}"),
+            _ = clock.await_armed(0) => clock.advance(1_000),
+        }
+    }).await;
+    assert!(matches!(within(call).await, Err(DbError::Http { status: 400, .. })));
+    assert_eq!(http.0.load(Ordering::SeqCst), 2);
+}

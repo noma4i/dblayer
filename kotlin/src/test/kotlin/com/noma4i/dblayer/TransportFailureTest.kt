@@ -22,6 +22,21 @@ class TransportFailureTest {
         }
     }
 
+    @Test
+    fun handshakeReportsCertificateEvidenceThroughNestedCauses() {
+        val cases = listOf(
+            java.security.cert.CertificateExpiredException() to java.security.cert.CertificateException::class.java.name,
+            java.security.cert.CertPathValidatorException() to java.security.cert.CertPathValidatorException::class.java.name,
+            java.io.EOFException() to SSLHandshakeException::class.java.name,
+        )
+        for ((cause, domain) in cases) {
+            val raw = rawFailure(SSLHandshakeException("handshake").apply { initCause(IOException(cause)) })
+            assertEquals(domain, raw.domain)
+            assertNull(raw.code)
+            assertEquals("handshake", raw.message)
+        }
+    }
+
     private val table: List<Throwable> = listOf(
         kotlinx.coroutines.CancellationException("cancelled"),
         SSLHandshakeException("handshake"),
