@@ -1,11 +1,11 @@
 # Changelog
 
-## Unreleased
+## 6.59.3 - 2026-12-15
 
 ### Fixed
 
 - Retry interrupted secure connections as network failures.
-- Keep writes with unknown outcomes pending after a later refusal.
+- Keep unresolved writes pending after a later refusal. Previously blocked devices still need recovery.
 - Keep numbered writes pending after the HTTP executor fails.
 - Release the sent file request when an upload is cancelled or discarded.
 
