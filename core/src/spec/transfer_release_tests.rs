@@ -179,3 +179,23 @@ fn xfer_direct_replacement_keeps_the_restored_file_request_until_commit() {
         }
     }
 }
+
+#[test]
+fn removed_create_releases_exactly_the_sent_request() {
+    use crate::owners::write::{upload::UploadStage, wire::step_request_id};
+    for backoff in [false, true] {
+        for offline in [true, false] {
+            for discard in [true, false] {
+                let mut twin = Twin::new();
+                let id = twin.uploading(KEY, 1);
+                let create = step_request_id(id, twin.t(id).cycle_id, UploadStage::Create, 1);
+                if backoff { twin.step_error(id, true); }
+                if offline { twin.online(false); }
+                let (_, out) = if discard { twin.discard(KEY) } else { twin.cancel(KEY) };
+                let removed = twin.commit();
+                let ended = twin.end_epoch();
+                assert_eq!(all(&[&out, &removed, &ended]), vec![create], "backoff={backoff} offline={offline} discard={discard}");
+            }
+        }
+    }
+}

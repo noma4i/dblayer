@@ -233,3 +233,58 @@ async fn an_offline_discard_routes_its_reopened_abort_as_a_transfer() {
     assert_eq!(stand.script.purposes("AbortMultipart"), [crate::transport::NetworkPurpose::Transfer]);
     reopened.close_now();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_an_unresolved_create_replays_it_before_the_next_write() {
+    use super::crash_image_support::{advancing, timed_stand};
+    use super::upload_stand::{plain, Hold};
+    for (retry, cancel) in [(true, false), (true, true), (false, false), (false, true)] {
+        let (stand, clock) = timed_stand();
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("clip.mp4");
+        std::fs::write(&file, b"clip").unwrap();
+        let database = stand.open_with(Some(&directory.path().join("live.sqlite")), &[CREATE_MOMENT], Some(clock.clone())).await;
+        let epoch = database.session_epoch();
+        let held = if retry {
+            let held = Arc::new(Hold::default());
+            stand.script.enqueue("CreateBlob", Answer::Status(503));
+            stand.script.enqueue("CreateBlob", Answer::Held(held.clone(), Box::new(Answer::Status(400))));
+            stand.script.data("CreateBlob", BLOB);
+            held
+        } else { stand.script.hold("CreateBlob", BLOB) };
+        let sent = bound(database.send(clip("Moment", r#"{"text":"first"}"#, "upload_clip", &file, epoch))).await.unwrap();
+        let id = sent.optimistic_value.unwrap().id;
+        if retry {
+            advancing(&clock, held.entered()).await;
+            let reader = database.retry_progress().subscribe();
+            held.release();
+            held.dropped().await;
+            bound(async {
+                loop {
+                    let snapshot = crate::test_wait::within(reader.next()).await.unwrap();
+                    if snapshot.waiting.iter().any(|entry| entry.owner == crate::transport::RetryOwner::Transfer && entry.attempt == 2) { break; }
+                }
+            }).await;
+        } else { held.entered().await; }
+        database.set_online(false).await.unwrap();
+        if !retry { held.dropped().await; held.release(); }
+        if cancel {
+            assert!(bound(database.cancel_upload(epoch, "Moment".into(), id, "upload_clip".into())).await.unwrap());
+        } else {
+            bound(database.discard(epoch, "Moment".into(), id, Some("upload_clip".into()))).await.unwrap();
+        }
+        let before = stand.script.operation_pairs("CreateBlob");
+        assert_eq!(before.len(), if retry { 2 } else { 1 });
+        stand.script.data("CreateMoment", ROW);
+        let receipt = bound(database.send(plain("Moment", r#"{"text":"second"}"#, epoch))).await.unwrap();
+        database.set_online(true).await.unwrap();
+        advancing(&clock, bound(database.confirmed(receipt, false))).await.unwrap();
+        let create = stand.script.operation_pairs("CreateBlob");
+        assert_eq!(create, vec![before[0].clone(); before.len() + 1]);
+        let next = stand.script.operation_pairs("CreateMoment");
+        assert_eq!(next.len(), 1);
+        assert_ne!(next[0].0, create[0].0);
+        assert_eq!(next[0].1, Some(create[0].1.unwrap() + 1));
+        database.close_now();
+    }
+}
