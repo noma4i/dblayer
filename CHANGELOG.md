@@ -7,6 +7,7 @@
 - Retry interrupted secure connections as network failures.
 - Keep writes with unknown outcomes pending after a later refusal.
 - Keep numbered writes pending after the HTTP executor fails.
+- Release the sent file request when an upload is cancelled or discarded.
 
 ## 6.59.2 - 2026-12-14
 

@@ -562,6 +562,8 @@ A real HTTP 413 returns `Http` and removes Pending without spending its sequence
 
 A transfer step retries network errors and the temporary GraphQL codes listed above under the upload budget. The final content mutation follows the [write rules](files.md#transfer-rules): a confirmed refusal keeps `Failed` without an automatic retry.
 
+Cancel or discard of an upload releases the request of its file step that is in flight, paused or waiting to retry. If that request is unresolved, the library repeats it unchanged when online, and later writes wait for it.
+
 ### Persisted queries
 
 The core sends a GraphQL read as its SHA-256 hash first, without the document. This keeps the body small: the body loses the whole `query` field.

@@ -184,9 +184,15 @@ impl TransferState {
         }
     }
 
-    /// The Session request of the step of `transfer`: the restored pair, or the `Init` pair of an attempt that has no upload identity yet.
+    /// The Session request of the step of `transfer`: the restored pair, or the file request of an issued attempt that is in flight, paused or waiting for its retry.
     pub(super) fn step_request(transfer: &Transfer, closing: bool) -> Option<u64> {
-        transfer.pending_step.or_else(|| (!closing && (transfer.in_flight || transfer.stage == TransferStage::Ready) && transfer.attempts > 0 && transfer.confirmed_parts == 0 && transfer.upload_id.is_none() && transfer.signed_id.is_none()).then(|| super::wire::step_request_id(transfer.transfer_id, transfer.cycle_id, super::upload::UploadStage::Init, 1)))
+        transfer.pending_step.or_else(|| {
+            let retrying = transfer.waiting_retry && matches!(transfer.stage, TransferStage::Uploading | TransferStage::Completing);
+            let holds = transfer.in_flight || transfer.stage == TransferStage::Ready || retrying;
+            let issued = transfer.attempt_id != 0 && transfer.attempts > 0;
+            if closing || !holds || !issued { return None; }
+            Self::file_request(transfer)
+        })
     }
 
     /// `request_id` when it is the `Init` of a transfer that holds no upload id: the one answer that can still mint a multipart upload for it.

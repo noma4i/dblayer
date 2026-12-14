@@ -199,3 +199,26 @@ fn removed_create_releases_exactly_the_sent_request() {
         }
     }
 }
+
+#[test]
+fn undeclared_upload_releases_only_the_saved_request_once() {
+    use crate::owners::write::{upload::UploadStage, wire::step_request_id};
+    let mut outcomes = Vec::new();
+    for registered in [false, true] {
+        for pending in [true, false] {
+            let mut row = stored(1, KEY, 1);
+            row.attempts = 1;
+            let id = step_request_id(row.transfer_id, row.cycle_id, UploadStage::Create, 1);
+            row.pending_step = pending.then_some(id);
+            let mut twin = Twin::bare(1);
+            let register = TransferInput::RegisterOperations { declarations: vec![], complete: true };
+            let restore = TransferInput::Restored { uploads: vec![row], outcomes: Default::default(), orphans: Vec::new(), batches: Default::default(), held_orphan: None };
+            let inputs = if registered { [register, restore] } else { [restore, register] };
+            let mut releases = Vec::new();
+            for input in inputs { releases.extend(twin.post(input).releases()); }
+            releases.extend(twin.commit().releases());
+            outcomes.push((registered, pending, releases, id));
+        }
+    }
+    assert!(outcomes.iter().all(|(_, pending, releases, id)| releases.as_slice() == pending.then_some(*id).as_slice()), "{outcomes:?}");
+}

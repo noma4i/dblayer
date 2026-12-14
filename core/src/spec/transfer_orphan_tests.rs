@@ -7,9 +7,24 @@ use crate::owners::write::transfer::{TransferId, TransferInput, TransferStage};
 
 const KEY: &str = "Moment:r1:upload";
 
+fn multipart(twin: &mut Twin, key: &str, parts: u32) -> TransferId {
+    let mut input = item(key, parts);
+    input.steps = Some(crate::owners::write::upload_codec::StepsBody {
+        multipart: true, name: "clip.mp4".into(), mime: "video/mp4".into(),
+        signed_variable: "signedId".into(), item: "id".into(),
+    }.steps());
+    let (id, ..) = twin.accepting_item(input);
+    twin.commit();
+    twin.copy_done(id);
+    twin.commit();
+    let started = twin.commit();
+    assert_eq!(started.steps(), vec![(Some(1), twin.attempt(id))]);
+    id
+}
+
 /// `Uploading` part 2 of 3 with the multipart upload `u1` on the server.
 fn with_upload(twin: &mut Twin, key: &str) -> TransferId {
-    let id = twin.uploading(key, 3);
+    let id = multipart(twin, key, 3);
     twin.step_ok(id, 1, Some("u1"));
     twin.commit();
     twin.commit();
@@ -92,7 +107,7 @@ fn xfer_restored_orphan_answer_refused() {
 #[test]
 fn xfer_minted_control_rewritten_after_end() {
     let mut twin = Twin::new();
-    let id = twin.uploading(KEY, 3);
+    let id = multipart(&mut twin, KEY, 3);
     twin.online(false);
     minted(&mut twin, id, "u1");
     let refused = twin.reject(RejectReason::NoSession);
@@ -159,7 +174,7 @@ fn xfer_prop_orphan_abort() {
         let id = if state == "uploading" {
             with_upload(&mut twin, KEY)
         } else {
-            let id = twin.uploading(KEY, 2);
+            let id = multipart(&mut twin, KEY, 2);
             twin.step_ok(id, 1, Some("u1"));
             twin.commit();
             twin.commit();
@@ -203,7 +218,7 @@ fn minted(twin: &mut Twin, id: TransferId, upload_id: &str) -> Out {
 #[test]
 fn xfer_discard_before_the_cancelled_attempt_answers() {
     let mut twin = Twin::new();
-    let id = twin.uploading(KEY, 3);
+    let id = multipart(&mut twin, KEY, 3);
     minted(&mut twin, id, "u1");
     twin.commit();
     twin.online(false);
@@ -219,7 +234,7 @@ fn xfer_discard_before_the_cancelled_attempt_answers() {
 #[test]
 fn xfer_upload_minted_late() {
     let mut twin = Twin::new();
-    let id = twin.uploading(KEY, 3);
+    let id = multipart(&mut twin, KEY, 3);
     let (_, out) = twin.discard(KEY);
     assert!(out.orphans_written().is_empty(), "no upload id is known at the discard");
     let out = minted(&mut twin, id, "u1");
@@ -231,7 +246,7 @@ fn xfer_upload_minted_late() {
     assert_eq!(gone.orphans_removed(), vec!["u1".to_string()]);
     twin.commit();
     let mut after = Twin::new();
-    let id = after.uploading(KEY, 3);
+    let id = multipart(&mut after, KEY, 3);
     after.discard(KEY);
     after.commit();
     let out = minted(&mut after, id, "u2");
@@ -248,7 +263,7 @@ fn xfer_upload_minted_dup() {
     let out = minted(&mut twin, id, "u9");
     assert!(Twin::quiet(&out) && twin.t(id).upload_id.as_deref() == Some("u1"), "a recorded upload id stays: {out:?}");
     let mut late = Twin::new();
-    let id = late.uploading(KEY, 3);
+    let id = multipart(&mut late, KEY, 3);
     late.discard(KEY);
     minted(&mut late, id, "u1");
     assert!(Twin::quiet(&minted(&mut late, id, "u1")), "the same id twice writes one orphan");
@@ -285,7 +300,7 @@ fn minted_due(twin: &mut Twin, upload_id: &str) -> Out {
 fn xfer_minted_write_storage() {
     for reason in [RejectReason::Storage("disk".into())] {
         let mut twin = Twin::new();
-        let id = twin.uploading(KEY, 3);
+        let id = multipart(&mut twin, KEY, 3);
         twin.online(false);
         let out = minted(&mut twin, id, "u1");
         assert_eq!(out.writes(), 1, "{reason:?}");
@@ -302,7 +317,7 @@ fn xfer_minted_write_storage() {
 fn xfer_minted_write_interrupted() {
     for reason in [RejectReason::NoSession, RejectReason::Closed] {
         let mut twin = Twin::new();
-        let id = twin.uploading(KEY, 3);
+        let id = multipart(&mut twin, KEY, 3);
         twin.online(false);
         let out = minted(&mut twin, id, "u1");
         assert_eq!(out.writes(), 1, "{reason:?}");
@@ -320,7 +335,7 @@ fn xfer_minted_write_interrupted() {
 #[test]
 fn xfer_minted_write_invalid() {
     let mut twin = Twin::new();
-    let id = twin.uploading(KEY, 3);
+    let id = multipart(&mut twin, KEY, 3);
     twin.online(false);
     let out = minted(&mut twin, id, "u1");
     assert_eq!(out.writes(), 1);
@@ -339,7 +354,7 @@ fn xfer_minted_write_invalid() {
 fn xfer_minted_write_other_no_abort() {
     for (reason, timers) in [(RejectReason::Invalid(String::new()), 0)] {
         let mut twin = Twin::new();
-        let id = twin.uploading(KEY, 3);
+        let id = multipart(&mut twin, KEY, 3);
         let out = minted(&mut twin, id, "u1");
         assert_eq!(out.writes(), 1, "{reason:?}: the minted id of the live transfer is written");
         let refused = twin.reject(reason.clone());
@@ -448,7 +463,7 @@ fn xfer_minted_recorded_orphan_restored() {
 #[test]
 fn xfer_minted_write_retry() {
     let mut twin = Twin::new();
-    let id = twin.uploading(KEY, 3);
+    let id = multipart(&mut twin, KEY, 3);
     twin.online(false);
     minted(&mut twin, id, "u1");
     twin.reject(RejectReason::Storage("disk".into()));
@@ -514,7 +529,7 @@ fn xfer_minted_write_interrupted_after_complete() {
 fn xfer_minted_debt_ends_with_a_durable_row() {
     for closing in [false, true] {
         let mut twin = Twin::new();
-        let id = twin.uploading(KEY, 3);
+        let id = multipart(&mut twin, KEY, 3);
         minted(&mut twin, id, "u1");
         let refused = twin.reject(RejectReason::Storage("disk".into()));
         assert_eq!(refused.timers, 1, "the debt is scheduled");
@@ -538,7 +553,7 @@ fn xfer_minted_debt_ends_with_a_durable_row() {
 #[test]
 fn xfer_minted_write_committed() {
     let mut twin = Twin::new();
-    let id = twin.uploading(KEY, 3);
+    let id = multipart(&mut twin, KEY, 3);
     twin.discard(KEY);
     twin.commit();
     let out = minted(&mut twin, id, "u1");
@@ -587,7 +602,7 @@ const INIT: &str = r#"{"data":{"initMultipart":{"key":"k","uploadId":"u1"}}}"#;
 
 fn removed_with_init_in_flight(discard: bool) -> (Twin, u64) {
     let mut twin = Twin::new();
-    let id = twin.uploading(KEY, 3);
+    let id = multipart(&mut twin, KEY, 3);
     let request_id = crate::owners::write::wire::step_request_id(id, twin.t(id).cycle_id, crate::owners::write::upload::UploadStage::Init, 1);
     if discard { twin.discard(KEY) } else { twin.cancel(KEY) };
     twin.commit();
@@ -597,7 +612,7 @@ fn removed_with_init_in_flight(discard: bool) -> (Twin, u64) {
 /// A transfer that failed its `Init` step and was retried: the cycle grew, the request id is the one of the cycle before.
 fn failed_then_retried() -> (Twin, u64) {
     let mut twin = Twin::new();
-    let id = twin.uploading(KEY, 3);
+    let id = multipart(&mut twin, KEY, 3);
     let cycle = twin.t(id).cycle_id;
     let request_id = crate::owners::write::wire::step_request_id(id, cycle, crate::owners::write::upload::UploadStage::Init, 1);
     twin.step_error(id, false);
@@ -681,28 +696,30 @@ fn xfer_restored_init_answer_retries_debt_and_answer_removal_together() {
     assert_eq!(twin.commit().orphan_aborts(), vec![upload_id]);
 }
 
-/// xfer_removed_with_init_in_flight_owes_abort: the removal of a transfer whose `Init` step is in flight (or was cancelled by the network and waits) releases the pair of the step once, so its answer reaches Transfer; no release when the upload is known, when the step was answered, or when a step goes back to `Ready` by the network.
+/// Removing an active or paused Init releases it once. The next part releases its own Presign and records the abort debt.
 #[test]
 fn xfer_removed_with_init_in_flight_owes_abort() {
     for discard in [true, false] {
         let mut twin = Twin::new();
-        let id = twin.uploading(KEY, 3);
+        let id = multipart(&mut twin, KEY, 3);
         let request_id = crate::owners::write::wire::step_request_id(id, twin.t(id).cycle_id, crate::owners::write::upload::UploadStage::Init, 1);
         let (_, out) = if discard { twin.discard(KEY) } else { twin.cancel(KEY) };
         let removed = twin.commit();
         assert_eq!([out.releases(), removed.releases()].concat(), vec![request_id], "discard {discard}: one Release of the Init pair");
     }
     let mut twin = Twin::new();
-    let id = twin.uploading(KEY, 3);
+    let id = multipart(&mut twin, KEY, 3);
     let request_id = crate::owners::write::wire::step_request_id(id, twin.t(id).cycle_id, crate::owners::write::upload::UploadStage::Init, 1);
     assert!(twin.online(false).releases().is_empty(), "the network sends the step back, the pair is replayed by the same id");
     let (_, out) = twin.discard(KEY);
     assert_eq!(out.releases(), vec![request_id], "the removal of the waiting transfer releases the cancelled pair");
 
     let mut twin = Twin::new();
-    with_upload(&mut twin, KEY);
+    let id = with_upload(&mut twin, KEY);
+    let presign = crate::owners::write::wire::step_request_id(id, twin.t(id).cycle_id, crate::owners::write::upload::UploadStage::Presign, 2);
     let (_, out) = twin.discard(KEY);
-    assert!(out.releases().is_empty(), "the upload is known: its debt is in the removal batch");
+    assert_eq!(out.releases(), vec![presign], "only the current part is released, never Init again");
+    assert_eq!(out.orphans_written(), vec![("u1".into(), KEY.into())]);
 }
 
 /// P-XFER-52 (xfer_prop_init_multipart_never_unowned): in every order of the discard, the report of the live step and the answer of the released pair, the multipart upload of `Init` is owed once.
@@ -711,7 +728,7 @@ fn xfer_prop_init_multipart_never_unowned() {
     let owed = crate::owners::write::upload_codec::multipart_id("k", "u1");
     for order in permutations(&[0, 1, 2]) {
         let mut twin = Twin::new();
-        let id = twin.uploading(KEY, 3);
+        let id = multipart(&mut twin, KEY, 3);
         let request_id = crate::owners::write::wire::step_request_id(id, twin.t(id).cycle_id, crate::owners::write::upload::UploadStage::Init, 1);
         let mut written = Vec::new();
         for event in &order {

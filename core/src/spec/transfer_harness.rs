@@ -507,9 +507,14 @@ impl Twin {
     pub fn reject(&mut self, reason: RejectReason) -> Out { self.answer(|batch| TransferInput::Rejected(Rejected { batch, reason })) }
 
     pub fn accepting(&mut self, key: &str, parts: u32) -> (TransferId, ReplyId, Out) {
+        self.accepting_item(item(key, parts))
+    }
+
+    pub fn accepting_item(&mut self, input: BatchItem) -> (TransferId, ReplyId, Out) {
+        let key = input.key.clone();
         let reply = self.reply();
-        let initial = self.post(TransferInput::Accept { epoch: EPOCH, item: Box::new(item(key, parts)), reply });
-        let id = self.state().open_id(key).expect("an accepting transfer");
+        let initial = self.post(TransferInput::Accept { epoch: EPOCH, item: Box::new(input), reply });
+        let id = self.state().open_id(&key).expect("an accepting transfer");
         assert!(matches!(initial.outbox.as_slice(), [OutboxInput::ReserveOp { target: ReserveTarget::Transfer(found), .. }] if *found == id));
         let out = self.post(TransferInput::OpReserved { target: ReserveTarget::Transfer(id), result: Ok(id) });
         (id, reply, out)

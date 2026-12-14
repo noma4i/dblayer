@@ -117,7 +117,6 @@ impl TransferState {
     fn fail_undeclared(&mut self, now: crate::runtime::Time, id: TransferId, fx: &mut Fx) {
         let Some(transfer) = self.transfers.get(&id) else { return };
         let error = super::failure::undeclared_upload(&transfer.mutation.model, &transfer.mutation.action);
-        self.release_step(id, fx);
         self.begin_failure(now, id, error, false, fx);
     }
 
