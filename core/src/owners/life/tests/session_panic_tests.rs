@@ -35,6 +35,6 @@ async fn sess_calling_http_panic() {
     within(client.session_call("social", json!({}))).await.unwrap();
     http.panic.store(true, Ordering::SeqCst);
     let Outcome::Value(LifeReply::Mutated(outcome)) = within(life.mutate_answered(None, 11, "/api/auth/otp".into(), "{}".into(), 0).wait()).await else { panic!("the author has an outcome") };
-    assert!(matches!(outcome, AuthorOutcome::Error { class: ErrorClass::Permanent, error: SessionError::Http { status: 0 }, pending_retained: false }), "{outcome:?}");
+    assert!(matches!(outcome, AuthorOutcome::Error { class: ErrorClass::Permanent, error: SessionError::Http { status: 0 }, pending_retained: true }), "{outcome:?}");
     settled(&life, "Lifecycle did not close after HTTP panic", || life.published().closed).await;
 }

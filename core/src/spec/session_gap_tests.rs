@@ -154,7 +154,7 @@ fn http_failure_reports_after_its_answer_is_committed() {
     assert!(!effects.iter().any(|effect| matches!(effect, SessionEffect::Answer { .. } | SessionEffect::ExecutorFailed)));
     let batch = effects.iter().find_map(|effect| match effect { SessionEffect::CommitLanding { batch, .. } => Some(*batch), _ => None }).unwrap();
     let effects = send(&mut det, address, &log, SessionInput::Committed(committed_at(batch, 2, &[])));
-    assert!(matches!(&effects[..], [SessionEffect::Answer { author: 7, req_id: 11, outcome: AuthorOutcome::Error { error: SessionError::Http { status: 0 }, .. } }, SessionEffect::ExecutorFailed]));
+    assert!(matches!(&effects[..], [SessionEffect::Answer { author: 7, req_id: 11, outcome: AuthorOutcome::Error { error: SessionError::Http { status: 0 }, pending_retained: true, .. } }, SessionEffect::ExecutorFailed]));
 }
 
 #[test]

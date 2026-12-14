@@ -318,6 +318,7 @@ impl crate::ffi::EncryptedHttp for SecondAttempt {
             calls.push((request.request_id, request.sequence));
             if calls.len() == 2 {
                 match self.fault {
+                    "panic" => { drop(calls); panic!("interrupted executor"); }
                     "unauthorized" => self.server.refuse_next("UNAUTHENTICATED", false),
                     "handshake" | "trust" => return RawOutcome::Failed { failure: RawFailure {
                         domain: "NSURLErrorDomain".into(), code: Some(if self.fault == "trust" { -1202 } else { -1200 }), message: self.fault.into(),
@@ -356,4 +357,35 @@ async fn a_retry_refusal_cannot_settle_an_earlier_lost_answer() {
         assert_eq!(server.executed().len() - executed, 2, "{fault}");
         database.close_now();
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_executor_panic_on_replay_preserves_the_accepted_pair() {
+    let clock = TestClock::new(1_000_000);
+    let server = server(&clock);
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("live.sqlite");
+    let secret = Arc::new(WatchedHeld::default());
+    let http = Arc::new(SecondAttempt { server: server.clone(), fault: "panic", calls: Mutex::default() });
+    let database = open(&image, http.clone(), secret.clone(), clock.clone()).await;
+    quiet(&database, &clock).await;
+    let executed = server.executed().len();
+    server.lose_next_answer();
+    let answer = advancing_by(&clock, 5_000, bound(call(database.clone(), database.session_epoch(), "Ping"))).await;
+    assert!(answer.is_err());
+    assert_eq!(server.executed().len() - executed, 1);
+    database.close_now();
+    drop(database);
+    let held: i64 = rusqlite::Connection::open(&image).unwrap().query_row("SELECT COUNT(*) FROM encrypted_pending", [], |row| row.get(0)).unwrap();
+    assert_eq!(held, 1, "the lost answer is unresolved after the executor panic");
+    let reopened = open(&image, http.clone(), secret, clock.clone()).await;
+    quiet(&reopened, &clock).await;
+    advancing_by(&clock, 5_000, bound(call(reopened.clone(), reopened.session_epoch(), "Ping"))).await.unwrap();
+    let calls = http.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 4);
+    assert_eq!(&calls[..3], &[calls[0]; 3]);
+    assert_ne!(calls[3].0, calls[0].0);
+    assert_eq!(calls[3].1, Some(calls[0].1.unwrap() + 1));
+    assert_eq!(server.executed().len() - executed, 2);
+    reopened.close_now();
 }
