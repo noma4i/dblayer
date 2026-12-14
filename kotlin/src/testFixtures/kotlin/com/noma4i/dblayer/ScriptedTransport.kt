@@ -22,7 +22,7 @@ const val SCRIPTED_ENDPOINT = "https://graphql.test/graphql"
 /** The kinds of failure a test scripts; each is the raw platform error the core classifies to that kind. */
 enum class ScriptedFailure(private val exception: String) {
     CANCELLED("java.util.concurrent.CancellationException"),
-    TLS("javax.net.ssl.SSLHandshakeException"),
+    TLS("java.security.cert.CertificateException"),
     UNREACHABLE("java.net.UnknownHostException"),
     TIMEOUT("java.net.SocketTimeoutException"),
     IO("java.io.IOException");

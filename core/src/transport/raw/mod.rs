@@ -31,10 +31,10 @@ pub struct RawFailure {
 const URL_ERROR_DOMAIN: &str = "NSURLErrorDomain";
 const URL_CANCELLED: i64 = -999;
 const URL_TIMED_OUT: i64 = -1001;
-const URL_TLS: [i64; 7] = [-1200, -1201, -1202, -1203, -1204, -1205, -1206];
+const URL_TLS: [i64; 6] = [-1201, -1202, -1203, -1204, -1205, -1206];
 const URL_UNREACHABLE: [i64; 6] = [-1003, -1004, -1006, -1009, -1018, -1020];
 const CANCELLED_CLASSES: [&str; 4] = ["Swift.CancellationError", "java.util.concurrent.CancellationException", "kotlinx.coroutines.JobCancellationException", "kotlinx.coroutines.TimeoutCancellationException"];
-const TLS_CLASSES: [&str; 2] = ["javax.net.ssl.SSLHandshakeException", "javax.net.ssl.SSLPeerUnverifiedException"];
+const TLS_CLASSES: [&str; 3] = ["javax.net.ssl.SSLPeerUnverifiedException", "java.security.cert.CertificateException", "java.security.cert.CertPathValidatorException"];
 const UNREACHABLE_CLASSES: [&str; 3] = ["java.net.UnknownHostException", "java.net.ConnectException", "java.net.NoRouteToHostException"];
 const TIMEOUT_CLASSES: [&str; 2] = ["java.net.SocketTimeoutException", "java.io.InterruptedIOException"];
 const CALL_CANCELLED_CLASS: &str = "java.io.IOException";

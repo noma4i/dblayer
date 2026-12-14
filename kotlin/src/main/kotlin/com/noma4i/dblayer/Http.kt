@@ -8,13 +8,31 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response as HttpResponse
 import java.io.IOException
+import java.security.cert.CertPathValidatorException
+import java.security.cert.CertificateException
+import java.util.Collections
+import java.util.IdentityHashMap
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLHandshakeException
 import kotlin.coroutines.resumeWithException
 
 internal class ResponseLimitException(limit: ULong) : IOException("the answer is above the limit of $limit bytes")
 
 internal fun rawFailure(error: Throwable): RawFailure =
-    if (error is ResponseLimitException) RawFailure("DBlayer.ResponseLimit", 1L, error.message ?: "") else RawFailure(error.javaClass.name, null, error.message ?: error.toString())
+    if (error is ResponseLimitException) RawFailure("DBlayer.ResponseLimit", 1L, error.message ?: "") else RawFailure(failureDomain(error), null, error.message ?: error.toString())
+
+private fun failureDomain(error: Throwable): String {
+    if (error is SSLHandshakeException) {
+        val seen = Collections.newSetFromMap(IdentityHashMap<Throwable, Boolean>())
+        var cause: Throwable? = error
+        while (cause != null && seen.add(cause)) {
+            if (cause is CertificateException) return CertificateException::class.java.name
+            if (cause is CertPathValidatorException) return CertPathValidatorException::class.java.name
+            cause = cause.cause
+        }
+    }
+    return error.javaClass.name
+}
 
 /** Reads the answer in pieces and stops at the first byte above `limit`: the body above the limit never sits in memory. */
 internal fun HttpResponse.text(limit: ULong): String {

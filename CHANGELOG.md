@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Retry interrupted secure connections as network failures.
+
 ## 6.59.2 - 2026-12-14
 
 ### Fixed

@@ -434,6 +434,7 @@ Each request has one retry owner. Core `RetryPolicy` defines the common delay ca
 | Logical subscription and shared socket reconnect                     | Each connection independently | Unlimited while needed                                                            |
 
 Encrypted HTTP retries network errors, timeouts, HTTP 408, 429 and 5xx.
+An interrupted secure connection without certificate evidence counts as a network failure.
 The temporary GraphQL codes are `TIMEOUT`, `SERVICE_UNAVAILABLE`, `INTERNAL_SERVER_ERROR` and `DATABASE_ERROR`.
 A queued mutation repeats these codes only when the answer does not confirm the sequence. An answer that confirms the sequence ends the mutation by its `on_failure`.
 An attempt counts each send of the request: a network loss before the send spends no attempt.
