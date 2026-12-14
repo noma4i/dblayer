@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Keep Apple SQLite calls private when the app links system SQLite first.
+
 ## 6.59.1 - 2026-12-14
 
 ### Fixed

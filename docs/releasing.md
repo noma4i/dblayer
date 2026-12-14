@@ -60,3 +60,5 @@ The title is the version. The text is the `CHANGELOG.md` section of that version
 | `dblayer-gen-macos-universal` | Model generator for macOS arm64 and x86_64     | Run as `dblayer-gen`             |
 
 Only these four files are release attachments.
+
+`scripts/build_ios.sh` renames every `sqlite3_*` symbol in a copy of each Apple slice before it assembles the XCFramework. The build fails if a name keeps no prefix or has no definition.

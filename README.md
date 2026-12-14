@@ -14,6 +14,8 @@ Generated APIs escape language keywords while preserving JSON keys. SQLite also 
 
 iOS 17, macOS 14, or Android 13 (API 33) or newer.
 
+On Apple platforms DBlayer links its own SQLite under private names. An app can also link system SQLite without extra build flags.
+
 ## Highlights
 
 - **Always live.** Every read of a model is a stream: a snapshot, then keyed deltas. Unchanged state produces no extra frame. There is no separate "observe" call to remember.

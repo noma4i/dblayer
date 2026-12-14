@@ -26,7 +26,7 @@ export MACOSX_DEPLOYMENT_TARGET=14.0
 
 stamp="$build/SOURCE_HASH"
 outputs=("$bridge/DBlayerFFI.xcframework" "$bridge/Sources/DBlayer/dblayer.swift")
-for target in "${targets[@]}"; do outputs+=("$root/target/$target/release/libdblayer.a"); done
+for target in "${targets[@]}"; do outputs+=("$root/target/$target/release/libdblayer.a" "$build/$target/libdblayer.a"); done
 if [ "$#" -eq 0 ]; then outputs+=("$build/macos/libdblayer.a" "$build/simulator/libdblayer.a"); fi
 if bash "$root/scripts/native_source_hash.sh" --fresh "$stamp" ios "${targets[@]}" -- "${outputs[@]}"; then
   exit 0
@@ -48,15 +48,37 @@ cp "$build/swift/dblayerFFI.h" "$build/headers/"
 cp "$build/swift/dblayerFFI.modulemap" "$build/headers/module.modulemap"
 cp "$build/swift/dblayer.swift" "$bridge/Sources/DBlayer/dblayer.swift"
 
+sysroot="$(cd -- "$root" && rustc --print sysroot)"
+host="$(cd -- "$root" && rustc -vV | awk '$1 == "host:" {print $2}')"
+# Each slice keeps its SQLite names private, so a host that links system SQLite cannot capture them.
+for target in "${targets[@]}"; do
+  input="$root/target/$target/release/libdblayer.a"
+  isolated="$build/$target"
+  mkdir -p "$isolated"
+  names="$(xcrun nm --no-llvm-bc -g -j "$input")"
+  awk '/^_sqlite3_/ {print $1, "_dblayer" $1}' <<<"$names" | LC_ALL=C sort -u > "$isolated/sqlite.map"
+  DYLD_LIBRARY_PATH="$sysroot/lib" "$sysroot/lib/rustlib/$host/bin/rust-objcopy" \
+    --redefine-syms="$isolated/sqlite.map" "$input" "$isolated/libdblayer.a"
+  names="$(xcrun nm --no-llvm-bc -g -j "$isolated/libdblayer.a")"
+  defined="$(xcrun nm --no-llvm-bc -g -j -U "$isolated/libdblayer.a")"
+  leaked="$(awk '/^_sqlite3_/' <<<"$names")"
+  used="$(awk '/^_dblayer_sqlite3_/' <<<"$names" | LC_ALL=C sort -u)"
+  provided="$(awk '/^_dblayer_sqlite3_/' <<<"$defined" | LC_ALL=C sort -u)"
+  if [ -n "$leaked" ] || [ -z "$provided" ] || [ "$used" != "$provided" ]; then
+    echo "build_ios.sh: $target: SQLite isolation failed: unprefixed names or missing definitions" >&2
+    exit 1
+  fi
+done
+
 arguments=()
 if [ "$#" -eq 0 ]; then
   mkdir -p "$build/macos" "$build/simulator"
-  lipo -create "$root/target/aarch64-apple-darwin/release/libdblayer.a" "$root/target/x86_64-apple-darwin/release/libdblayer.a" -output "$build/macos/libdblayer.a"
-  lipo -create "$root/target/aarch64-apple-ios-sim/release/libdblayer.a" "$root/target/x86_64-apple-ios/release/libdblayer.a" -output "$build/simulator/libdblayer.a"
-  libraries=("$build/macos/libdblayer.a" "$root/target/aarch64-apple-ios/release/libdblayer.a" "$build/simulator/libdblayer.a")
+  lipo -create "$build/aarch64-apple-darwin/libdblayer.a" "$build/x86_64-apple-darwin/libdblayer.a" -output "$build/macos/libdblayer.a"
+  lipo -create "$build/aarch64-apple-ios-sim/libdblayer.a" "$build/x86_64-apple-ios/libdblayer.a" -output "$build/simulator/libdblayer.a"
+  libraries=("$build/macos/libdblayer.a" "$build/aarch64-apple-ios/libdblayer.a" "$build/simulator/libdblayer.a")
 else
   libraries=()
-  for target in "${targets[@]}"; do libraries+=("$root/target/$target/release/libdblayer.a"); done
+  for target in "${targets[@]}"; do libraries+=("$build/$target/libdblayer.a"); done
 fi
 for library in "${libraries[@]}"; do arguments+=(-library "$library" -headers "$build/headers"); done
 xcodebuild -create-xcframework "${arguments[@]}" -output "$bridge/DBlayerFFI.xcframework"
