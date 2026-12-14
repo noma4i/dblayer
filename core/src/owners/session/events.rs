@@ -658,14 +658,24 @@ impl SessionState {
                 self.phase = phase;
                 if !current { self.queue_mutate(Queued::Mutate { author, owner, req_id, epoch, path, body, purpose }); }
             }
-            (phase @ (SessionPhase::Persisting { .. } | SessionPhase::Calling { .. } | SessionPhase::Landing { .. }), SessionInput::SessionCall { operation, body, reply: id }) => {
+            (phase @ (SessionPhase::Persisting { .. } | SessionPhase::Calling { .. } | SessionPhase::Landing { .. } | SessionPhase::AwaitingClose { .. }), SessionInput::SessionCall { operation, body, reply: id }) => {
                 self.phase = phase;
                 self.queue.push_back(Queued::Call { operation, body, reply: id });
+            }
+            (SessionPhase::AwaitingClose { answered }, SessionInput::Mutate { author, owner, req_id, epoch, path, body, purpose }) => {
+                self.phase = SessionPhase::AwaitingClose { answered };
+                if req_id != answered { self.queue_mutate(Queued::Mutate { author, owner, req_id, epoch, path, body, purpose }); }
             }
             (SessionPhase::Calling { pending, attempts, phase }, input) => self.calling(pending, attempts, phase, input, fx),
             (SessionPhase::Landing { pending, batch, answer, identity, sequence, server_ended, authentication, .. }, SessionInput::Committed(Committed { batch: committed, .. })) if committed == batch => {
                 self.write_settled();
                 if sequence.is_some() && self.unresolved == Some(pending.request_id) { self.unresolved = None; }
+                if self.retains(&pending) {
+                    self.resume_finish_retained(&pending, answer, true, fx);
+                    self.report_failed(fx);
+                    self.phase = SessionPhase::AwaitingClose { answered: pending.request_id };
+                    return;
+                }
                 let confirmed = answer.is_ok() && authentication == Some(false) && self.published_pending;
                 let published = identity.filter(|_| answer.is_ok()).or_else(|| self.credential.as_ref().map(|credential| credential.digest).filter(|_| confirmed));
                 match published {
@@ -734,8 +744,8 @@ impl SessionState {
     pub(super) fn calling(&mut self, pending: PendingCall, attempts: u64, phase: AttemptPhase, input: SessionInput, fx: &mut Vec<SessionEffect>) {
         let mine = |request_id: RequestId, attempt_id: AttemptId| pending.request_id == request_id && phase == AttemptPhase::InFlight(attempt_id);
         if matches!(&input, SessionInput::HttpFailed { attempt_id } if mine(pending.request_id, *attempt_id)) {
+            self.failed_batch = Some(self.next_batch);
             self.land(pending, Err(SessionError::Http { status: 0 }), None, None, false, fx);
-            if let SessionPhase::Landing { batch, .. } = &self.phase { self.failed_batch = Some(*batch); }
             return;
         }
         let input = self.keep_unresolved(&pending, phase, input);

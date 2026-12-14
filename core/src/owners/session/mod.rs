@@ -199,6 +199,8 @@ pub enum SessionPhase {
     Calling { pending: PendingCall, attempts: u64, phase: AttemptPhase },
     Landing { pending: PendingCall, batch: BatchId, writing: bool, answer: SessionAnswer, identity: Option<Digest>, sequence: Option<u64>, server_ended: bool, authentication: Option<bool> },
     Blocked { pending: Option<PendingCall>, reason: Block },
+    /// The retained landing of `answered` is committed: nothing is in flight and nothing is sent, commands queue until `Closing`.
+    AwaitingClose { answered: RequestId },
     Closed,
 }
 
@@ -217,7 +219,8 @@ pub enum SessionEffect {
     CommitPending { batch: BatchId, epoch: Epoch, pending: PendingCall, session: Option<Digest> },
     /// Store `Commit{Session{digest or the previous one, sequence}, RemovePending, Answer}`; no `sequence` for a call without a session.
     /// `erase_session`: the sign-in failed, `encrypted_session` of its new credential goes with the pending.
-    CommitLanding { batch: BatchId, request_id: RequestId, epoch: Epoch, digest: Option<Digest>, sequence: Option<u64>, answer: Option<(RequestId, SessionAnswer)>, resume_answer: Option<SessionAnswer>, login_body: Option<String>, authentication: Option<bool>, erase_session: bool, end_journal: bool },
+    /// `retain`: the server outcome is unknown, so the pair stays saved without its owner and only the answer of the caller is written.
+    CommitLanding { batch: BatchId, request_id: RequestId, epoch: Epoch, digest: Option<Digest>, sequence: Option<u64>, answer: Option<(RequestId, SessionAnswer)>, resume_answer: Option<SessionAnswer>, login_body: Option<String>, authentication: Option<bool>, erase_session: bool, end_journal: bool, retain: bool },
     CommitRevoked { batch: BatchId, epoch: Epoch },
     CommitResumeAnswer { batch: BatchId, epoch: Epoch, answer: Option<SessionAnswer> },
     HttpRequest { pending: PendingCall, attempt_id: AttemptId },

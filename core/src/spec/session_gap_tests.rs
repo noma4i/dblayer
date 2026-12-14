@@ -152,9 +152,29 @@ fn http_failure_reports_after_its_answer_is_committed() {
     let attempt = effects.iter().find_map(|effect| match effect { SessionEffect::HttpRequest { attempt_id, .. } => Some(*attempt_id), _ => None }).unwrap();
     let effects = send(&mut det, address, &log, SessionInput::HttpFailed { attempt_id: attempt });
     assert!(!effects.iter().any(|effect| matches!(effect, SessionEffect::Answer { .. } | SessionEffect::ExecutorFailed)));
-    let batch = effects.iter().find_map(|effect| match effect { SessionEffect::CommitLanding { batch, .. } => Some(*batch), _ => None }).unwrap();
+    let [SessionEffect::CommitLanding { batch, retain: true, erase_session: false, .. }] = effects[..] else { panic!("the failed exchange must preserve its number: {effects:?}") };
+    let rejected = send(&mut det, address, &log, SessionInput::Rejected(Rejected { batch, reason: RejectReason::Storage("disk".into()) }));
+    assert!(rejected.is_empty(), "no completion before the storage retry: {rejected:?}");
+    let retry = send(&mut det, address, &log, SessionInput::Tick);
+    let [SessionEffect::CommitLanding { batch: renewed, retain: true, erase_session: false, .. }] = retry[..] else { panic!("the retry must preserve the pair: {retry:?}") };
+    assert_ne!(renewed, batch);
+    assert!(send(&mut det, address, &log, SessionInput::Committed(committed_at(batch, 2, &[]))).is_empty());
+    let batch = renewed;
     let effects = send(&mut det, address, &log, SessionInput::Committed(committed_at(batch, 2, &[])));
     assert!(matches!(&effects[..], [SessionEffect::Answer { author: 7, req_id: 11, outcome: AuthorOutcome::Error { error: SessionError::Http { status: 0 }, pending_retained: true, .. } }, SessionEffect::ExecutorFailed]));
+    assert!(send(&mut det, address, &log, SessionInput::Tick).is_empty());
+    assert!(send(&mut det, address, &log, SessionInput::Online(Online(true))).is_empty());
+    for req_id in [11, 12, 12] {
+        assert!(send(&mut det, address, &log, SessionInput::Mutate { author: 7, owner: None, req_id, epoch: 3, path: "/graphql".into(), body: "{}".into(), purpose: 0 }).is_empty());
+    }
+    assert!(send(&mut det, address, &log, SessionInput::SessionCall { operation: "read".into(), body: "{}".into(), reply: 13 }).is_empty());
+    assert!(send(&mut det, address, &log, SessionInput::EpochEnded(EpochEnded { epoch: 3, cause: Cause::Close })).is_empty());
+    let closing = send(&mut det, address, &log, SessionInput::Closing);
+    assert!(matches!(&closing[..], [
+        SessionEffect::Answer { author: 7, req_id: 12, outcome: AuthorOutcome::Error { error: SessionError::Closed, .. } },
+        SessionEffect::Reply { id: 13, answer: Err(SessionError::Closed) },
+        SessionEffect::Drained(_)
+    ]), "only queued callers get one outcome each: {closing:?}");
 }
 
 #[test]

@@ -270,6 +270,8 @@ Recovery depends on the response and whether it confirms the sequence.
 
 A numbered request is unresolved after an attempt with an unknown outcome: a lost or unreadable answer, an oversized answer, a network loss during the request or a temporary HTTP status. A saved request is unresolved when the database opens. The server may have accepted it, so only an answer with its sequence, a sequence conflict or the end of the session settles it. A later refusal without the sequence (HTTP status, request size, certificate failure, `unauthenticated`) keeps the request pending. The library repeats it unchanged with the usual delays, and later writes wait. A call that runs out of its retry budget returns an error, and its request stays pending.
 
+A failure of the HTTP executor also leaves a numbered request unresolved, even on its first attempt. The caller gets `Http` with status 0, and the database closes. After the next open the library sends the saved request unchanged.
+
 The table below covers a request that has no earlier unknown outcome:
 
 | The refusal                                                                      | The request                                                                          | Do                                                                             |

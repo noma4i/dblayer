@@ -330,6 +330,9 @@ impl SessionState {
         if self.failed_batch.take().is_some() { fx.push(SessionEffect::ExecutorFailed); }
     }
 
+    /// A numbered pair whose HTTP executor failed: its landing confirms nothing about the server.
+    pub(super) fn retains(&self, pending: &PendingCall) -> bool { self.failed_batch.is_some() && pending.class != OperationClass::Sessionless }
+
     pub(super) fn land(&mut self, pending: PendingCall, answer: SessionAnswer, identity: Option<Digest>, sequence: Option<u64>, server_ended: bool, fx: &mut Vec<SessionEffect>) {
         let erase_session = server_ended || login_failed(&pending, &answer, server_ended);
         let accepted = answer.is_ok() && sequence == Some(pending.sequence) && !erase_session && pending.author.is_none() && pending.owner.is_none();
@@ -345,11 +348,12 @@ impl SessionState {
     pub(super) fn commit_landing(&mut self, pending: PendingCall, answer: SessionAnswer, identity: Option<Digest>, sequence: Option<u64>, server_ended: bool, authentication: Option<bool>, fx: &mut Vec<SessionEffect>) {
         let batch = self.batch();
         let record = pending.author.map(|_| (pending.request_id, answer.clone()));
-        let erase_session = server_ended || login_failed(&pending, &answer, server_ended);
+        let retain = self.retains(&pending);
+        let erase_session = !retain && (server_ended || login_failed(&pending, &answer, server_ended));
         self.resume_landing_saved = self.restored_active == Some(pending.request_id) && (self.resume_waiters.is_empty() || pending.class == OperationClass::Login) && !server_ended;
         let resume_answer = self.resume_landing_saved.then(|| answer.clone());
         let login_body = (pending.class == OperationClass::Login && identity.is_some() && sequence.is_some() && !erase_session).then(|| answer.as_ref().ok().cloned()).flatten();
-        fx.push(SessionEffect::CommitLanding { batch, request_id: pending.request_id, epoch: pending.epoch, digest: identity, sequence, answer: record, resume_answer, login_body, authentication, erase_session, end_journal: server_ended && pending.class != OperationClass::Login });
+        fx.push(SessionEffect::CommitLanding { batch, request_id: pending.request_id, epoch: pending.epoch, digest: identity, sequence, answer: record, resume_answer, login_body, authentication, erase_session, end_journal: server_ended && pending.class != OperationClass::Login, retain });
         self.phase = SessionPhase::Landing { pending, batch, writing: true, answer, identity, sequence, server_ended, authentication };
     }
 
