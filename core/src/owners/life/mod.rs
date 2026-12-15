@@ -253,12 +253,12 @@ impl Wiring {
         }
         let sink = self.store_sinks.iter().filter(|(registered, _)| *registered == author).map(|(_, sink)| sink.clone()).last();
         match sink {
-            Some(sink) => sink(batch, reply),
+            Some(sink) => sink(self, batch, reply),
             None => self.fault(format!("no owner installed for the batches of {author:?}")),
         }
     }
 
-    pub fn on_store_reply(&self, author: BatchAuthor, sink: impl Fn(BatchId, StoreReply) + Send + Sync + 'static) {
+    pub fn on_store_reply(&self, author: BatchAuthor, sink: impl Fn(&Wiring, BatchId, StoreReply) + Send + Sync + 'static) {
         self.store_sinks.push((author, Arc::new(sink)));
     }
 
@@ -344,7 +344,7 @@ pub enum LifeError {
     CorruptManifest(String),
 }
 
-type StoreSink = Arc<dyn Fn(BatchId, StoreReply) + Send + Sync>;
+type StoreSink = Arc<dyn Fn(&Wiring, BatchId, StoreReply) + Send + Sync>;
 type NetworkSink = Arc<dyn Fn(NetworkEvent) + Send + Sync>;
 
 pub struct Life {

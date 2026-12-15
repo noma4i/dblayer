@@ -152,7 +152,7 @@ impl Life {
         waiter
     }
 
-    pub fn on_store_reply(&self, author: BatchAuthor, sink: impl Fn(BatchId, StoreReply) + Send + Sync + 'static) { self.wiring.on_store_reply(author, sink); }
+    pub fn on_store_reply(&self, author: BatchAuthor, sink: impl Fn(BatchId, StoreReply) + Send + Sync + 'static) { self.wiring.on_store_reply(author, move |_, batch, reply| sink(batch, reply)); }
 
     /// A call of the platform to the owner Outbox: the answer is `LifeReply::Outbox` or the end of the epoch.
     fn outbox_call(&self, epoch: Epoch, input: impl FnOnce(u64) -> OutboxInput) -> Waiter<LifeReply> {
