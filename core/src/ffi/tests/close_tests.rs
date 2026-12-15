@@ -58,7 +58,7 @@ async fn close_releases_old_engine() {
     let sink = database.online_sink().unwrap();
     let owner = Arc::downgrade(&database.life);
     let owners = database.life.owners_handle();
-    database.close_now();
+    database.close_database().await.unwrap();
     sink.set_online(false);
     let reopened = slot.acquire();
     assert!(reopened.is_ok(), "the slot is free after the close");
@@ -68,6 +68,9 @@ async fn close_releases_old_engine() {
     let requests = transport.call_count("Signal");
     clock.advance(std::time::Duration::from_secs(3600));
     assert_eq!(transport.call_count("Signal"), requests, "advancing the clock starts no old work");
+    let upstream = Arc::downgrade(&transport);
+    drop(transport);
+    assert!(upstream.upgrade().is_none(), "the closed database retained the transport after its owners stopped");
     drop(sink);
 }
 
@@ -85,11 +88,13 @@ async fn a_second_close_succeeds_and_the_slot_frees_once() {
 async fn life_closed_stream_releases_store() {
     let database = local_notes().await;
     let stream = database.subscribe_values(database.session_epoch(), ReadRequest::List { query: crate::ffi::QuerySpec::json(r#"{"model":"Note"}"#) });
+    let gate = Arc::downgrade(database.life.gate());
     let (store, life) = (Arc::downgrade(&database.db), Arc::downgrade(&database.life));
     let owners = database.life.owners_handle();
     database.close_database().await.unwrap();
     drop(database);
     settled(&owners, "a live stream keeps neither the store nor the life of a closed database", || store.upgrade().is_none() && life.upgrade().is_none()).await;
+    assert!(gate.upgrade().is_none(), "a closed reader retained the epoch gate after its owners stopped");
     assert!(matches!(stream.refresh().await, Err(DbError::Closed { .. })));
     assert!(matches!(stream.load_more().await, Err(DbError::Closed { .. })));
     let mut last = None;
