@@ -1,6 +1,6 @@
 [package]
 name = "dblayer"
-version = "6.59.3"
+version = "6.59.4"
 edition = "2021"
 
 [lib]

@@ -1,5 +1,11 @@
 # Changelog
 
+## 6.59.4 - 2026-12-15
+
+### Fixed
+
+- Release network and reading resources when a database closes.
+
 ## 6.59.3 - 2026-12-15
 
 ### Fixed
