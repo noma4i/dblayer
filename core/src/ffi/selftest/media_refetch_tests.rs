@@ -166,6 +166,47 @@ async fn chain_rig() -> (Rig, std::sync::Arc<ChainRows>, std::sync::Arc<crate::f
 fn chain_ids(rows: &ChainRows) -> Vec<String> { rows.rows.0.lock().unwrap().iter().map(|row| row.id.clone()).collect() }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn media_confirm_reports_only_counts_and_changes_for_the_rejected_chain() {
+    let mut details = Vec::new();
+    for tail in [false, true] {
+        let (rig, rows, _stream) = chain_rig().await;
+        let epoch = rig.database.session_epoch();
+        let fill = || rig.database.load_all(epoch, "MediaEntry".into(), Some("media".into()), r#"{"chatId":"c1"}"#.into(), false);
+        rig.clock.advance(301_000);
+        if tail {
+            rig.world.fail_next("chatMediaState", chain_marker("1", 6, 701));
+            rig.world.fail_next("chatMedia", Fault::Answer(json!({"data":{"node":{"messages":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}})));
+            rig.world.fail_next("chatMediaState", chain_marker("1", 0, 701));
+            rig.world.fail_next("chatMediaState", chain_marker("1", 0, 701));
+        } else {
+            rig.world.fail_next("chatMediaState", chain_marker("810", 0, 702));
+            for n in [11, 13, 15] { rig.world.fail_next("chatMedia", chain_page(&[n, n+1], n < 15)); }
+            rig.world.fail_next("chatMediaState", chain_marker("811", 2, 702));
+            rig.world.fail_next("chatMediaState", chain_marker("810", 0, 703));
+        }
+        let error = bound(advancing_by(&rig.clock, 1000, fill())).await.unwrap_err();
+        let crate::ffi::DbError::Invalid { detail } = error else { panic!("{error:?}") };
+        details.push(detail);
+        assert_eq!(requests(&rig, "chatMediaState"), 5);
+        assert_eq!(requests(&rig, "chatMedia"), if tail { 4 } else { 6 });
+        crate::test_wait::settled(&rig, "rejected confirmation", || rows.rows.last().is_some_and(|s| s.error.is_some())).await;
+        assert_eq!(rows.rows.last().unwrap().phase, Some(crate::ffi::ReadPhase::Loaded));
+        assert_eq!(chain_ids(&rows), ["1", "2", "3", "4", "5", "6"]);
+        rig.world.fail_next("chatMediaState", chain_marker("920", 0, 704));
+        rig.world.fail_next("chatMedia", chain_page(&[21], false));
+        rig.world.fail_next("chatMediaState", chain_marker("920", 0, 704));
+        rig.world.fail_next("chatMediaState", chain_marker("920", 1, 704));
+        bound(advancing_by(&rig.clock, 1000, fill())).await.unwrap();
+        crate::test_wait::settled(&rig, "confirmed replacement", || chain_ids(&rows) == ["21"]).await;
+        bound(rig.database.close_database()).await.unwrap();
+    }
+    assert_eq!(details, [
+        "count-mismatch: phase=Confirm declared=0 collected=6 path=Full base=0 pageIds=6 first=2 revChanged=true seqChanged=false final=0 revChanged=false seqChanged=true",
+        "count-mismatch: phase=Confirm declared=0 collected=6 path=Tail base=6 pageIds=0 first=0 revChanged=false seqChanged=false final=0 revChanged=false seqChanged=false",
+    ]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn win_chain_refresh_keeps_tail() {
     let (rig, rows, _stream) = chain_rig().await;
     rig.world.fail_next("chatMediaState", chain_marker("1", 6, 6));
