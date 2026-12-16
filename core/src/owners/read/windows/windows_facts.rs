@@ -249,7 +249,7 @@ impl Facts {
         let up_to = self.marker.as_ref().map_or(0, |marker| marker.sequence);
         let stale = self.stale_marked.take() || self.stale_owed.get();
         self.stale_owed.set(stale);
-        Load { chain: Some(Chain { phase: MediaPhase::MarkerCheck { up_to }, cursor: None, ids: Vec::new(), rows: PageRows::default(), models: BTreeSet::new(), latest: 0, stale, base: 0 }), ..load }
+        Load { chain: Some(Chain { phase: MediaPhase::MarkerCheck { up_to }, cursor: None, ids: Vec::new(), rows: PageRows::default(), models: BTreeSet::new(), latest: 0, stale, base: 0, tail: false, revision: None, first: None }), ..load }
     }
 
     pub(super) fn request_effect(&self, load: &mut Load) -> WindowEffect {
@@ -301,6 +301,7 @@ impl Facts {
             MediaPhase::MarkerCheck { up_to } => {
                 let Some(found) = answer.marker.clone() else { return self.fail(invalid_response("marker-missing: phase=MarkerCheck".into())) };
                 chain.latest = found.sequence;
+                chain.revision = found.values.get("revision").copied();
                 let prefix = !chain.stale && self.marker.as_ref().is_some_and(|saved| saved.values == found.values && saved.sequence == up_to);
                 if prefix && found.sequence == up_to {
                     return self.land_chain(load, &chain, found, true);
@@ -308,6 +309,7 @@ impl Facts {
                 if prefix && found.sequence > up_to {
                     chain.phase = MediaPhase::Tail { after: up_to };
                     chain.base = self.members;
+                    chain.tail = true;
                 } else {
                     chain.phase = MediaPhase::Full;
                 }
@@ -340,7 +342,9 @@ impl Facts {
                 if counted == collected {
                     return self.land_chain(load, &chain, Marker { sequence: chain.latest, values: found.values }, false);
                 }
+                let mismatch = Mismatch { declared: counted, rev_changed: chain.revision.zip(found.values.get("revision")).map(|(checked, confirmed)| checked != *confirmed), seq_changed: found.sequence != chain.latest };
                 if may_retry(ErrorClass::Server, load.attempts + 1) {
+                    chain.first.get_or_insert(mismatch);
                     load.attempts += 1;
                     load.retry = true;
                     load.step = context.request().0;
@@ -348,7 +352,9 @@ impl Facts {
                     self.emit(Emit::Retry { request: load.request, attempt: load.attempts, class: ErrorClass::Server });
                     return Handled;
                 }
-                self.fail(invalid_response(format!("count-mismatch: phase=Confirm declared={counted} collected={collected}")))
+                let path = if chain.tail { "Tail" } else { "Full" };
+                let first = chain.first.map_or_else(|| "none".into(), |first| first.to_string());
+                self.fail(invalid_response(format!("count-mismatch: phase=Confirm declared={counted} collected={collected} path={path} base={} pageIds={} first={first} final={mismatch}", chain.base, chain.ids.len())))
             }
         }
     }

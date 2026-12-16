@@ -147,6 +147,23 @@ pub struct Chain {
     pub stale: bool,
     /// The members the chain keeps: all of the saved window for a tail, none for a full read.
     pub base: i64,
+    pub(super) tail: bool,
+    pub(super) revision: Option<i64>,
+    pub(super) first: Option<Mismatch>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Mismatch {
+    pub(super) declared: i64,
+    pub(super) rev_changed: Option<bool>,
+    pub(super) seq_changed: bool,
+}
+
+impl std::fmt::Display for Mismatch {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let rev_changed = match self.rev_changed { Some(true) => "true", Some(false) => "false", None => "unknown" };
+        write!(out, "{} revChanged={rev_changed} seqChanged={}", self.declared, self.seq_changed)
+    }
 }
 
 impl Chain {
