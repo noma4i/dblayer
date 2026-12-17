@@ -637,6 +637,7 @@ with tempfile.TemporaryDirectory(prefix="dblayer-release-modes-") as directory:
         run([real_git, "init", "-q", "-b", "master", str(root / "repo")], root, git_env)
         run([real_git, "-C", str(root / "repo"), "commit", "-q", "--allow-empty", "-m", "i"], root, git_env)
         check = 'test -d "$DBLAYER_PACKAGE/dblayerFFI.xcframework" && grep -q \'path: "dblayerFFI.xcframework"\' "$DBLAYER_PACKAGE/Package.swift"'
+        check += ' && test -f "$DBLAYER_PACKAGE/bindgen/Cargo.toml"'
         env = dict(os.environ, CONSUMER_REPO=str(root / "repo"), CONSUMER_IOS_COMMAND=check, CONSUMER_WORK_ROOT=str(root))
         run(["bash", str(source / "scripts/check_consumers.sh"), str(root / "stage"), "--version", version, "--maven", str(root / "maven"), "--package-swift", str(manifest), "--lane", "ios"], root, env, contains="lane ios green")
         print("ok the app lanes get an XCFramework named after the binary target")

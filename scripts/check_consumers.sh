@@ -85,7 +85,7 @@ trap cleanup EXIT
 package="$work/dblayer"
 mkdir -p "$package/swift/Sources"
 unzip -q "$stage/DBlayerFFI.xcframework.zip" -d "$package" || fail 'cannot unzip the staged XCFramework'
-git -C "$root" archive HEAD core gen Cargo.toml Cargo.lock swift/Sources | tar -x -C "$package" || fail 'cannot export the release sources'
+git -C "$root" archive HEAD core gen bindgen Cargo.toml Cargo.lock swift/Sources | tar -x -C "$package" || fail 'cannot export the release sources'
 cp "$stage/dblayer.swift" "$package/swift/Sources/DBlayer/dblayer.swift"
 target_name="$(python3 -I - "$package_swift" "$package/Package.swift" <<'PY'
 import re, sys
