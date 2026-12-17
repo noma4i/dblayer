@@ -157,6 +157,9 @@ pub enum SecretState {
     Error(String),
 }
 
+/// An `Open` of a stored credential whose secret entry is absent and whose pending call was not dropped: the account is unusable. A read error is not this case.
+pub fn open_missing_secret(credential: &Option<Credential>, dropped_pending: bool, secret: &SecretState) -> bool { credential.is_some() && !dropped_pending && matches!(secret, SecretState::Missing) }
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AttemptPhase {
     InFlight(AttemptId),

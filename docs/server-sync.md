@@ -547,6 +547,7 @@ Rules of the session:
 - Changes to the session tables migrate their stored values within the same transaction that recreates the database tables.
 - Missing sequence state for a stored credential returns the typed session error above before sending. Its detail remains `lost session sequence state for the stored credential`.
 - This error preserves the credential and pending request. The application decides how to recover. The core never guesses sequence numbers.
+- If `CredentialStore.get` returns no entry for a stored session, `open` clears local account data and returns signed out without contacting the server. If the read fails, the library keeps the stored session and reports the unavailable credential until a later read succeeds.
 - Only an absent credential creates a new credential. `sessionReset()` and a `revoked` answer clear the credential, session row and pending request.
 - HTTP 503 and a lost connection wait for automatic retry. HTTP 400 returns immediately, unless an earlier attempt of the request is [unresolved](#recover-a-queued-mutation).
 

@@ -13,7 +13,7 @@ use crate::owners::network::{Network, NetworkEffect};
 use crate::owners::read::deliveries::DeliveryInput;
 use crate::owners::read::feed::FeedInput;
 use crate::owners::read::windows::WindowsInput;
-use crate::owners::session::{PendingCall, SessionInput};
+use crate::owners::session::{open_missing_secret, PendingCall, SecretState, SessionInput};
 use crate::owners::store::{Done, StoreEffect, StoreInput, StoreWriter, WriteDone};
 use crate::owners::write::outbox::OutboxInput;
 use crate::owners::write::rounds::RoundsInput;
@@ -164,7 +164,14 @@ impl EffectRunner<StoreWriter> for StoreRunner {
             StoreEffect::Prepare { .. } => {}
             StoreEffect::OpenLifecycle(message) => {
                 store.adopt_generation(Generation::from_value(message.saved_generation));
-                if let Some(open) = self.session_open.take() { wiring.to_session(open); }
+                let unusable = matches!(&self.session_open, Some(SessionInput::Open { credential, dropped_pending, secret, .. }) if open_missing_secret(credential, *dropped_pending, secret));
+                if let Some(open) = self.session_open.take() {
+                    wiring.to_session(if unusable { SessionInput::Open { credential: None, pending: None, dropped_pending: false, secret: SecretState::Missing } } else { open });
+                }
+                if unusable {
+                    wiring.to_lifecycle(LifecycleInput::OpenReset { saved_epoch: message.saved_epoch, saved_generation: message.saved_generation, reply: wiring.open_reply() });
+                    return;
+                }
                 wiring.to_lifecycle(LifecycleInput::Open {
                     saved_epoch: message.saved_epoch,
                     saved_generation: message.saved_generation,

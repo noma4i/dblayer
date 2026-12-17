@@ -412,6 +412,7 @@ impl SessionState {
     }
 
     pub(super) fn open(&mut self, credential: Option<Credential>, pending: Option<PendingCall>, dropped_pending: bool, secret: SecretState, fx: &mut Vec<SessionEffect>) {
+        let missing = open_missing_secret(&credential, dropped_pending, &secret);
         self.credential = credential.clone();
         if dropped_pending {
             self.phase = SessionPhase::Blocked { pending: None, reason: Block::StateLost };
@@ -428,7 +429,7 @@ impl SessionState {
         match (credential, secret) {
             (None, SecretState::Missing) => {}
             (None, _) => self.clearing(None, None, AfterClear::Idle, fx),
-            (Some(_), SecretState::Missing) => self.missing_secret(fx),
+            (Some(_), _) if missing => self.missing_secret(fx),
             (Some(credential), SecretState::Present(digest)) if digest != credential.digest => self.phase = SessionPhase::SecretMismatch,
             (Some(_), _) => {
                 if let Some(pending) = &pending { self.mark_unresolved(pending); }

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Open signed out when the stored session has no matching credential entry.
+
 ## 6.59.4 - 2026-12-15
 
 ### Fixed

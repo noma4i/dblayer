@@ -215,6 +215,7 @@ See the [cloud sync guide](docs/cloud-sync.md) for the toggle, sync state, and r
 Opening files, WAL and format checks runs on the library's worker pool.
 Open the database once at app start. A second `open` while it is open throws, whatever its parameters. Failed opens allow retry.
 `AppCredentials` is app code that implements `CredentialStore` over the Keychain or the Keystore, see [server sync](docs/server-sync.md).
+If `get` finds no credential for a stored session, `open` clears local account data and returns signed out. A read error preserves the account.
 
 Omit `encrypted` and `credentials` for ordinary GraphQL through `endpoint` or a custom `transport`.
 Omit the endpoint and transport too for a local database. See [server sync](docs/server-sync.md) for arguments and errors.

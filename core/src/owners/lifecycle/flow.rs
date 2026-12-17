@@ -22,6 +22,13 @@ impl LifecycleState {
                 }
                 return;
             }
+            LifecycleInput::OpenReset { saved_epoch, saved_generation, reply } => {
+                self.allocated = saved_generation;
+                let epoch = saved_epoch + 1;
+                self.set_published(epoch, None, saved_generation, PublishedState::NoSession, false);
+                self.ending(epoch, Cause::SessionReset, None, Vec::new(), reply.into_iter().collect(), fx);
+                return;
+            }
             LifecycleInput::Saved { publication_id } => return self.saved(publication_id, true, fx),
             LifecycleInput::SaveFailed { publication_id, .. } => return self.saved(publication_id, false, fx),
             LifecycleInput::ExecutorFailed { .. } => return self.executor_failed(fx),

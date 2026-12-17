@@ -118,6 +118,8 @@ pub enum LifecycleEffect {
 #[derive(Clone, Debug)]
 pub enum LifecycleInput {
     Open { saved_epoch: Epoch, saved_generation: u64, saved_identity: Option<Identity>, saved_pending_authentication: bool, saved_unowned_pending: bool, reply: Option<ReplyId> },
+    /// The saved identity has no secret: the boot ends the epoch it would start and erases the account, `reply` waits for the signed-out `Saved`.
+    OpenReset { saved_epoch: Epoch, saved_generation: u64, reply: Option<ReplyId> },
     CredentialCommitted(CredentialCommitted),
     SessionReset { reply: Option<ReplyId> },
     ServerEnded(ServerEnded),
