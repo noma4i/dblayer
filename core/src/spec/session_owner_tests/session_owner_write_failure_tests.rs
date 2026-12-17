@@ -2,6 +2,35 @@
 
 use super::*;
 
+#[test]
+fn sess_blocked_waiters_receive_the_same_refusal_before_and_after_the_block() {
+    let mut outcomes = Vec::new();
+    for failure in [Fail::SequenceConflict, Fail::Invalid] {
+        let mut twin = calling_mutate();
+        twin.feed_all([call(2), mutate(7, 12)]);
+        let response = twin.response(if failure == Fail::SequenceConflict { 5 } else { 1 });
+        twin.feed(response);
+        if failure == Fail::Invalid { twin.feed(rejected(Reason::Invalid)); }
+        twin.feed_all([call(3), mutate(7, 13)]);
+        let answers = twin.history.iter().filter(|fx| matches!(fx, RefEffect::Answer { .. })).cloned().collect::<Vec<_>>();
+        outcomes.push((twin.replies, answers));
+    }
+    let expected = [Fail::SequenceConflict, Fail::Invalid].map(|e| (
+        vec![(2, Err(e.clone())), (3, Err(e.clone()))],
+        vec![answer(7, 11, if e == Fail::Invalid { Outcome::Response("{}".into(), true) } else { retained(e.clone()) }), answer(7, 12, permanent(e.clone())), answer(7, 13, permanent(e))],
+    ));
+    assert_eq!(outcomes, expected);
+}
+
+#[test]
+fn sess_blocked_logout_already_in_queue_can_replace_the_pair() {
+    let mut twin = calling_mutate();
+    twin.feed(call_of("logout", 2));
+    let effects = twin.feed(twin.response(5));
+    assert!(matches!(&effects[..], [RefEffect::Answer { .. }, RefEffect::SealProbe { .. }]));
+    assert!(twin.replies.is_empty());
+}
+
 fn post(twin: &mut Twin, input: SessionInput) -> Vec<SessionEffect> {
     twin.det.post(twin.addr, EpochStamp::Control, input);
     twin.det.run_until_quiet(100).expect("the owner is quiet");

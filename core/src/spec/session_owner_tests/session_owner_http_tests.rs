@@ -301,8 +301,12 @@ fn sess_calling_secret_lost() {
     assert_eq!(twin.feed(input), vec![answer(7, 11, permanent(Fail::StateLost))]);
     let mut call_twin = calling();
     let input = Input::SecretMissing { request_id: call_twin.rid(), attempt_id: call_twin.aid(), lost: true };
-    call_twin.feed(input);
-    assert_eq!(call_twin.replies, vec![(1, Err(Fail::StateLost))]);
+    call_twin.feed_all([call(2), mutate(7, 12)]);
+    let effects = call_twin.feed(input.clone());
+    assert_eq!(call_twin.replies, vec![(1, Err(Fail::StateLost)), (2, Err(Fail::StateLost))]);
+    assert_eq!(effects, vec![answer(7, 12, permanent(Fail::StateLost))]);
+    assert!(call_twin.feed(input).is_empty());
+    assert_eq!(call_twin.replies.len(), 2);
 }
 
 #[test]

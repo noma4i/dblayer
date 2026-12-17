@@ -56,3 +56,29 @@ async fn sess_unavailable_write_waits_for_the_secret() {
     advancing(&clock, crate::test_wait::settled(&database, "the write landed", || database.peek_row_now(epoch, "Moment".into(), "m77".into()).unwrap().is_some())).await;
     assert_eq!(stand.script.count("CreateMoment"), 1, "the write went once");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn queued_login_cannot_cross_a_lost_credential_reset() {
+    use crate::ffi::tests::session_guards_tests::SOCIAL_BODY;
+    use crate::owners::{life::LifeReply, session::SessionError};
+    let (mut stand, clock) = timed_stand();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("live.sqlite");
+    let first = stand.open_with(Some(&path), &[], Some(clock.clone())).await;
+    let identity = first.session_status().unwrap().identity.unwrap();
+    bound(first.close_database()).await.unwrap();
+    let locked = Arc::new(Locked { inner: stand.rig.credentials.clone(), down: AtomicBool::new(true) });
+    stand.store = Some(locked.clone());
+    let db = stand.open_with(Some(&path), &[], Some(clock)).await;
+    assert_eq!(db.session_status().unwrap().identity, Some(identity));
+    let before = stand.rig.server.seen().len();
+    let waiting = db.life.session_call("social".into(), SOCIAL_BODY.into());
+    locked.clear().unwrap();
+    locked.down.store(false, Ordering::SeqCst);
+    let _background = db.life.background();
+    let _foreground = db.life.foreground();
+    let result = bound(db.await_life(waiting)).await.unwrap();
+    assert!(matches!(result, LifeReply::Session(Err(SessionError::StateLost))), "{result:?}");
+    assert_eq!(stand.rig.server.seen().len(), before);
+    bound(db.close_database()).await.unwrap();
+}

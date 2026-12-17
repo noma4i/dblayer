@@ -378,8 +378,12 @@ fn sess_unavailable_read_mismatch() {
 fn sess_unavailable_read_missing() {
     let mut twin = unavailable_reading();
     let op = twin.op();
-    let effects = twin.feed(Input::SecretRead { op, read: Secret::Missing });
-    assert_eq!(effects, vec![RefEffect::SessionReset], "the same cell as the open without a secret");
+    twin.feed_all([call(2), mutate(7, 12)]);
+    let missing = Input::SecretRead { op, read: Secret::Missing };
+    let effects = twin.feed(missing.clone());
+    assert_eq!(effects, vec![answer(7, 12, permanent(Fail::StateLost)), RefEffect::SessionReset]);
+    assert!(twin.feed(missing).is_empty());
+    assert_eq!(twin.replies, vec![(2, Err(Fail::StateLost))]);
     assert!(twin.credential().is_none());
 }
 
