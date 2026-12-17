@@ -64,11 +64,15 @@ impl FakeHttp for Recording {
     }
 }
 
-async fn open(path: &Path, http: Arc<dyn crate::ffi::EncryptedHttp>, credentials: Arc<WatchedHeld>, clock: Arc<TestClock>) -> Arc<Database> {
-    let restored = credentials.inner.value().is_some();
+async fn open_file(path: &Path, http: Arc<dyn crate::ffi::EncryptedHttp>, credentials: Arc<WatchedHeld>, clock: Arc<TestClock>) -> Arc<Database> {
     let ports = OpenPorts { partial_operations: true, transport: Some(Arc::new(Puts::default())), encrypted: Some(EncryptedConfig { origin: origin().into(), server_key: public_key_der_b64().into(), pin: pin().into(), ..crate::transport::encrypted::tests::protocol_tests::config() }), credentials: Some(credentials), http: Some(http), endpoint: Some(crate::ffi::FAKE_ENDPOINT.into()), ..Default::default() };
     let config = Config { path: Some(path.to_string_lossy().into_owned()) };
-    let database = Database::open_with_clock(config, crate::ffi::specs(serde_json::to_string(&vec![moment_spec()]).unwrap()), ports, clock).await.unwrap();
+    Database::open_with_clock(config, crate::ffi::specs(serde_json::to_string(&vec![moment_spec()]).unwrap()), ports, clock).await.unwrap()
+}
+
+async fn open(path: &Path, http: Arc<dyn crate::ffi::EncryptedHttp>, credentials: Arc<WatchedHeld>, clock: Arc<TestClock>) -> Arc<Database> {
+    let restored = credentials.inner.value().is_some();
+    let database = open_file(path, http, credentials, clock).await;
     let mut declared: Vec<Value> = MUTATIONS.iter().map(|(name, root)| json!({"name": name, "document": mutation(name, root), "rootPath": root})).collect();
     declared.push(json!({"name": "Pong", "document": READ, "rootPath": "read"}));
     database.register_operations(Value::Array(declared).to_string()).await.unwrap();
@@ -299,6 +303,29 @@ fn an_interactive_call_beside_a_queued_mutation_both_end() {
             database.close_now();
         });
     });
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn missing_credential_reopens_signed_out() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("session.sqlite");
+    let clock = TestClock::new(1_000_000);
+    let server = server(&clock);
+    let credentials = Arc::new(WatchedHeld::default());
+    let http = Arc::new(ThroughServer(server.clone()));
+    let database = open(&path, http.clone(), credentials.clone(), clock.clone()).await;
+    quiet(&database, &clock).await;
+    assert_eq!(database.session_status().unwrap().phase, crate::ffi::SessionStanding::Active);
+    bound(database.close_database()).await.unwrap();
+    CredentialStore::clear(&*credentials).unwrap();
+    let requests = server.seen().len();
+    for _ in 0..2 {
+        let reopened = bound(open_file(&path, http.clone(), credentials.clone(), clock.clone())).await;
+        assert_eq!(reopened.session_status().unwrap().phase, crate::ffi::SessionStanding::None);
+        assert!(CredentialStore::get(&*credentials).unwrap().is_none());
+        assert_eq!(server.seen().len(), requests);
+        bound(reopened.close_database()).await.unwrap();
+    }
 }
 
 struct SecondAttempt {
