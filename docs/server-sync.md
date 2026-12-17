@@ -433,11 +433,18 @@ Each request has one retry owner. Core `RetryPolicy` defines the common delay ca
 
 | Request                                                              | Retry owner                   | Budget                                                                            |
 | -------------------------------------------------------------------- | ----------------------------- | --------------------------------------------------------------------------------- |
-| Encrypted read, bootstrap, standalone mutation, session call, logout | Encrypted HTTP                | Unlimited until success, terminal refusal or cancellation                         |
-| Plain load                                                           | Query executor                | 3 sends for network failures, 2 for temporary server failures, the first included |
+| Bootstrap | Encrypted HTTP | Retries until success, terminal refusal or cancellation |
+| Direct session call, including logout | Session | Up to 40 sends for the caller, with no overall time limit |
+| Standalone query or mutation (`DB.call`) | Calls | 30-second deadline for the caller. A saved mutation can still reach the server. |
+| Window load | Query executor | 3 sends for network failures, 2 for temporary server failures, the first included |
 | Queued mutation, including encrypted and final upload mutations      | Durable outbox                | 40 undelivered attempts, then Failed with the edit and Pending owner preserved    |
 | Upload transfer step or multipart part                               | Durable upload step           | 50 retries per step or part                                                       |
 | Logical subscription and shared socket reconnect                     | Each connection independently | Unlimited while needed                                                            |
+
+Cancelling a Swift task or Kotlin coroutine stops the caller from waiting for `sessionCall`.
+Once Session accepts the call, it can still send the request when connectivity returns.
+After 40 failed sends, the caller gets the last error. The core keeps retrying an unresolved numbered request with the same sequence.
+For operations with external effects, cancellation does not prove that the server skipped the operation.
 
 Encrypted HTTP retries network errors, timeouts, HTTP 408, 429 and 5xx.
 An interrupted secure connection without certificate evidence counts as a network failure.
