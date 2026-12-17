@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Refuse queued session calls and writes when a block or key loss begins.
+
 ## 6.59.5 - 2026-12-17
 
 ### Changed

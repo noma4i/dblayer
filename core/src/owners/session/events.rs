@@ -446,6 +446,7 @@ impl SessionState {
     }
 
     pub(super) fn missing_secret(&mut self, fx: &mut Vec<SessionEffect>) {
+        self.refuse_queue(fx, SessionError::StateLost);
         self.credential = None;
         fx.push(SessionEffect::SessionReset);
     }
@@ -538,10 +539,7 @@ impl SessionState {
             }
             (SessionPhase::SecretUnavailable { error, read }, SessionInput::SecretRead { secret_op_id, read: found }) if read == Some(secret_op_id) => match found {
                 SecretState::Present(digest) if self.credential.as_ref().is_some_and(|credential| credential.digest == digest) => self.idle(fx),
-                SecretState::Present(_) => {
-                    self.phase = SessionPhase::SecretMismatch;
-                    self.refuse_queue(fx, SessionError::StateLost);
-                }
+                SecretState::Present(_) => self.phase = SessionPhase::SecretMismatch,
                 SecretState::Missing => {
                     self.phase = SessionPhase::Idle;
                     self.missing_secret(fx);

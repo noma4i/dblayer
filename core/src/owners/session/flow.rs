@@ -87,11 +87,25 @@ impl SessionState {
         for queued in self.queue.drain(..) { refuse(fx, queued, error.clone()); }
     }
 
+    /// Queued work meets a phase that refuses it: each entry gets the admission of a fresh arrival, in order, until a permitted operation takes the slot; an entry that waits again is not visited twice.
+    pub(super) fn drain_refused(&mut self, fx: &mut Vec<SessionEffect>) {
+        for _ in 0..self.queue.len() {
+            if !matches!(self.phase, SessionPhase::SecretMismatch | SessionPhase::Blocked { .. }) { return; }
+            let Some(queued) = self.queue.pop_front() else { return };
+            let input = match queued {
+                Queued::Call { operation, body, reply } => SessionInput::SessionCall { operation, body, reply },
+                Queued::Mutate { author, owner, req_id, epoch, path, body, purpose } => SessionInput::Mutate { author, owner, req_id, epoch, path, body, purpose },
+            };
+            let phase = std::mem::replace(&mut self.phase, SessionPhase::Idle);
+            self.by_phase(phase, input, fx);
+            if matches!(self.phase, SessionPhase::Idle) && self.held.is_some() { self.idle(fx); }
+        }
+    }
+
     pub(super) fn idle(&mut self, fx: &mut Vec<SessionEffect>) {
         self.phase = SessionPhase::Idle;
         self.write_settled();
         if let Some(held) = self.held.take() {
-            if matches!(held, SessionPhase::SecretMismatch) { self.refuse_queue(fx, SessionError::StateLost); }
             self.phase = held;
             return;
         }

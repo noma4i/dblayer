@@ -291,7 +291,7 @@ HTTP 401 on a request with no unresolved attempt returns `Unauthorized` at once 
 HTTP 401 and the `UNAUTHENTICATED` code reach the caller as `Unauthorized`: the session, its data and the credential stay. HTTP 403 stays `Http(403)`.
 Opening the database with a session sends the stored request. The application calls nothing.
 
-The library closes the queued operation that owns the pending request with the answer, like a normal send. The server runs the mutation once, and `retry` after it finds nothing to send. After `sequenceConflict`, the stored request stays pending and blocks new sequenced calls, including sign-in. Configured logout can still reach the server. An explicit `sessionReset()` clears the local session and account data.
+The library closes the queued operation that owns the pending request with the answer, like a normal send. The server runs the mutation once, and `retry` after it finds nothing to send. After `sequenceConflict`, the stored request stays pending and blocks new sequenced calls, including sign-in. Configured logout can still reach the server. A block or key mismatch applies the same rules to queued and incoming operations. The core processes the queue in order. A queued sign-in never runs after the secret is lost. An explicit `sessionReset()` clears the local session and account data.
 
 For mutations with `clientMutationId` in the SDL input type, the generator sets `client_mutation_id` in the action spec.
 The model needs no field declaration. Without SDL, automatic key passing is off.
