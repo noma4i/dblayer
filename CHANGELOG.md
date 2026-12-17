@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 6.59.5 - 2026-12-17
+
+### Changed
+
+- Report the fetch path and first and final mismatches when media confirmation fails.
 
 ### Fixed
 

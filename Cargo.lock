@@ -413,7 +413,7 @@ dependencies = [
 
 [[package]]
 name = "dblayer"
-version = "6.59.4"
+version = "6.59.5"
 dependencies = [
  "aes-gcm",
  "arc-swap",
