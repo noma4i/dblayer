@@ -307,7 +307,7 @@ impl SessionState {
     pub(super) fn deliver_resume(&mut self, result: SessionAnswer, fx: &mut Vec<SessionEffect>) {
         self.restored_active = None;
         let saved = std::mem::take(&mut self.resume_landing_saved);
-        if self.resume_waiters.is_empty() {
+        if self.resume_waiters.is_empty() || (!saved && self.restored_answer.is_some()) {
             if saved { self.restored_answer = Some(RestoredAnswer::Saved(result)); }
             else {
                 let batch = self.batch();
@@ -381,7 +381,7 @@ impl SessionState {
         let record = pending.author.map(|_| (pending.request_id, answer.clone()));
         let retain = self.retains(&pending);
         let erase_session = !retain && (server_ended || login_failed(&pending, &answer, server_ended));
-        self.resume_landing_saved = self.restored_active == Some(pending.request_id) && (self.resume_waiters.is_empty() || pending.class == OperationClass::Login) && !server_ended;
+        self.resume_landing_saved = self.restored_active == Some(pending.request_id) && (self.resume_waiters.is_empty() || pending.class == OperationClass::Login || self.restored_answer.is_some()) && !server_ended;
         let resume_answer = self.resume_landing_saved.then(|| answer.clone());
         let login_body = (pending.class == OperationClass::Login && identity.is_some() && sequence.is_some() && !erase_session).then(|| answer.as_ref().ok().cloned()).flatten();
         fx.push(SessionEffect::CommitLanding { batch, request_id: pending.request_id, epoch: pending.epoch, digest: identity, sequence, answer: record, resume_answer, login_body, authentication, erase_session, end_journal: server_ended && pending.class != OperationClass::Login, retain });

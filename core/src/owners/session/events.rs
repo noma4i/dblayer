@@ -13,6 +13,11 @@ impl PendingCall {
 }
 
 impl SessionState {
+    fn recovery_pending(&self) -> bool {
+        self.restored_direct.is_some() || self.restored_active.is_some() || self.resume_published.is_some()
+            || self.resume_clearing.is_some() || self.resume_saving.is_some()
+    }
+
     fn retry_direct(&mut self, pending: PendingCall, attempts: u64, error: SessionError, fx: &mut Vec<SessionEffect>) {
         let exhausted = crate::runtime::RetryPolicy::Http.limit().is_some_and(|limit| attempts + 1 >= u64::from(limit));
         if pending.reply.is_some() && exhausted {
@@ -52,7 +57,7 @@ impl SessionState {
                 self.phase = phase;
                 if committed {
                     self.restored_answer = Some(RestoredAnswer::Saved(answer));
-                    if !self.resume_waiters.is_empty() {
+                    if !self.resume_waiters.is_empty() && !self.recovery_pending() {
                         let waiters = std::mem::take(&mut self.resume_waiters);
                         self.take_resume(waiters, fx);
                     }
@@ -138,13 +143,13 @@ impl SessionState {
             SessionInput::SessionResume { reply: id } => {
                 self.phase = phase;
                 if let Some((_, waiters)) = &mut self.resume_taking { waiters.push(id); }
+                else if self.recovery_pending() { self.resume_waiters.push(id); }
                 else if let Some(answer) = self.restored_answer.clone() {
                     match answer {
                         RestoredAnswer::Saved(_) => self.take_resume(vec![id], fx),
                         RestoredAnswer::Local(error) => { self.restored_answer = None; fx.push(SessionEffect::ResumeReply { id, answer: Err(error) }); }
                     }
                 }
-                else if self.restored_direct.is_some() || self.restored_active.is_some() || self.resume_published.is_some() || self.resume_saving.is_some() { self.resume_waiters.push(id); }
                 else { fx.push(SessionEffect::ResumeReply { id, answer: Ok(None) }); }
             }
             SessionInput::Online(Online(online)) if self.online.is_some() => self.online_changed(phase, online, online, fx),
