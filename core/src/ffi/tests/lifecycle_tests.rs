@@ -169,9 +169,8 @@ async fn sign_in(database: &Database, account: &str) {
     within(database.refresh(database.session_epoch(), "User".into(), Some("profile".into()), "{}".into())).await.unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn registration_keeps_the_pending_credential_until_confirmation() {
-    use crate::ffi::{SessionRefusalReason, SessionStanding};
+async fn pending_registration() -> (tempfile::TempDir, Arc<Server>, Arc<Database>) {
+    use crate::ffi::SessionStanding;
     use crate::transport::EncryptedOperationClass;
 
     let server = Arc::new(Server::default());
@@ -202,6 +201,62 @@ async fn registration_keeps_the_pending_credential_until_confirmation() {
     let database = open().await;
     let restored = database.session_status().unwrap();
     assert_eq!((restored.phase, restored.identity), (pending.phase, pending.identity));
+    (directory, server, database)
+}
+
+async fn interrupted_confirmation() -> (tempfile::TempDir, Arc<Server>, Arc<Database>, Arc<Pause>, usize) {
+    let (_directory, server, database) = pending_registration().await;
+    let before = server.hits();
+    let pause = server.pause_next();
+    let caller = database.clone();
+    let waiting = tokio::spawn(crate::runtime::counted(Some(database.life.launch()), async move {
+        caller.session_call("confirm".into(), "{}".into()).await
+    }));
+    within(pause.entered.notified()).await;
+    waiting.abort();
+    assert!(within(waiting).await.unwrap_err().is_cancelled());
+    within(crate::ffi::owners_drained(&database)).await.unwrap();
+    (_directory, server, database, pause, before)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn registration_recovers_confirmation_after_caller_leaves() {
+    let (_directory, server, database, pause, before) = interrupted_confirmation().await;
+    pause.release.add_permits(1);
+    within(crate::ffi::settled(&database)).await.unwrap();
+    assert_eq!(database.session_status().unwrap().phase, crate::ffi::SessionStanding::Active);
+    assert_eq!(server.hits(), before + 1);
+    let result = within(database.interrupted_session_answer()).await.unwrap();
+    assert_eq!(result.as_deref(), Some(r#"{"sessionId":"confirmed"}"#));
+    assert_eq!(within(database.interrupted_session_answer()).await.unwrap(), None);
+    within(database.close_database()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn registration_waits_for_the_original_confirmation() {
+    let (_directory, server, database, pause, before) = interrupted_confirmation().await;
+    let idle = database.life.waiting_calls();
+    let reader = database.clone();
+    let answer = tokio::spawn(crate::runtime::counted(Some(database.life.launch()), async move {
+        reader.interrupted_session_answer().await
+    }));
+    crate::test_wait::settled(&database, "recovery admitted", || answer.is_finished() || database.life.waiting_calls() > idle).await;
+    within(crate::ffi::owners_drained(&database)).await.unwrap();
+    assert!(!answer.is_finished());
+    pause.release.add_permits(1);
+    let result = within(answer).await.unwrap().unwrap();
+    assert_eq!(result.as_deref(), Some(r#"{"sessionId":"confirmed"}"#));
+    assert_eq!(database.session_status().unwrap().phase, crate::ffi::SessionStanding::Active);
+    assert_eq!(server.hits(), before + 1);
+    assert_eq!(within(database.interrupted_session_answer()).await.unwrap(), None);
+    within(database.close_database()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn registration_keeps_the_pending_credential_until_confirmation() {
+    use crate::ffi::{SessionRefusalReason, SessionStanding};
+    let (_directory, server, database) = pending_registration().await;
+    let restored = database.session_status().unwrap();
     let refusals = database.session_refusals().unwrap();
     let event = database.call(restored.epoch, "RecordEvent".into(), "{}".into());
     assert!(matches!(within(event).await, Err(DbError::Unauthorized { .. })));
@@ -222,6 +277,7 @@ async fn registration_keeps_the_pending_credential_until_confirmation() {
     database.set_online(true).await.unwrap();
     within(crate::ffi::settled(&database)).await.unwrap();
     assert_eq!(server.hits(), before, "a cancelled confirmation reached the server on reconnect");
+    assert_eq!(within(database.interrupted_session_answer()).await.unwrap(), None);
     assert_eq!(database.session_status().unwrap().phase, SessionStanding::PendingAuthentication);
     within(database.session_call("confirm".into(), "{}".into())).await.unwrap();
     let confirmed = database.session_status().unwrap();
