@@ -61,6 +61,28 @@ async fn dlv_prop_first_value_off_caller() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn dlv_prop_resync_rejected_replacement() {
+    use crate::test_wait::within;
+    let db = open().await;
+    let epoch = db.session_epoch();
+    db.create(epoch, "Note".into(), r#"{"id":"n1"}"#.into(), "{}".into()).await.unwrap();
+    for request in [
+        ReadRequest::List { query: crate::ffi::QuerySpec::json(r#"{"model":"Note"}"#) },
+        ReadRequest::Entity { model: "Note".into(), id: "n1".into(), fetch: super::ReadFetch::Never },
+    ] {
+        let stream = db.subscribe_values(epoch, request);
+        assert!(matches!(within(stream.pull_next()).await, Some(ReadValue::Snapshot { .. })));
+        stream.resync();
+        assert!(matches!(within(stream.pull_next()).await, Some(ReadValue::Snapshot { .. })));
+        stream.resync();
+        let end = within(stream.pull_next()).await;
+        assert!(matches!(end, Some(ReadValue::Ended { cause: EndCause::Internal { .. } })), "{end:?}");
+        assert!(within(stream.pull_next()).await.is_none());
+    }
+    within(db.close_database()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn dlv_prop_resync_ends() {
     let db = open().await;
     let stream = db.subscribe_values(db.session_epoch(), ReadRequest::List { query: crate::ffi::QuerySpec::json(r#"{"model":"Note"}"#) });
@@ -68,6 +90,12 @@ async fn dlv_prop_resync_ends() {
     stream.resync();
     let ReadValue::Snapshot { revision: recovered, .. } = crate::test_wait::within(stream.pull_next()).await.unwrap() else { panic!("resync snapshot") };
     assert!(recovered >= revision);
+    db.create(db.session_epoch(), "Note".into(), r#"{"id":"n1"}"#.into(), "{}".into()).await.unwrap();
+    let next = crate::test_wait::within(stream.pull_next()).await;
+    assert!(matches!(next, Some(ReadValue::Delta { .. } | ReadValue::Snapshot { .. })), "{next:?}");
+    stream.resync();
+    assert!(matches!(crate::test_wait::within(stream.pull_next()).await, Some(ReadValue::Snapshot { .. })));
+    crate::test_wait::within(db.close_database()).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
