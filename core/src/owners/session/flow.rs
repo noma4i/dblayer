@@ -246,6 +246,20 @@ impl SessionState {
         }
     }
 
+    /// The direct caller of an authentication call left after its first request: the active request is the restored one, its answer reaches the recovery once. A held answer awaiting publication moves to the published recovery answer.
+    pub(super) fn leave_to_recovery(&mut self, reply: ReplyId) {
+        if self.after_publish.as_ref().is_some_and(|held| held.reply == reply && held.authentication) {
+            if let Some(AnswerAfterPublish { result: Ok(body), wait: PublishWait::Identity { pending_authentication }, .. }) = self.after_publish.take() { self.resume_published = Some((body, pending_authentication)); }
+            return;
+        }
+        let (epoch, floor) = (self.epoch, self.restore_floor);
+        let (SessionPhase::Persisting { pending, .. } | SessionPhase::Calling { pending, .. } | SessionPhase::Landing { pending, .. }) = &mut self.phase else { return };
+        let resumable = pending.reply == Some(reply) && pending.author.is_none() && pending.owner.is_none() && self.actions.contains_key(&pending.path) && pending.epoch == epoch && epoch >= floor;
+        if !resumable || self.restored_active.is_some() { return; }
+        pending.reply = None;
+        self.restored_active = Some(pending.request_id);
+    }
+
     pub(super) fn start_restored(&mut self, fx: &mut Vec<SessionEffect>) -> bool {
         if let Some(pending) = self.restored_direct.take() {
             self.restored_active = Some(pending.request_id);

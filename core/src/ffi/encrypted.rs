@@ -117,7 +117,7 @@ impl Database {
     }).await? }
 
     pub async fn interrupted_session_answer(&self) -> Result<Option<String>, DbError> { let this_db = self.clone(); super::database::on_core(self.scope(), async move {
-        match this_db.await_life(this_db.life.interrupted_session_answer()).await? {
+        match this_db.await_call(this_db.life.interrupted_session_answer(), crate::owners::life::Life::cancel_session_call).await? {
             LifeReply::SessionResume(Ok(Some(body))) => Ok(Some(body)),
             LifeReply::SessionResume(Ok(None)) => Ok(None),
             LifeReply::SessionResume(Err(error)) => Err(session_failure(error)),

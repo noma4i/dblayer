@@ -19,7 +19,7 @@ object DBlayer {
     suspend inline fun <reified Body, reified Answer> sessionCall(operation: String, body: Body): Answer =
         offCallerInOrder(database) { dbJson.decodeFromString<Answer>(it.sessionCall(operation, dbJson.encodeToString(body))) }
 
-    /** The answer of the session call that the killed process left running, taken once: `null` when there is none. */
+    /** The answer of the session call that the killed process left running, or of an authentication call whose caller was cancelled after its first request, taken once: `null` when there is none. */
     suspend fun interruptedSessionAnswer(): JsonObject? =
         offCallerInOrder(database) { it.interruptedSessionAnswer()?.let { dbJson.parseToJsonElement(it) as JsonObject } }
 

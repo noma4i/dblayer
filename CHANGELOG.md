@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Return the answer of a cancelled authentication call from the interrupted answer once.
 - Withdraw a cancelled session call that has not made its first request.
 - End a stream once with an internal cause when its replacement snapshot cannot be decoded.
 - Decode each Kotlin stream value before pulling the next one.

@@ -106,7 +106,7 @@ impl Life {
         self.wiring.to_calls(CallsInput::CallerCancel { reply });
     }
 
-    /// The caller of `session_call` left: Life forgets the answer, Session withdraws the call that is not sent yet.
+    /// The caller of `session_call` or `interrupted_session_answer` left: Life forgets the answer, Session withdraws a call that is not sent yet, hands the answer of a sent authentication call to the recovery, and unregisters a departed recovery waiter.
     pub fn cancel_session_call(&self, reply: u64) {
         self.wiring.outcomes.forget(OutcomeId::from_raw(reply));
         self.wiring.to_session(SessionInput::CallerCancel { reply });

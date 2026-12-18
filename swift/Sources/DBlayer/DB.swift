@@ -78,7 +78,7 @@ public enum DB {
     }
   }
 
-  /// The answer of the session call that the killed process left running, taken once: `nil` when there is none.
+  /// The answer of the session call that the killed process left running, or of an authentication call whose caller was cancelled after its first request, taken once: `nil` when there is none.
   nonisolated(nonsending) public static func interruptedSessionAnswer<Answer: Decodable & Sendable>(as _: Answer.Type) async throws -> Answer? {
     try await ordered(database, epoch: 0) { _, database, _ in
       try await database.interruptedSessionAnswer().map { try JSONDecoder().decode(Answer.self, from: Data($0.utf8)) }

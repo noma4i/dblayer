@@ -279,8 +279,9 @@ impl SessionState {
         }
     }
 
-    /// A direct caller left: its queued call goes, and a call that has not reached its first request is withdrawn by reply identity. A request that may be sent finishes unchanged.
+    /// A direct caller left: its queued call goes, and a call that has not reached its first request is withdrawn by reply identity. A request that may be sent finishes unchanged; an authentication answer of it goes to the interrupted-answer recovery. A recovery waiter that left is unregistered.
     fn caller_cancel(&mut self, phase: SessionPhase, reply: ReplyId, fx: &mut Vec<SessionEffect>) {
+        self.resume_waiters.retain(|waiter| *waiter != reply);
         if let Some(at) = self.queue.iter().position(|queued| matches!(queued, Queued::Call { reply: queued_id, .. } if *queued_id == reply)) {
             self.phase = phase;
             self.queue.remove(at);
@@ -288,6 +289,7 @@ impl SessionState {
         }
         if self.direct != Withdrawal::BeforeSend(reply) {
             self.phase = phase;
+            if self.direct != Withdrawal::Withdrawing(reply) { self.leave_to_recovery(reply); }
             return;
         }
         match phase {
@@ -714,7 +716,7 @@ impl SessionState {
                     Some(digest) => {
                         let pending_authentication = authentication.unwrap_or(false);
                         self.credential = Some(Credential { digest, sequence: pending.sequence });
-                        if let (Some(id), Ok(_)) = (pending.reply, &answer) { self.after_publish = Some(AnswerAfterPublish { reply: id, result: answer.clone(), wait: PublishWait::Identity { pending_authentication } }); }
+                        if let (Some(id), Ok(_)) = (pending.reply, &answer) { self.after_publish = Some(AnswerAfterPublish { reply: id, result: answer.clone(), wait: PublishWait::Identity { pending_authentication }, authentication: authentication.is_some() }); }
                         if self.restored_active == Some(pending.request_id) { if let Ok(body) = &answer { self.resume_published = Some((body.clone(), pending_authentication)); } }
                         fx.push(SessionEffect::CredentialCommitted(CredentialCommitted { identity: digest, pending_authentication }));
                     }
@@ -732,7 +734,7 @@ impl SessionState {
                         if server_ended {
                             fx.push(SessionEffect::ServerEnded(ServerEnded { epoch: pending.epoch }));
                             if let (Some(id), None) = (pending.reply, pending.author) {
-                                self.after_publish = Some(AnswerAfterPublish { reply: id, result: answer.clone(), wait: PublishWait::EpochAfter(pending.epoch) });
+                                self.after_publish = Some(AnswerAfterPublish { reply: id, result: answer.clone(), wait: PublishWait::EpochAfter(pending.epoch), authentication: false });
                                 pending.reply = None;
                             }
                             pending.author = None;
@@ -750,7 +752,7 @@ impl SessionState {
                     if server_ended {
                         fx.push(SessionEffect::ServerEnded(ServerEnded { epoch: pending.epoch }));
                         if let (Some(id), None) = (delivered.reply, delivered.author) {
-                            self.after_publish = Some(AnswerAfterPublish { reply: id, result: answer.clone(), wait: PublishWait::EpochAfter(pending.epoch) });
+                            self.after_publish = Some(AnswerAfterPublish { reply: id, result: answer.clone(), wait: PublishWait::EpochAfter(pending.epoch), authentication: false });
                             delivered.reply = None;
                         }
                         delivered.author = None;

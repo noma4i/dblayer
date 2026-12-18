@@ -196,7 +196,7 @@ DBlayer.open(
 DBlayer.sessionCall<PhoneBody, JsonElement>("otp", PhoneBody("+61400000000"))   // class AUTHENTICATION_CHALLENGE
 ```
 
-Cancelling a `sessionCall` before its first request withdraws it; after that request the call goes on.
+Cancelling a `sessionCall` before its first request withdraws it; after that request the call goes on. When the cancelled call was an authentication challenge or confirmation, `interruptedSessionAnswer` returns its answer once, as after a killed process.
 
 Declare the code step as `.authenticationConfirmation` (`AUTHENTICATION_CONFIRMATION` in Kotlin). `sessionStatus().phase` is `.pendingAuthentication` (`PENDING_AUTHENTICATION`) after the challenge and `.active` after the confirmation. See [server sync](docs/server-sync.md#encrypted-session).
 

@@ -313,6 +313,8 @@ struct AnswerAfterPublish {
     reply: ReplyId,
     result: SessionAnswer,
     wait: PublishWait,
+    /// The answer confirms an authentication action: a caller that leaves hands it to the interrupted-answer recovery.
+    authentication: bool,
 }
 
 /// The one chance of a fresh direct call to leave before its first request: it ends with the first `HttpRequest` of that call.
