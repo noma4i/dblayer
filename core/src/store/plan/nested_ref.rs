@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value};
 
+use crate::schema::keyed::snapshot;
 use crate::schema::{FieldKind, FieldSpec, ModelSpec};
 use crate::store::Reader;
 
@@ -30,18 +31,6 @@ pub(crate) fn link_targets(spec: &ModelSpec) -> BTreeSet<String> {
     let mut found = BTreeSet::new();
     targets_of(&spec.fields, &mut found);
     found
-}
-
-fn snapshot(nested: &FieldSpec, id: &str, row: &Map<String, Value>) -> Map<String, Value> {
-    nested
-        .fields
-        .iter()
-        .filter_map(|child| {
-            let column = child.from.clone().unwrap_or_else(|| child.name.clone());
-            let value = if column == "id" { Value::String(id.to_string()) } else { row.get(&column).filter(|value| !value.is_null())?.clone() };
-            Some((column, value))
-        })
-        .collect()
 }
 
 type Fetched = BTreeMap<(String, String), Option<(Map<String, Value>, i64)>>;

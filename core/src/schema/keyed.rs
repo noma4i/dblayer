@@ -125,7 +125,7 @@ pub fn apply<E>(
     Ok(Some(Value::Array(items)))
 }
 
-fn snapshot(nested: &FieldSpec, id: &str, row: &Map<String, Value>) -> Map<String, Value> {
+pub(crate) fn snapshot(nested: &FieldSpec, id: &str, row: &Map<String, Value>) -> Map<String, Value> {
     nested
         .fields
         .iter()
