@@ -137,7 +137,7 @@ public struct ListProjection<Model: DBModel>: Sendable {
 }
 
 extension ValueStream {
-  /// Reads a stream of rows off the caller: each delivery is decoded and applied, and the finished projection goes to `receive`. A delivery that cannot be decoded asks the core for a snapshot.
+  /// Reads a stream of rows off the caller: each delivery is decoded and applied, and the finished projection goes to `receive`. The next pull waits for the decode of the previous value. A delivery that cannot be decoded asks the core for a snapshot.
   fileprivate func project<Model: DBModel>(_ receive: @escaping @MainActor @Sendable (ListProjection<Model>) -> Void) -> Task<Void, Never> {
     Task.detached {
       var building = ListProjection<Model>()

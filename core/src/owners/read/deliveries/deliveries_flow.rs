@@ -61,12 +61,12 @@ impl Delivery {
             self.finish(EndCause::Storage { error }, false, fx);
             return;
         }
-        if self.stage == DeliveryStage::Live && self.resync_pending {
-            if self.resync_failed {
+        if self.stage == DeliveryStage::Live && matches!(self.recovery, Recovery::Reading | Recovery::Retrying) {
+            if self.recovery == Recovery::Retrying {
                 self.finish(EndCause::Storage { error }, false, fx);
                 return;
             }
-            self.resync_failed = true;
+            self.recovery = Recovery::Retrying;
             self.read_error = Some(error);
             let state = self.window.clone();
             self.push(Value::State { revision: self.revision, state }, fx);
@@ -279,9 +279,12 @@ impl Delivery {
 
     pub(super) fn resync(&mut self, fx: &mut Vec<Emit>) {
         if self.stage != DeliveryStage::Live || !matches!(self.view.kind, Kind::List | Kind::Entity { .. }) { return; }
+        if self.recovery == Recovery::Delivered {
+            self.finish(EndCause::Internal { detail: "the replacement snapshot could not be decoded".into() }, false, fx);
+            return;
+        }
         self.acknowledged = None;
-        self.resync_failed = false;
-        self.resync_pending = true;
+        self.recovery = Recovery::Reading;
         self.journal.retain(|value| !matches!(value, Value::Snapshot { .. } | Value::Delta(_) | Value::State { .. }));
         fx.push(self.new_read(self.revision));
     }
@@ -291,6 +294,7 @@ impl Delivery {
             fx.push(Emit::Run(StreamEffect::Answer { outcome, answer: PullAnswer::Refused { detail: "a Pull is already waiting or the reader is not the stream reader".into() } }));
             return;
         }
+        if self.recovery == Recovery::Delivered { self.recovery = Recovery::Idle; }
         match self.take_first() {
             Some(answer) => fx.push(Emit::Run(StreamEffect::Answer { outcome, answer })),
             None if self.stage == DeliveryStage::Ended => fx.push(Emit::Run(StreamEffect::Answer { outcome, answer: PullAnswer::Done })),

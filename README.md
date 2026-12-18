@@ -18,7 +18,7 @@ On Apple platforms DBlayer links its own SQLite under private names. An app can 
 
 ## Highlights
 
-- **Always live.** Every read of a model is a stream: a snapshot, then keyed deltas. Unchanged state produces no extra frame. There is no separate "observe" call to remember.
+- **Always live.** Every read of a model is a stream: a snapshot, then keyed deltas. Unchanged state produces no extra frame. There is no separate "observe" call to remember. A replacement snapshot that cannot be decoded ends the stream once with an `Internal` cause.
 - **Refresh on entry.** A stream loads a stale relation on connect while keeping cached rows visible. `beginLoad()` gives the result of that load without starting another one.
 - **Local first.** Data lives in SQLite. Reads never wait for the network, and writes are applied locally at once.
 - Repeat `local` in a create operation to fill attributes from different singleton models.

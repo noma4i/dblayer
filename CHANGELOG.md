@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- End a stream once with an internal cause when its replacement snapshot cannot be decoded.
+- Decode each Kotlin stream value before pulling the next one.
 - Refuse upload parameters that clash with generated upload arguments and names.
 - Compose upload stage method names before escaping Swift and Kotlin keywords.
 

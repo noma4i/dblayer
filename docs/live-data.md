@@ -48,7 +48,7 @@ A delta carries the steps from the rows the reader holds to the rows of its revi
 | `state` | The load state, `hasMore`, `total`, the error. |
 
 A projection applies the steps in order and decides nothing: the core fixed the order.
-A row that cannot be decoded asks the core for one new snapshot with `resync()`.
+A row that cannot be decoded asks the core for one new snapshot with `resync()`. The next value is pulled after the decode finishes. If the replacement snapshot cannot be decoded either, the stream delivers one `ended` value with an `Internal` cause and then finishes. A replacement that decodes allows a later `resync()` to recover again.
 
 `Projected.edits` holds the edits of the last delivery. Apply them to a list you keep. A snapshot carries its own edits: the first one inserts every row, a snapshot after `resync()` removes, inserts, moves and rewrites only the rows that differ. A failure of a stream arrives as its last value `ended` with a cause (`Internal` for a delivery that could not be read); reading a stream never throws. `Projected.isEnded` in Swift is true once the stream has ended, and a Kotlin projection holds the cause in `ended`.
 A `rewrite` that the server confirmed carries the `temporary` id the row had when the screen first showed it. A screen keeps the identity of the row with it.

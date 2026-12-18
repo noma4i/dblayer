@@ -51,6 +51,7 @@ impl Delivery {
                     Value::Count { revision, .. } | Value::Operations { revision, .. } => self.acknowledge(*revision),
                     Value::Snapshot { revision, temporary, forgotten, .. } => {
                         let revision = *revision;
+                        if self.recovery == Recovery::Queued { self.recovery = Recovery::Delivered; }
                         self.remember_temporary(temporary, forgotten);
                         self.acknowledge(revision);
                     }
@@ -298,7 +299,7 @@ impl Delivery {
                 Whole::Count(count) => self.count == Some(*count),
                 Whole::Operations(items) => self.operations.as_ref() == Some(items),
             };
-            if !self.resync_pending && unchanged {
+            if !matches!(self.recovery, Recovery::Reading | Recovery::Retrying) && unchanged {
                 let state = self.state_at(revision);
                 self.push(Value::State { revision: self.revision, state }, fx);
             }
@@ -338,8 +339,8 @@ impl Delivery {
                 self.stage = DeliveryStage::Live;
                 self.push(Value::Count { revision, count: now, state }, fx);
             }
-            (DeliveryStage::Live, Whole::Rows { rows, replaced, total }) if self.resync_pending => {
-                self.resync_pending = false;
+            (DeliveryStage::Live, Whole::Rows { rows, replaced, total }) if matches!(self.recovery, Recovery::Reading | Recovery::Retrying) => {
+                self.recovery = Recovery::Queued;
                 self.total = total;
                 self.rows = rows.clone();
                 let state = self.state_at(revision);

@@ -23,7 +23,7 @@ import kotlinx.serialization.json.JsonObject
 
 /** The values of one stream in order, taken from the core one by one. Collecting it reads the stream, and a collector that is cancelled cancels the stream in the core and leaves the object alive. A stream that ends by itself delivers one `ReadValue.Ended` last. */
 class ValueStream internal constructor(val epoch: ULong, private val reader: ReadStream) {
-    val values: Flow<ReadValue> = flow {
+    internal val source: Flow<ReadValue> = flow {
         val claim = when (val result = reader.claimReader()) {
             is ReadClaim.Claimed -> result.reader
             is ReadClaim.Ended -> { emit(ReadValue.Ended(result.cause)); return@flow }
@@ -36,7 +36,9 @@ class ValueStream internal constructor(val epoch: ULong, private val reader: Rea
         } finally {
             reader.releaseReader(claim)
         }
-    }.flowOn(Dispatchers.Default)
+    }
+
+    val values: Flow<ReadValue> = source.flowOn(Dispatchers.Default)
 
     /** Loads the relation of the stream again. Throws `NoSession` when the session ended and `Invalid` when the stream has no relation. */
     suspend fun refresh() = offCaller { reader.refresh() }
@@ -112,9 +114,9 @@ class ListProjection<Model : DBModel> private constructor(
     fun apply(value: ReadValue, decoder: ModelDecoder<Model>): ListProjection<Model>? = value.listDelivery(decoder)?.let(::apply)
 }
 
-/** Reads a stream of rows into [held] until the stream ends: each delivery is decoded and applied on [Dispatchers.Default]. A delivery that cannot be decoded asks the core for a snapshot. */
+/** Reads a stream of rows into [held] until the stream ends: each delivery is decoded and applied on [Dispatchers.Default] in the coroutine that pulls it, so the next pull waits for the decode. A delivery that cannot be decoded asks the core for a snapshot. */
 private suspend fun <Model : DBModel> ValueStream.project(decoder: ModelDecoder<Model>, held: MutableStateFlow<ListProjection<Model>>) {
-    values.mapNotNull { value ->
+    source.mapNotNull { value ->
         try {
             value.listDelivery(decoder)
         } catch (error: kotlinx.coroutines.CancellationException) { throw error } catch (error: Exception) {

@@ -367,6 +367,16 @@ pub enum DeliveryStage {
     Ended,
 }
 
+/// The recovery of the stream after `resync`: one replacement snapshot is read, queued and delivered; a second `resync` before the next accepted pull ends the stream.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Recovery {
+    Idle,
+    Reading,
+    Retrying,
+    Queued,
+    Delivered,
+}
+
 #[derive(Clone, Debug)]
 enum Held {
     Event { position: u64, payload: String },
@@ -388,8 +398,7 @@ struct Delivery {
     revision: i64,
     value_position: u64,
     acknowledged: Option<i64>,
-    resync_pending: bool,
-    resync_failed: bool,
+    recovery: Recovery,
     /// The error of the last failed read, until a read succeeds.
     read_error: Option<String>,
     rows: Vec<StreamRow>,
