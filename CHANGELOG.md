@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Generate typed row values and new-row overloads for upload actions.
+
 ## 6.59.6 - 2026-12-17
 
 ### Fixed

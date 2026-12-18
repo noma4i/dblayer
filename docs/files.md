@@ -436,6 +436,32 @@ val removed = staged.discard()
 - A staged upload committed 7 days or more after `stage` uploads again from part 1 before the final mutation. The receipt stays the same and the app does nothing.
 - The app that closes before `commit` ends the transfer: the next open removes it with its files. The library keeps no staged upload for the next run, so the app starts `stage` again.
 
+## Typed row values
+
+A model with an upload action gets `uploadValues`. Its parameters are the writable fields of the model, all optional. A missing argument writes no key, so `uploadValues()` is an empty row. `id`, local, derived and file fields are not parameters. The result feeds `commit`, `send`, `UploadItem` and `UploadSource`. `Model.<action>Variables(...)` builds the variables of the final mutation, so no row field reaches them.
+
+```swift
+let staged = try await scope.stage(Moment.self, action: "upload_clip", UploadRequest(path: path))
+let receipt = try await staged.commit(values: Moment.uploadValues(), variables: Moment.uploadClipVariables(kind: "clip"))
+let item = UploadItem(values: try Moment.uploadValues(text: "hello"), path: path)
+```
+
+```kotlin
+val staged = scope.stage(Moment, "upload_clip", UploadRequest(path))
+val receipt = staged.commit(Moment.uploadValues(), Moment.uploadClipVariables(kind = "clip"))
+val item = UploadItem(values = Moment.uploadValues(text = "hello"), path = path)
+```
+
+A non-batch upload action of a model that is not a singleton also takes a new row. The call writes the row and queues the upload without an existing id. The request goes to `send` unchanged. Actions with `returns` give an `AnsweredReceipt`. Other actions give a `MutationReceipt`.
+
+```swift
+let receipt = try await Moment.uploadClip(values: Moment.uploadValues(text: "hello"), request: UploadRequest(path: path), in: scope)
+```
+
+```kotlin
+val receipt = Moment.uploadClip(scope, Moment.uploadValues(text = "hello"), UploadRequest(path))
+```
+
 ## Upload to a row that does not exist
 
 When the singleton row becomes available, its `uploads[action]` and `scope.uploadStatus(row, action)` show the upload started on the type. The current row can call `cancelUpload(action)`, including after reopening the database. Before the row is available, `operations()` shows the transfer under its saved key.

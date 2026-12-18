@@ -13,7 +13,9 @@ mod unions;
 mod nodes;
 mod edges;
 mod names;
+mod upload;
 pub(crate) use names::name_clashes;
+use upload::{kotlin_upload_values, swift_upload_values};
 use dblayer::schema::{ESTIMATED_BYTES, LAYOUT, MODEL_NAME, ROW_REVISION, SINGLETON, SYNC, UPLOADS, WIRE_LAYOUT};
 use edges::{kotlin_accessors, swift_accessors};
 use nodes::{kotlin_node, swift_node};
@@ -444,6 +446,7 @@ pub fn emit_swift(models: &[ModelSpec], operations: &[OperationCall], schema_typ
             writeln!(out, "    nonisolated(nonsending) public func {method}(_ request: UploadRequest, in scope_: AccountScope) async throws -> {} {{\n        try await scope_.upload(Self.self, id: id, action: \"{}\", request){}\n    }}", receipt_type(action, "Self"), action.name, answered(action, true)).unwrap();
             writeln!(out, "    nonisolated(nonsending) public static func stage{}(source: String, prepare: Data? = nil, maxBytes: UInt64? = nil, in scope_: AccountScope) async throws -> StagedUpload<Self> {{\n        try await scope_.stage(Self.self, action: \"{}\", UploadRequest(path: source, prepare: prepare, maxBytes: maxBytes))\n    }}", upper_first(&method), action.name).unwrap();
         }
+        swift_upload_values(&mut out, model);
         out.push_str("}\n\n");
         for action in model.actions.iter().filter(|action| (action.upload && action.batch.is_none()) || action.returns.is_some()) {
             match &action.returns {
@@ -556,6 +559,7 @@ pub fn emit_kotlin(models: &[ModelSpec], operations: &[OperationCall], schema_ty
             writeln!(out, "        suspend fun {method}({ACCOUNT}: AccountScope{id_param}, source: String{params}, prepare: ByteArray? = null, maxBytes: ULong? = null): {} =\n            {ACCOUNT}.upload(this, {}, \"{}\", UploadRequest(source, variables = buildJsonObject {{ {variables} }}, prepare = prepare, maxBytes = maxBytes)){}", receipt_type(action, &class), if singleton { "\"singleton\"" } else { "id" }, action.name, answered(action, false)).unwrap();
             writeln!(out, "        suspend fun stage{}({ACCOUNT}: AccountScope, source: String, prepare: ByteArray? = null, maxBytes: ULong? = null): StagedUpload<{class}> =\n            {ACCOUNT}.stage({class}, \"{}\", UploadRequest(source, prepare = prepare, maxBytes = maxBytes))", upper_first(&method), action.name).unwrap();
         }
+        kotlin_upload_values(&mut out, model);
         if singleton_relation(model).is_some() {
             for action in model.actions.iter().filter(|action| !action.upload && !["create", "update", "destroy"].contains(&action.name.as_str())) {
                 let (params, call) = kotlin_action_call(action, &account);
