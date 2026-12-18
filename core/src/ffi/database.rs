@@ -510,15 +510,8 @@ impl Database {
     pub(crate) async fn run(&self, epoch: u64, operation: String, variables_json: String) -> Result<String, DbError> {
         self.remote()?;
         let variables_json = self.offload(move || Ok(parse_json::<Value>(&variables_json)?.to_string())).await?;
-        struct CancelCall { life: Arc<crate::owners::life::Life>, reply: u64, armed: bool }
-        impl Drop for CancelCall {
-            fn drop(&mut self) { if self.armed { self.life.cancel_call(self.reply); } }
-        }
         let waiter = self.life.run(epoch, operation, variables_json);
-        let mut cancel = CancelCall { life: self.life.clone(), reply: waiter.id().raw(), armed: true };
-        let result = self.await_life(waiter).await;
-        cancel.armed = false;
-        match result? {
+        match self.await_call(waiter, crate::owners::life::Life::cancel_call).await? {
             LifeReply::Call(Ok(answer)) => Ok(answer),
             LifeReply::Call(Err(error)) => Err(call_failure(error)),
             _ => Err(foreign_reply()),
@@ -531,6 +524,18 @@ impl Database {
         crate::runtime::release_holds();
         drop(kept);
         value
+    }
+
+    /// Waits for the answer of a call. A caller that leaves before the answer runs `cancel` with the reply id; an answer disarms it.
+    pub(super) async fn await_call(&self, waiter: crate::runtime::Waiter<LifeReply>, cancel: fn(&crate::owners::life::Life, u64)) -> Result<LifeReply, DbError> {
+        struct CancelOnDrop { life: Arc<crate::owners::life::Life>, reply: u64, cancel: fn(&crate::owners::life::Life, u64), armed: bool }
+        impl Drop for CancelOnDrop {
+            fn drop(&mut self) { if self.armed { (self.cancel)(&self.life, self.reply); } }
+        }
+        let mut guard = CancelOnDrop { life: self.life.clone(), reply: waiter.id().raw(), cancel, armed: true };
+        let result = self.await_life(waiter).await;
+        guard.armed = false;
+        result
     }
 
     /// Waits for the answer of an owner. An answer other than a value ends the call with the end of its epoch.

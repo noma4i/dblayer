@@ -106,6 +106,12 @@ impl Life {
         self.wiring.to_calls(CallsInput::CallerCancel { reply });
     }
 
+    /// The caller of `session_call` left: Life forgets the answer, Session withdraws the call that is not sent yet.
+    pub fn cancel_session_call(&self, reply: u64) {
+        self.wiring.outcomes.forget(OutcomeId::from_raw(reply));
+        self.wiring.to_session(SessionInput::CallerCancel { reply });
+    }
+
     /// `session_call`: the owner Session, the answer by `Outcomes`.
     pub fn session_call(&self, operation: String, body: String) -> Waiter<LifeReply> {
         if self.shut.load(Ordering::SeqCst) { return self.settled(LifeReply::Closed); }

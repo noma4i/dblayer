@@ -8,7 +8,7 @@ impl SessionState {
     }
 
     pub fn with_operations(operations: Vec<SessionOperation>, online: Option<bool>) -> Self {
-        Self { phase: SessionPhase::Idle, credential: None, answer_kind: None, queue: VecDeque::new(), online, ordinary: true, epoch: 0, published: PublishedState::Session, published_pending: false, after_publish: None, external_revoked: Default::default(), restored_direct: None, restored_detached: None, restored_transfer: None, released: BTreeSet::new(), restored: false, restored_active: None, restored_answer: None, resume_taking: None, resume_saving: None, resume_landing_saved: false, restore_error: None, resume_waiters: Vec::new(), resume_published: None, resume_clearing: None, failed_batch: None, write_failures: 0, write_session: None, detach_error: None, unresolved: None, operations, actions: Default::default(), next_batch: 1, next_attempt: 1, next_secret: 1, restore_ready: false, restore_floor: 0, adopt: false, held: None }
+        Self { phase: SessionPhase::Idle, direct: Withdrawal::None, credential: None, answer_kind: None, queue: VecDeque::new(), online, ordinary: true, epoch: 0, published: PublishedState::Session, published_pending: false, after_publish: None, external_revoked: Default::default(), restored_direct: None, restored_detached: None, restored_transfer: None, released: BTreeSet::new(), restored: false, restored_active: None, restored_answer: None, resume_taking: None, resume_saving: None, resume_landing_saved: false, restore_error: None, resume_waiters: Vec::new(), resume_published: None, resume_clearing: None, failed_batch: None, write_failures: 0, write_session: None, detach_error: None, unresolved: None, operations, actions: Default::default(), next_batch: 1, next_attempt: 1, next_secret: 1, restore_ready: false, restore_floor: 0, adopt: false, held: None }
     }
 
     pub fn with_actions(mut self, actions: std::collections::HashMap<String, AuthenticationAction>) -> Self {
@@ -104,6 +104,7 @@ impl SessionState {
 
     pub(super) fn idle(&mut self, fx: &mut Vec<SessionEffect>) {
         self.phase = SessionPhase::Idle;
+        self.direct = Withdrawal::None;
         self.write_settled();
         if let Some(held) = self.held.take() {
             self.phase = held;
@@ -146,6 +147,7 @@ impl SessionState {
             Queued::Call { operation, body, reply: id } => {
                 if self.epoch_ended() { self.queue.push_back(Queued::Call { operation, body, reply: id }); return; }
                 let Some(def) = self.def(&operation) else { return };
+                self.direct = Withdrawal::BeforeSend(id);
                 let epoch = self.epoch;
                 let sequence = self.credential.as_ref().map_or(1, |credential| credential.sequence + 1);
                 match def.class {
@@ -191,6 +193,7 @@ impl SessionState {
 
     pub(super) fn request_http(&mut self, pending: PendingCall, attempts: u64, fx: &mut Vec<SessionEffect>) {
         let attempt_id = self.attempt();
+        if let Withdrawal::BeforeSend(id) | Withdrawal::Withdrawing(id) = self.direct { if pending.reply == Some(id) { self.direct = Withdrawal::None; } }
         fx.push(SessionEffect::HttpRequest { pending: pending.clone(), attempt_id });
         self.phase = SessionPhase::Calling { pending, attempts, phase: AttemptPhase::InFlight(attempt_id) };
     }
@@ -395,6 +398,7 @@ impl SessionState {
         self.restored_direct = None;
         self.restored_detached = None;
         self.restored_transfer = None;
+        self.direct = Withdrawal::None;
         self.phase = SessionPhase::Closed;
         self.write_settled();
         if self.resume_taking.is_none() { fx.push(SessionEffect::Drained(Drained { owner: "session" })); }

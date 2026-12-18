@@ -263,6 +263,8 @@ pub enum SessionInput {
     Cancel { req_id: RequestId },
     /// The author gives up the outcome of its request: a held pair goes on with no author.
     Release { req_id: RequestId },
+    /// The caller of a direct call left: a call that is not sent yet is withdrawn, one that may be sent finishes unchanged.
+    CallerCancel { reply: ReplyId },
     /// Outbox asks to take back the `Mutate` of its operation `op_id` before the pair is written for the reservation of `transfer`: the answer is `SessionEffect::Withdrawn` carrying the same identity.
     Withdraw { epoch: Epoch, op_id: u64, req_id: RequestId, transfer: u64 },
     CredentialGenerated { secret_op_id: SecretOpId, credential: Digest },
@@ -313,8 +315,18 @@ struct AnswerAfterPublish {
     wait: PublishWait,
 }
 
+/// The one chance of a fresh direct call to leave before its first request: it ends with the first `HttpRequest` of that call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Withdrawal {
+    None,
+    BeforeSend(ReplyId),
+    /// The pair write of the call settles first, then the call lands `NotSent`.
+    Withdrawing(ReplyId),
+}
+
 pub struct SessionState {
     phase: SessionPhase,
+    direct: Withdrawal,
     credential: Option<Credential>,
     answer_kind: Option<crate::transport::AnswerKind>,
     queue: VecDeque<Queued>,

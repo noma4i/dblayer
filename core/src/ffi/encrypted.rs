@@ -109,7 +109,7 @@ impl Database {
     pub async fn session_call(&self, operation: String, body_json: String) -> Result<String, DbError> { let this_db = self.clone(); super::database::on_core(self.scope(), async move {
         this_db.not_closed()?;
         let body_json = this_db.offload(move || { parse_json::<Value>(&body_json)?; Ok(body_json) }).await?;
-        match this_db.await_life(this_db.life.session_call(operation, body_json)).await? {
+        match this_db.await_call(this_db.life.session_call(operation, body_json), crate::owners::life::Life::cancel_session_call).await? {
             LifeReply::Session(Ok(body)) => Ok(body),
             LifeReply::Session(Err(error)) => Err(session_failure(error)),
             _ => Err(super::database::foreign_reply()),

@@ -208,6 +208,7 @@ impl SessionState {
                 }
             }
             SessionInput::Release { req_id } => self.release(phase, req_id, fx),
+            SessionInput::CallerCancel { reply } => self.caller_cancel(phase, reply, fx),
             SessionInput::Withdraw { epoch, op_id, req_id, transfer } => {
                 let withdrawn = self.withdraw(phase, epoch, op_id, req_id, fx);
                 fx.push(SessionEffect::Withdrawn { epoch, op_id, req_id, transfer, withdrawn });
@@ -278,6 +279,33 @@ impl SessionState {
         }
     }
 
+    /// A direct caller left: its queued call goes, and a call that has not reached its first request is withdrawn by reply identity. A request that may be sent finishes unchanged.
+    fn caller_cancel(&mut self, phase: SessionPhase, reply: ReplyId, fx: &mut Vec<SessionEffect>) {
+        if let Some(at) = self.queue.iter().position(|queued| matches!(queued, Queued::Call { reply: queued_id, .. } if *queued_id == reply)) {
+            self.phase = phase;
+            self.queue.remove(at);
+            return;
+        }
+        if self.direct != Withdrawal::BeforeSend(reply) {
+            self.phase = phase;
+            return;
+        }
+        match phase {
+            SessionPhase::Sealing { pending, .. } if pending.reply == Some(reply) => self.idle(fx),
+            SessionPhase::Generating { call, .. } if call.reply == reply => self.idle(fx),
+            SessionPhase::Storing { call, credential_new, op, after: AfterStore::Persist } if call.reply == reply => {
+                self.direct = Withdrawal::None;
+                self.phase = SessionPhase::Storing { call, credential_new, op, after: AfterStore::Clear(SessionError::NotSent) };
+            }
+            SessionPhase::Persisting { pending, batch, writing } if pending.reply == Some(reply) => {
+                self.direct = Withdrawal::Withdrawing(reply);
+                self.phase = SessionPhase::Persisting { pending, batch, writing };
+            }
+            SessionPhase::Calling { pending, .. } if pending.reply == Some(reply) => self.land(pending, Err(SessionError::NotSent), None, None, false, fx),
+            phase => self.phase = phase,
+        }
+    }
+
     /// A matching queued request leaves the queue and a matching seal ends: nothing was written, no author hears an outcome. A pair that exists or may exist stays with its author.
     fn withdraw(&mut self, phase: SessionPhase, epoch: Epoch, op_id: u64, req_id: RequestId, fx: &mut Vec<SessionEffect>) -> bool {
         let ours = |author: Option<AuthorId>, owner: &Option<MutateOwner>, id: RequestId| {
@@ -305,6 +333,7 @@ impl SessionState {
     }
 
     pub(super) fn on_epoch_ended(&mut self, phase: SessionPhase, epoch: Epoch, cause: Cause, fx: &mut Vec<SessionEffect>) {
+        if is_ended(cause) { self.direct = Withdrawal::None; }
         match phase {
             SessionPhase::Sealing { pending, .. } => {
                 finish(fx, &pending, Err(SessionError::NoSession));
@@ -626,6 +655,10 @@ impl SessionState {
             }
             (SessionPhase::Persisting { pending, batch, .. }, SessionInput::Committed(Committed { batch: committed, .. })) if committed == batch => {
                 self.write_settled();
+                if matches!((self.direct, pending.reply), (Withdrawal::Withdrawing(id), Some(reply)) if id == reply) {
+                    self.land(pending, Err(SessionError::NotSent), None, None, false, fx);
+                    return;
+                }
                 if pending.class == OperationClass::Logout {
                     if let Some(SessionPhase::Blocked { pending: Some(old), .. }) = self.held.take() { let _ = Self::detached(old, fx); }
                 }

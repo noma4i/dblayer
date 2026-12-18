@@ -442,9 +442,10 @@ Each request has one retry owner. Core `RetryPolicy` defines the common delay ca
 | Logical subscription and shared socket reconnect                     | Each connection independently | Unlimited while needed                                                            |
 
 Cancelling a Swift task or Kotlin coroutine stops the caller from waiting for `sessionCall`.
-Once Session accepts the call, it can still send the request when connectivity returns.
+A call that has not made its first request is withdrawn: it is never sent, also when connectivity returns. The credential and the next sequence stay as they were, and a sign-in withdrawn this way removes its new credential.
+After the first request the call goes on and its numbered pair stays: the same request and sequence are sent again until the server answers.
 After 40 failed sends, the caller gets the last error. The core keeps retrying an unresolved numbered request with the same sequence.
-For operations with external effects, cancellation does not prove that the server skipped the operation.
+For operations with external effects, cancellation after the first request does not prove that the server skipped the operation.
 
 Encrypted HTTP retries network errors, timeouts, HTTP 408, 429 and 5xx.
 An interrupted secure connection without certificate evidence counts as a network failure.

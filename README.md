@@ -196,6 +196,8 @@ DBlayer.open(
 DBlayer.sessionCall<PhoneBody, JsonElement>("otp", PhoneBody("+61400000000"))   // class AUTHENTICATION_CHALLENGE
 ```
 
+Cancelling a `sessionCall` before its first request withdraws it; after that request the call goes on.
+
 Declare the code step as `.authenticationConfirmation` (`AUTHENTICATION_CONFIRMATION` in Kotlin). `sessionStatus().phase` is `.pendingAuthentication` (`PENDING_AUTHENTICATION`) after the challenge and `.active` after the confirmation. See [server sync](docs/server-sync.md#encrypted-session).
 
 Await `DB.open` in Swift or call suspend `DBlayer.open` from a Kotlin coroutine.
