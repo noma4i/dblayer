@@ -207,6 +207,22 @@ async fn registration_keeps_the_pending_credential_until_confirmation() {
     assert!(matches!(within(event).await, Err(DbError::Unauthorized { .. })));
     let read = || database.refresh(restored.epoch, "User".into(), Some("profile".into()), "{}".into());
     assert!(matches!(within(read()).await, Err(DbError::Unauthorized { .. })));
+    database.set_online(false).await.unwrap();
+    let before = server.hits();
+    let idle = database.life.waiting_calls();
+    let caller = database.clone();
+    let waiting = tokio::spawn(crate::runtime::counted(Some(database.life.launch()), async move {
+        caller.session_call("confirm".into(), "{}".into()).await
+    }));
+    crate::test_wait::settled(&database, "confirmation admitted offline", || database.life.waiting_calls() > idle).await;
+    within(crate::ffi::owners_drained(&database)).await.unwrap();
+    waiting.abort();
+    assert!(within(waiting).await.unwrap_err().is_cancelled());
+    within(crate::ffi::owners_drained(&database)).await.unwrap();
+    database.set_online(true).await.unwrap();
+    within(crate::ffi::settled(&database)).await.unwrap();
+    assert_eq!(server.hits(), before, "a cancelled confirmation reached the server on reconnect");
+    assert_eq!(database.session_status().unwrap().phase, SessionStanding::PendingAuthentication);
     within(database.session_call("confirm".into(), "{}".into())).await.unwrap();
     let confirmed = database.session_status().unwrap();
     assert_eq!((confirmed.phase, confirmed.identity, confirmed.epoch), (SessionStanding::Active, restored.identity, restored.epoch));
