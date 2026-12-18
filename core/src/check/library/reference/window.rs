@@ -114,6 +114,7 @@ impl Window {
 
     /// The refusal `Offline` that needs no request (section 4 `refresh`, `load_more`): the window shows the error.
     pub(super) fn refuse_offline(&mut self) {
+        self.unfresh = true;
         self.outcome = Outcome::Failed;
         self.error = Some("offline");
     }
