@@ -169,7 +169,7 @@ async fn sign_in(database: &Database, account: &str) {
     within(database.refresh(database.session_epoch(), "User".into(), Some("profile".into()), "{}".into())).await.unwrap();
 }
 
-async fn pending_registration() -> (tempfile::TempDir, Arc<Server>, Arc<Database>) {
+async fn pending_registration(interrupt_challenge: bool) -> (tempfile::TempDir, Arc<Server>, Arc<Database>) {
     use crate::ffi::SessionStanding;
     use crate::transport::EncryptedOperationClass;
 
@@ -191,7 +191,13 @@ async fn pending_registration() -> (tempfile::TempDir, Arc<Server>, Arc<Database
         database
     };
     let database = open().await;
-    within(database.session_call("otp".into(), "{}".into())).await.unwrap();
+    if interrupt_challenge {
+        let pause = interrupt_auth(&database, &server, "otp").await;
+        pause.release.add_permits(1);
+        within(crate::ffi::settled(&database)).await.unwrap();
+    } else {
+        within(database.session_call("otp".into(), "{}".into())).await.unwrap();
+    }
     let pending = database.session_status().unwrap();
     assert_eq!(pending.phase, SessionStanding::PendingAuthentication);
     assert!(pending.identity.is_some());
@@ -204,24 +210,24 @@ async fn pending_registration() -> (tempfile::TempDir, Arc<Server>, Arc<Database
     (directory, server, database)
 }
 
-async fn interrupted_confirmation() -> (tempfile::TempDir, Arc<Server>, Arc<Database>, Arc<Pause>, usize) {
-    let (_directory, server, database) = pending_registration().await;
-    let before = server.hits();
+async fn interrupt_auth(database: &Arc<Database>, server: &Server, operation: &'static str) -> Arc<Pause> {
     let pause = server.pause_next();
     let caller = database.clone();
     let waiting = tokio::spawn(crate::runtime::counted(Some(database.life.launch()), async move {
-        caller.session_call("confirm".into(), "{}".into()).await
+        caller.session_call(operation.into(), "{}".into()).await
     }));
     within(pause.entered.notified()).await;
     waiting.abort();
     assert!(within(waiting).await.unwrap_err().is_cancelled());
-    within(crate::ffi::owners_drained(&database)).await.unwrap();
-    (_directory, server, database, pause, before)
+    within(crate::ffi::owners_drained(database)).await.unwrap();
+    pause
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn registration_recovers_confirmation_after_caller_leaves() {
-    let (_directory, server, database, pause, before) = interrupted_confirmation().await;
+    let (_directory, server, database) = pending_registration(false).await;
+    let before = server.hits();
+    let pause = interrupt_auth(&database, &server, "confirm").await;
     pause.release.add_permits(1);
     within(crate::ffi::settled(&database)).await.unwrap();
     assert_eq!(database.session_status().unwrap().phase, crate::ffi::SessionStanding::Active);
@@ -234,7 +240,9 @@ async fn registration_recovers_confirmation_after_caller_leaves() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn registration_waits_for_the_original_confirmation() {
-    let (_directory, server, database, pause, before) = interrupted_confirmation().await;
+    let (_directory, server, database) = pending_registration(true).await;
+    let before = server.hits();
+    let pause = interrupt_auth(&database, &server, "confirm").await;
     let recover = || async {
         let idle = database.life.waiting_calls();
         let reader = database.clone();
@@ -263,7 +271,7 @@ async fn registration_waits_for_the_original_confirmation() {
 #[tokio::test(flavor = "multi_thread")]
 async fn registration_keeps_the_pending_credential_until_confirmation() {
     use crate::ffi::{SessionRefusalReason, SessionStanding};
-    let (_directory, server, database) = pending_registration().await;
+    let (_directory, server, database) = pending_registration(false).await;
     let restored = database.session_status().unwrap();
     let refusals = database.session_refusals().unwrap();
     let event = database.call(restored.epoch, "RecordEvent".into(), "{}".into());
