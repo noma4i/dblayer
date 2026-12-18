@@ -300,6 +300,13 @@ data class Asset(
             account.upload(this, id, "create_file", UploadRequest(source, variables = buildJsonObject {  }, prepare = prepare, maxBytes = maxBytes))
         suspend fun stageCreateFile(account: AccountScope, source: String, prepare: ByteArray? = null, maxBytes: ULong? = null): StagedUpload<Asset> =
             account.stage(Asset, "create_file", UploadRequest(source, prepare = prepare, maxBytes = maxBytes))
+        fun uploadValues(clientKey: String? = null, size: Long? = null, position: Long? = null): JsonObject = buildJsonObject {
+            clientKey?.let { this.put("clientKey", jsonValue(it)) }
+            size?.let { this.put("size", jsonValue(it)) }
+            position?.let { this.put("position", jsonValue(it)) }
+        }
+        suspend fun createFile(account: AccountScope, values: JsonObject, request: UploadRequest): MutationReceipt<Asset> =
+            account.send(Asset, values, upload = UploadCommand("create_file", request))
         suspend fun create(clientKey: String, size: Long, position: Long? = null, account: AccountScope? = null): MutationReceipt<Asset> = onAccountOf(account) { database_, ordered_, epoch_ ->
             val values_ = buildJsonObject {
                 this.put("clientKey", jsonValue(clientKey))
@@ -550,6 +557,16 @@ data class Container(
             account.upload(this, id, "update_photo", UploadRequest(source, variables = buildJsonObject {  }, prepare = prepare, maxBytes = maxBytes))
         suspend fun stageUpdatePhoto(account: AccountScope, source: String, prepare: ByteArray? = null, maxBytes: ULong? = null): StagedUpload<Container> =
             account.stage(Container, "update_photo", UploadRequest(source, prepare = prepare, maxBytes = maxBytes))
+        fun uploadValues(title: String? = null, shareUrl: String? = null, isPublic: Boolean? = null, shelves: List<ContainerShelf>? = null): JsonObject = buildJsonObject {
+            title?.let { this.put("title", jsonValue(it)) }
+            shareUrl?.let { this.put("shareUrl", jsonValue(it)) }
+            isPublic?.let { this.put("isPublic", jsonValue(it)) }
+            shelves?.let { this.put("shelves", jsonValue(it)) }
+        }
+        suspend fun createPhoto(account: AccountScope, values: JsonObject, request: UploadRequest): MutationReceipt<Container> =
+            account.send(Container, values, upload = UploadCommand("create_photo", request))
+        suspend fun updatePhoto(account: AccountScope, values: JsonObject, request: UploadRequest): MutationReceipt<Container> =
+            account.send(Container, values, upload = UploadCommand("update_photo", request))
         suspend fun create(title: String, shareUrl: String? = null, isPublic: Boolean? = null, shelves: List<ContainerShelf>? = null, account: AccountScope? = null): MutationReceipt<Container> = onAccountOf(account) { database_, ordered_, epoch_ ->
             val values_ = buildJsonObject {
                 this.put("title", jsonValue(title))
@@ -1084,6 +1101,16 @@ data class Moment(
             account.upload(this, id, "upload_clip", UploadRequest(source, variables = buildJsonObject {  }, prepare = prepare, maxBytes = maxBytes)).answered(MomentUploadClipResult.serializer())
         suspend fun stageUploadClip(account: AccountScope, source: String, prepare: ByteArray? = null, maxBytes: ULong? = null): StagedUpload<Moment> =
             account.stage(Moment, "upload_clip", UploadRequest(source, prepare = prepare, maxBytes = maxBytes))
+        fun uploadValues(uuid: String? = null, userId: String? = null, text: String? = null, likedByMe: Boolean? = null, media: JsonElement? = null, createdAt: String? = null): JsonObject = buildJsonObject {
+            uuid?.let { this.put("uuid", jsonValue(it)) }
+            userId?.let { this.put("userId", jsonValue(it)) }
+            text?.let { this.put("text", jsonValue(it)) }
+            likedByMe?.let { this.put("likedByMe", jsonValue(it)) }
+            media?.let { this.put("media", jsonValue(it)) }
+            createdAt?.let { this.put("createdAt", jsonValue(it)) }
+        }
+        suspend fun uploadClip(account: AccountScope, values: JsonObject, request: UploadRequest): AnsweredReceipt<Moment, MomentUploadClipResult> =
+            account.send(Moment, values, upload = UploadCommand("upload_clip", request)).answered(MomentUploadClipResult.serializer())
         suspend fun create(text: String? = null, media: JsonElement? = null, account: AccountScope? = null): MutationReceipt<Moment> = onAccountOf(account) { database_, ordered_, epoch_ ->
             val values_ = buildJsonObject {
                 text?.let { this.put("text", jsonValue(it)) }
@@ -1726,6 +1753,9 @@ data class CurrentUser(
             account.upload(this, "singleton", "update_photo", UploadRequest(source, variables = buildJsonObject { if (keepOld != null) this.put("keepOld", jsonValue(keepOld)); if (skipAssign != null) this.put("skipAssign", jsonValue(skipAssign)) }, prepare = prepare, maxBytes = maxBytes)).answered(CurrentUserUpdatePhotoResult.serializer())
         suspend fun stageUpdatePhoto(account: AccountScope, source: String, prepare: ByteArray? = null, maxBytes: ULong? = null): StagedUpload<CurrentUser> =
             account.stage(CurrentUser, "update_photo", UploadRequest(source, prepare = prepare, maxBytes = maxBytes))
+        fun uploadValues(name: String? = null): JsonObject = buildJsonObject {
+            name?.let { this.put("name", jsonValue(it)) }
+        }
         suspend fun create(name: String, account: AccountScope? = null): MutationReceipt<CurrentUser> = onAccountOf(account) { database_, ordered_, epoch_ ->
             val values_ = buildJsonObject {
                 this.put("name", jsonValue(name))

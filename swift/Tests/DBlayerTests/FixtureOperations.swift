@@ -59,6 +59,14 @@ public struct Clip: DBModel {
     nonisolated(nonsending) public static func stageCreateFile(source: String, prepare: Data? = nil, maxBytes: UInt64? = nil, in scope_: AccountScope) async throws -> StagedUpload<Self> {
         try await scope_.stage(Self.self, action: "create_file", UploadRequest(path: source, prepare: prepare, maxBytes: maxBytes))
     }
+    public static func uploadValues(title: String? = nil) throws -> [String: JSONValue] {
+        var values_: [String: JSONValue] = [:]
+        if let value = title { values_["title"] = try JSONValue.encode(value) }
+        return values_
+    }
+    nonisolated(nonsending) public static func createFile(values: [String: JSONValue], request: UploadRequest, in scope_: AccountScope) async throws -> MutationReceipt<Self> {
+        try await scope_.send(Self.self, values: values, upload: UploadCommand(action: "create_file", request: request))
+    }
 }
 
 public struct ClipCreateFileResult: Codable, Sendable {

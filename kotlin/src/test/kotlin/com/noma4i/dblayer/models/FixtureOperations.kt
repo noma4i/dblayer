@@ -50,6 +50,11 @@ data class Clip(
             account.upload(this, id, "create_file", UploadRequest(source, variables = buildJsonObject { if (widgets != null) this.put("widgets", jsonValue(widgets)) }, prepare = prepare, maxBytes = maxBytes))
         suspend fun stageCreateFile(account: AccountScope, source: String, prepare: ByteArray? = null, maxBytes: ULong? = null): StagedUpload<Clip> =
             account.stage(Clip, "create_file", UploadRequest(source, prepare = prepare, maxBytes = maxBytes))
+        fun uploadValues(title: String? = null): JsonObject = buildJsonObject {
+            title?.let { this.put("title", jsonValue(it)) }
+        }
+        suspend fun createFile(account: AccountScope, values: JsonObject, request: UploadRequest): MutationReceipt<Clip> =
+            account.send(Clip, values, upload = UploadCommand("create_file", request))
         suspend fun create(title: String? = null, account: AccountScope? = null): MutationReceipt<Clip> = onAccountOf(account) { database_, ordered_, epoch_ ->
             val values_ = buildJsonObject {
                 title?.let { this.put("title", jsonValue(it)) }

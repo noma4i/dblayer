@@ -324,6 +324,16 @@ public struct Asset: DBModel {
     nonisolated(nonsending) public static func stageCreateFile(source: String, prepare: Data? = nil, maxBytes: UInt64? = nil, in scope_: AccountScope) async throws -> StagedUpload<Self> {
         try await scope_.stage(Self.self, action: "create_file", UploadRequest(path: source, prepare: prepare, maxBytes: maxBytes))
     }
+    public static func uploadValues(clientKey: String? = nil, size: Int? = nil, position: Int? = nil) throws -> [String: JSONValue] {
+        var values_: [String: JSONValue] = [:]
+        if let value = clientKey { values_["clientKey"] = try JSONValue.encode(value) }
+        if let value = size { values_["size"] = try JSONValue.encode(value) }
+        if let value = position { values_["position"] = try JSONValue.encode(value) }
+        return values_
+    }
+    nonisolated(nonsending) public static func createFile(values: [String: JSONValue], request: UploadRequest, in scope_: AccountScope) async throws -> MutationReceipt<Self> {
+        try await scope_.send(Self.self, values: values, upload: UploadCommand(action: "create_file", request: request))
+    }
 }
 
 public struct AssetCreateFileResult: Codable, Sendable {
@@ -609,6 +619,20 @@ public struct Container: DBModel {
     }
     nonisolated(nonsending) public static func stageUpdatePhoto(source: String, prepare: Data? = nil, maxBytes: UInt64? = nil, in scope_: AccountScope) async throws -> StagedUpload<Self> {
         try await scope_.stage(Self.self, action: "update_photo", UploadRequest(path: source, prepare: prepare, maxBytes: maxBytes))
+    }
+    public static func uploadValues(title: String? = nil, shareUrl: String? = nil, isPublic: Bool? = nil, shelves: [ContainerShelf]? = nil) throws -> [String: JSONValue] {
+        var values_: [String: JSONValue] = [:]
+        if let value = title { values_["title"] = try JSONValue.encode(value) }
+        if let value = shareUrl { values_["shareUrl"] = try JSONValue.encode(value) }
+        if let value = isPublic { values_["isPublic"] = try JSONValue.encode(value) }
+        if let value = shelves { values_["shelves"] = try JSONValue.encode(value) }
+        return values_
+    }
+    nonisolated(nonsending) public static func createPhoto(values: [String: JSONValue], request: UploadRequest, in scope_: AccountScope) async throws -> MutationReceipt<Self> {
+        try await scope_.send(Self.self, values: values, upload: UploadCommand(action: "create_photo", request: request))
+    }
+    nonisolated(nonsending) public static func updatePhoto(values: [String: JSONValue], request: UploadRequest, in scope_: AccountScope) async throws -> MutationReceipt<Self> {
+        try await scope_.send(Self.self, values: values, upload: UploadCommand(action: "update_photo", request: request))
     }
 }
 
@@ -1181,6 +1205,19 @@ public struct Moment: DBModel {
     }
     nonisolated(nonsending) public static func stageUploadClip(source: String, prepare: Data? = nil, maxBytes: UInt64? = nil, in scope_: AccountScope) async throws -> StagedUpload<Self> {
         try await scope_.stage(Self.self, action: "upload_clip", UploadRequest(path: source, prepare: prepare, maxBytes: maxBytes))
+    }
+    public static func uploadValues(uuid: String? = nil, userId: String? = nil, text: String? = nil, likedByMe: Bool? = nil, media: JSONValue? = nil, createdAt: String? = nil) throws -> [String: JSONValue] {
+        var values_: [String: JSONValue] = [:]
+        if let value = uuid { values_["uuid"] = try JSONValue.encode(value) }
+        if let value = userId { values_["userId"] = try JSONValue.encode(value) }
+        if let value = text { values_["text"] = try JSONValue.encode(value) }
+        if let value = likedByMe { values_["likedByMe"] = try JSONValue.encode(value) }
+        if let value = media { values_["media"] = try JSONValue.encode(value) }
+        if let value = createdAt { values_["createdAt"] = try JSONValue.encode(value) }
+        return values_
+    }
+    nonisolated(nonsending) public static func uploadClip(values: [String: JSONValue], request: UploadRequest, in scope_: AccountScope) async throws -> AnsweredReceipt<Self, MomentUploadClipResult> {
+        try await scope_.send(Self.self, values: values, upload: UploadCommand(action: "upload_clip", request: request)).answered(MomentUploadClipResult.self)
     }
 }
 
@@ -1890,6 +1927,11 @@ public struct CurrentUser: DBSingleton {
     }
     nonisolated(nonsending) public static func stageUpdatePhoto(source: String, prepare: Data? = nil, maxBytes: UInt64? = nil, in scope_: AccountScope) async throws -> StagedUpload<Self> {
         try await scope_.stage(Self.self, action: "update_photo", UploadRequest(path: source, prepare: prepare, maxBytes: maxBytes))
+    }
+    public static func uploadValues(name: String? = nil) throws -> [String: JSONValue] {
+        var values_: [String: JSONValue] = [:]
+        if let value = name { values_["name"] = try JSONValue.encode(value) }
+        return values_
     }
 }
 
