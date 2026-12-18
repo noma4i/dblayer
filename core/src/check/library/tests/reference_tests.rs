@@ -183,3 +183,18 @@ async fn library_matches_reference_env() {
     programs.extend(saved);
     assert_matches(programs).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn offline_refresh_reconnects_a_fresh_observed_window() {
+    let mut inputs = prelude(false);
+    inputs.extend([
+        Input::new("begin_load").with("as", "l1").with("named", true).with("relation", "feed"),
+        Input::new("answer_page").with("rows", 1u64).with("more", false),
+        Input::new("tick").with("ms", 60_000u64),
+        Input::new("set_online").with("online", false),
+        Input::new("open_list").with("as", "s1").with("relation", "feed"),
+        Input::new("refresh").with("as", "rf").with("named", true).with("relation", "feed"),
+        Input::new("set_online").with("online", true),
+    ]);
+    assert_matches(vec![inputs]).await;
+}

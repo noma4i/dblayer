@@ -177,3 +177,28 @@ fn list_args_of_create_and_of_other_model_actions_become_typed_parameters() {
         assert!(kotlin.contains(line), "kotlin lacks {line}\n{kotlin}");
     }
 }
+
+#[test]
+fn upload_method_names_escape_after_composition() {
+    for (action, staged) in [("class", "stageClass"), ("repeat", "stageRepeat"), ("when", "stageWhen"), ("send_file", "stageSendFile")] {
+        let source = upload("[:WidgetInput]?").replace(":create_file", &format!(":{action}"));
+        let parsed = compile(&source, UPLOAD_MUTATION, SCHEMA).unwrap();
+        let swift = emit_swift(&parsed.models, &parsed.operations, &parsed.inputs);
+        let kotlin = emit_kotlin(&parsed.models, &parsed.operations, &parsed.inputs);
+        assert!(swift.contains(&format!("func {staged}(")) && kotlin.contains(&format!("fun {staged}(")), "{action}");
+        for text in [swift, kotlin] {
+            assert!(text.contains(&format!("\"{action}\"")), "{action}");
+            assert!(!text.contains("func repeat("));
+        }
+    }
+}
+
+#[test]
+fn upload_parameter_collisions_are_rejected() {
+    for key in ["source", "prepare", "maxBytes", "account", "id"] {
+        let source = upload("[:WidgetInput]?").replace(":widgets", &format!(":{key}"));
+        let operation = UPLOAD_MUTATION.replace("$widgets", &format!("${key}"));
+        let Err(errors) = compile(&source, &operation, SCHEMA) else { panic!("accepted duplicate upload parameter {key}") };
+        assert!(errors.iter().any(|e| e.contains("create_file") && e.contains(key) && e.contains("generated parameter")), "{errors:?}");
+    }
+}
