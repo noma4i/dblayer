@@ -29,6 +29,14 @@ private struct BridgeLogin: Encodable, Sendable { let account: String }
 extension BridgeProbeTests {
   private static let bridgeAccount = BridgeAccount()
 
+  @Test func typedUploadRowsKeepVariablesSeparate() throws {
+    let row = try Asset.uploadValues(clientKey: "draft", size: 2)
+    let item = UploadItem(values: row, request: .pending(variables: ["token": .string("server")]))
+    #expect(item.values == ["clientKey": .string("draft"), "size": .integer(2)])
+    #expect(item.variables == ["token": .string("server")])
+    #expect(try Asset.uploadValues().isEmpty)
+  }
+
   @MainActor
   static func openBridgeSession() async throws -> SealedServer {
     await DB.closeForCleanup()

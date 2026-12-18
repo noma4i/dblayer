@@ -1,5 +1,6 @@
 package com.noma4i.dblayer
 
+import com.noma4i.dblayer.models.Asset
 import com.noma4i.dblayer.models.Moment
 import com.noma4i.dblayer.models.User
 import com.noma4i.dblayer.models.modelsJSON
@@ -39,6 +40,18 @@ private class BridgeCredential : CredentialStore {
 /** The value bridge through its public API: streams of snapshots and deltas, a command, and the epoch of the session. */
 @OptIn(DBlayerTestingApi::class)
 class ValueBridgeTest {
+    @Test fun typedUploadRowsKeepVariablesSeparate() {
+        val variables = buildJsonObject { put("token", "server") }
+        val row = Asset.uploadValues(clientKey = "draft", size = 2)
+        val item = UploadItem(values = row, request = UploadRequest.pending(variables))
+        assertEquals(buildJsonObject {
+            put("clientKey", "draft")
+            put("size", 2)
+        }, item.values)
+        assertEquals(variables, item.variables)
+        assertTrue(Asset.uploadValues().isEmpty())
+    }
+
     private val account = AtomicReference<String?>(null)
     private val created = AtomicInteger(0)
 
