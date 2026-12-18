@@ -235,14 +235,22 @@ async fn registration_recovers_confirmation_after_caller_leaves() {
 #[tokio::test(flavor = "multi_thread")]
 async fn registration_waits_for_the_original_confirmation() {
     let (_directory, server, database, pause, before) = interrupted_confirmation().await;
-    let idle = database.life.waiting_calls();
-    let reader = database.clone();
-    let answer = tokio::spawn(crate::runtime::counted(Some(database.life.launch()), async move {
-        reader.interrupted_session_answer().await
-    }));
-    crate::test_wait::settled(&database, "recovery admitted", || answer.is_finished() || database.life.waiting_calls() > idle).await;
+    let recover = || async {
+        let idle = database.life.waiting_calls();
+        let reader = database.clone();
+        let answer = tokio::spawn(crate::runtime::counted(Some(database.life.launch()), async move {
+            reader.interrupted_session_answer().await
+        }));
+        crate::test_wait::settled(&database, "recovery admitted", || answer.is_finished() || database.life.waiting_calls() > idle).await;
+        within(crate::ffi::owners_drained(&database)).await.unwrap();
+        assert!(!answer.is_finished());
+        answer
+    };
+    let departed = recover().await;
+    departed.abort();
+    assert!(within(departed).await.unwrap_err().is_cancelled());
     within(crate::ffi::owners_drained(&database)).await.unwrap();
-    assert!(!answer.is_finished());
+    let answer = recover().await;
     pause.release.add_permits(1);
     let result = within(answer).await.unwrap().unwrap();
     assert_eq!(result.as_deref(), Some(r#"{"sessionId":"confirmed"}"#));
