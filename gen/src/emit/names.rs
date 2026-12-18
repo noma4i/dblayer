@@ -1,7 +1,7 @@
 use dblayer::schema::{generated_member_names, FieldSpec, ModelSpec, RelationSpec};
 
 use super::inputs::case_name;
-use super::{create_fields, declared_types, enum_decls, standard_args, writable_fields, ACCOUNT, ROW_ID};
+use super::{create_fields, declared_types, enum_decls, singleton_relation, standard_args, writable_fields, ACCOUNT, ROW_ID};
 use crate::operation::OperationCall;
 use crate::schema_check::SchemaTypes;
 
@@ -67,8 +67,9 @@ fn sites(models: &[ModelSpec], operations: &[OperationCall], inputs: &SchemaType
         }
         let constructor = model.fields.iter().chain(model.ephemeral.iter().map(|field| &field.field)).map(|field| field.name.clone()).collect();
         push(format!("{owner} constructor"), "field", constructor, generated_member_names());
-        for action in model.actions.iter().filter(|action| !action.upload && !is_hidden_action(&action.name)) {
-            push(format!("{owner} action `{}`", action.name), "parameter", action.args.keys().cloned().collect(), vec![ACCOUNT]);
+        for action in model.actions.iter().filter(|action| !is_hidden_action(&action.name)) {
+            let fixed = if !action.upload { vec![ACCOUNT] } else if action.batch.is_some() { Vec::new() } else if singleton_relation(model).is_some() { vec!["source", "prepare", "maxBytes", ACCOUNT] } else { vec!["source", "prepare", "maxBytes", ACCOUNT, ROW_ID] };
+            push(format!("{owner} action `{}`", action.name), "parameter", action.args.keys().cloned().collect(), fixed);
             push(format!("{owner} action `{}` result", action.name), "field", action.returns.iter().flat_map(|root| root.fields.iter().map(|field| field.name.clone())).collect(), Vec::new());
         }
         for relation in model.relations.iter().filter(|relation| edge_accessor(relation)) {

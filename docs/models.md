@@ -492,7 +492,7 @@ val code = Operations.qrCodeCreate(kind = "group", size = 3)
 
 ### Uploads
 
-`operation :name, upload: true do` declares a file upload. Each upload operation declares its own `response`, `upsert`, `parameter` and `returns`. The steps (`createBlob`, multipart) are declared once per project in an `uploads do ... end` block, see [uploads](files.md#uploads). `dimensions width: :width, height: :height` names the integer attributes that take the size of the uploaded image. The generator emits `<operationName>Variables` for an upload with parameters. Upload operations get no automatic variable binding: the library sets the upload variables.
+`operation :name, upload: true do` declares a file upload. Each upload operation declares its own `response`, `upsert`, `parameter` and `returns`. The steps (`createBlob`, multipart) are declared once per project in an `uploads do ... end` block, see [uploads](files.md#uploads). `dimensions width: :width, height: :height` names the integer attributes that take the size of the uploaded image. The generator emits `<operationName>Variables` for an upload with parameters. A non-batch upload parameter cannot take `source`, `prepare`, `maxBytes`, `account` or, on a model with many rows, `id`, because the generated upload call owns them. A `returns` shape of an upload follows the same name rules as other operations. The stage method is `stage` plus the operation name, escaped after composition. Upload operations get no automatic variable binding: the library sets the upload variables.
 
 ## Events
 

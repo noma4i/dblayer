@@ -1,7 +1,33 @@
 use dblayer::schema::ModelSpec;
 use std::fmt::Write;
 
-use super::{answered, field_type, identifier, name, receipt_type, singleton_relation, writable_fields, ACCOUNT};
+use super::{answered, arg_type, field_type, identifier, name, receipt_type, singleton_relation, upper_first, writable_fields, ACCOUNT};
+
+pub(super) fn stage_name(action: &str, swift: bool) -> String {
+    identifier(&format!("stage{}", upper_first(&name(action))), swift)
+}
+
+pub(super) fn swift_upload_params(args: &[(&str, &str)]) -> String {
+    args.iter().map(|(arg, kind)| format!("{}: {}{}", identifier(arg, true), arg_type(kind, true), if kind.ends_with('?') { "? = nil" } else { "" })).collect::<Vec<_>>().join(", ")
+}
+
+pub(super) fn kotlin_upload_params(args: &[(&str, &str)]) -> String {
+    args.iter().map(|(arg, kind)| format!("{}: {}{}", identifier(arg, false), arg_type(kind, false), if kind.ends_with('?') { "? = null" } else { "" })).collect::<Vec<_>>().join(", ")
+}
+
+pub(super) fn swift_upload_variables(out: &mut String, args: &[(&str, &str)]) {
+    for (arg, kind) in args {
+        if kind.ends_with('?') { writeln!(out, "        if let value = {printed} {{ variables_[\"{arg}\"] = try JSONValue.encode(value) }}", printed = identifier(arg, true)).unwrap(); }
+        else { writeln!(out, "        variables_[\"{arg}\"] = try JSONValue.encode({printed})", printed = identifier(arg, true)).unwrap(); }
+    }
+}
+
+pub(super) fn kotlin_upload_puts(args: &[(&str, &str)]) -> Vec<String> {
+    args.iter().map(|(arg, kind)| {
+        let printed = identifier(arg, false);
+        if kind.ends_with('?') { format!("if ({printed} != null) this.put(\"{arg}\", jsonValue({printed}))") } else { format!("this.put(\"{arg}\", jsonValue({printed}))") }
+    }).collect()
+}
 
 fn optional_type(field: &dblayer::schema::FieldSpec, swift: bool) -> String {
     let kind = field_type(field, swift);

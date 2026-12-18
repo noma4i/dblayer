@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Refuse upload parameters that clash with generated upload arguments and names.
+- Compose upload stage method names before escaping Swift and Kotlin keywords.
+
 ## 6.59.7 - 2026-12-18
 
 ### Fixed

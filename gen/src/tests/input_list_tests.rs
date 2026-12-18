@@ -180,12 +180,13 @@ fn list_args_of_create_and_of_other_model_actions_become_typed_parameters() {
 
 #[test]
 fn upload_method_names_escape_after_composition() {
-    for (action, staged) in [("class", "stageClass"), ("repeat", "stageRepeat"), ("when", "stageWhen"), ("send_file", "stageSendFile")] {
+    for (action, staged) in [("class", "stageClass"), ("repeat", "stageRepeat"), ("init", "stageInit"), ("precedencegroup", "stagePrecedencegroup"), ("fallthrough", "stageFallthrough"), ("when", "stageWhen"), ("send_file", "stageSendFile")] {
         let source = upload("[:WidgetInput]?").replace(":create_file", &format!(":{action}"));
         let parsed = compile(&source, UPLOAD_MUTATION, SCHEMA).unwrap();
         let swift = emit_swift(&parsed.models, &parsed.operations, &parsed.inputs);
         let kotlin = emit_kotlin(&parsed.models, &parsed.operations, &parsed.inputs);
         assert!(swift.contains(&format!("func {staged}(")) && kotlin.contains(&format!("fun {staged}(")), "{action}");
+        if matches!(action, "class" | "init" | "repeat" | "precedencegroup" | "fallthrough") { assert!(swift.contains(&format!("func `{action}`(")), "{action}"); }
         for text in [swift, kotlin] {
             assert!(text.contains(&format!("\"{action}\"")), "{action}");
             assert!(!text.contains("func repeat("));

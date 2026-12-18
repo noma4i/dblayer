@@ -15,7 +15,7 @@ mod edges;
 mod names;
 mod upload;
 pub(crate) use names::name_clashes;
-use upload::{kotlin_upload_values, swift_upload_values};
+use upload::{kotlin_upload_params, kotlin_upload_puts, kotlin_upload_values, stage_name, swift_upload_params, swift_upload_values, swift_upload_variables};
 use dblayer::schema::{ESTIMATED_BYTES, LAYOUT, MODEL_NAME, ROW_REVISION, SINGLETON, SYNC, UPLOADS, WIRE_LAYOUT};
 use edges::{kotlin_accessors, swift_accessors};
 use nodes::{kotlin_node, swift_node};
@@ -354,12 +354,9 @@ pub fn emit_swift(models: &[ModelSpec], operations: &[OperationCall], schema_typ
         for action in model.actions.iter().filter(|action| action.upload && !action.args.is_empty()) {
             let upload_args = standard_args(model, &action.name);
             let method = name(&action.name);
-            let params = upload_args.iter().map(|(arg, kind)| format!("{}: {}{}", identifier(arg, true), arg_type(kind, true), if kind.ends_with('?') { "? = nil" } else { "" })).collect::<Vec<_>>().join(", ");
+            let params = swift_upload_params(&upload_args);
             writeln!(out, "    public static func {method}Variables({params}) throws -> [String: JSONValue] {{\n        {} variables_: [String: JSONValue] = [:]", if upload_args.is_empty() { "let" } else { "var" }).unwrap();
-            for (arg, kind) in &upload_args {
-                if kind.ends_with('?') { writeln!(out, "        if let value = {printed} {{ variables_[\"{arg}\"] = try JSONValue.encode(value) }}", printed = identifier(arg, true)).unwrap(); }
-                else { writeln!(out, "        variables_[\"{arg}\"] = try JSONValue.encode({printed})", printed = identifier(arg, true)).unwrap(); }
-            }
+            swift_upload_variables(&mut out, &upload_args);
             writeln!(out, "        return variables_\n    }}").unwrap();
         }
         let fields = writable_fields(model);
@@ -435,16 +432,13 @@ pub fn emit_swift(models: &[ModelSpec], operations: &[OperationCall], schema_typ
             let upload_args = standard_args(model, &action.name);
             let singleton = singleton_relation(model).is_some();
             let id_param = if singleton { String::new() } else { "id: String, ".to_string() };
-            let params = upload_args.iter().map(|(arg, kind)| format!("{}: {}{}", identifier(arg, true), arg_type(kind, true), if kind.ends_with('?') { "? = nil" } else { "" })).collect::<Vec<_>>().join(", ");
+            let params = swift_upload_params(&upload_args);
             let params = if params.is_empty() { String::new() } else { format!(", {params}") };
             writeln!(out, "    nonisolated(nonsending) public static func {method}({id_param}source: String{params}, prepare: Data? = nil, maxBytes: UInt64? = nil, in scope_: AccountScope) async throws -> {} {{\n        {} variables_: [String: JSONValue] = [:]", receipt_type(action, "Self"), if upload_args.is_empty() { "let" } else { "var" }).unwrap();
-            for (arg, kind) in &upload_args {
-                if kind.ends_with('?') { writeln!(out, "        if let value = {printed} {{ variables_[\"{arg}\"] = try JSONValue.encode(value) }}", printed = identifier(arg, true)).unwrap(); }
-                else { writeln!(out, "        variables_[\"{arg}\"] = try JSONValue.encode({printed})", printed = identifier(arg, true)).unwrap(); }
-            }
+            swift_upload_variables(&mut out, &upload_args);
             writeln!(out, "        return try await scope_.upload(Self.self, id: {}, action: \"{}\", UploadRequest(path: source, variables: variables_, prepare: prepare, maxBytes: maxBytes)){}\n    }}", if singleton { "\"singleton\"" } else { "id" }, action.name, answered(action, true)).unwrap();
             writeln!(out, "    nonisolated(nonsending) public func {method}(_ request: UploadRequest, in scope_: AccountScope) async throws -> {} {{\n        try await scope_.upload(Self.self, id: id, action: \"{}\", request){}\n    }}", receipt_type(action, "Self"), action.name, answered(action, true)).unwrap();
-            writeln!(out, "    nonisolated(nonsending) public static func stage{}(source: String, prepare: Data? = nil, maxBytes: UInt64? = nil, in scope_: AccountScope) async throws -> StagedUpload<Self> {{\n        try await scope_.stage(Self.self, action: \"{}\", UploadRequest(path: source, prepare: prepare, maxBytes: maxBytes))\n    }}", upper_first(&method), action.name).unwrap();
+            writeln!(out, "    nonisolated(nonsending) public static func {}(source: String, prepare: Data? = nil, maxBytes: UInt64? = nil, in scope_: AccountScope) async throws -> StagedUpload<Self> {{\n        try await scope_.stage(Self.self, action: \"{}\", UploadRequest(path: source, prepare: prepare, maxBytes: maxBytes))\n    }}", stage_name(&action.name, true), action.name).unwrap();
         }
         swift_upload_values(&mut out, model);
         out.push_str("}\n\n");
@@ -540,12 +534,9 @@ pub fn emit_kotlin(models: &[ModelSpec], operations: &[OperationCall], schema_ty
         for action in model.actions.iter().filter(|action| action.upload && !action.args.is_empty()) {
             let upload_args = standard_args(model, &action.name);
             let method = name(&action.name);
-            let params = upload_args.iter().map(|(arg, kind)| format!("{}: {}{}", identifier(arg, false), arg_type(kind, false), if kind.ends_with('?') { "? = null" } else { "" })).collect::<Vec<_>>().join(", ");
+            let params = kotlin_upload_params(&upload_args);
             writeln!(out, "        fun {method}Variables({params}): JsonObject = buildJsonObject {{").unwrap();
-            for (arg, kind) in &upload_args {
-                if kind.ends_with('?') { writeln!(out, "            if ({printed} != null) this.put(\"{arg}\", jsonValue({printed}))", printed = identifier(arg, false)).unwrap(); }
-                else { writeln!(out, "            this.put(\"{arg}\", jsonValue({printed}))", printed = identifier(arg, false)).unwrap(); }
-            }
+            for put in kotlin_upload_puts(&upload_args) { writeln!(out, "            {put}").unwrap(); }
             writeln!(out, "        }}").unwrap();
         }
         for action in model.actions.iter().filter(|action| action.upload && action.batch.is_none()) {
@@ -553,11 +544,11 @@ pub fn emit_kotlin(models: &[ModelSpec], operations: &[OperationCall], schema_ty
             let upload_args = standard_args(model, &action.name);
             let singleton = singleton_relation(model).is_some();
             let id_param = if singleton { String::new() } else { ", id: String".to_string() };
-            let params = upload_args.iter().map(|(arg, kind)| format!("{}: {}{}", identifier(arg, false), arg_type(kind, false), if kind.ends_with('?') { "? = null" } else { "" })).collect::<Vec<_>>().join(", ");
+            let params = kotlin_upload_params(&upload_args);
             let params = if params.is_empty() { String::new() } else { format!(", {params}") };
-            let variables = upload_args.iter().map(|(arg, kind)| if kind.ends_with('?') { format!("if ({printed} != null) this.put(\"{arg}\", jsonValue({printed}))", printed = identifier(arg, false)) } else { format!("this.put(\"{arg}\", jsonValue({printed}))", printed = identifier(arg, false)) }).collect::<Vec<_>>().join("; ");
+            let variables = kotlin_upload_puts(&upload_args).join("; ");
             writeln!(out, "        suspend fun {method}({ACCOUNT}: AccountScope{id_param}, source: String{params}, prepare: ByteArray? = null, maxBytes: ULong? = null): {} =\n            {ACCOUNT}.upload(this, {}, \"{}\", UploadRequest(source, variables = buildJsonObject {{ {variables} }}, prepare = prepare, maxBytes = maxBytes)){}", receipt_type(action, &class), if singleton { "\"singleton\"" } else { "id" }, action.name, answered(action, false)).unwrap();
-            writeln!(out, "        suspend fun stage{}({ACCOUNT}: AccountScope, source: String, prepare: ByteArray? = null, maxBytes: ULong? = null): StagedUpload<{class}> =\n            {ACCOUNT}.stage({class}, \"{}\", UploadRequest(source, prepare = prepare, maxBytes = maxBytes))", upper_first(&method), action.name).unwrap();
+            writeln!(out, "        suspend fun {}({ACCOUNT}: AccountScope, source: String, prepare: ByteArray? = null, maxBytes: ULong? = null): StagedUpload<{class}> =\n            {ACCOUNT}.stage({class}, \"{}\", UploadRequest(source, prepare = prepare, maxBytes = maxBytes))", stage_name(&action.name, false), action.name).unwrap();
         }
         kotlin_upload_values(&mut out, model);
         if singleton_relation(model).is_some() {

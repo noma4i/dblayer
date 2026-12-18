@@ -4,7 +4,7 @@ use crate::naming::{camel, lower_first};
 
 const SWIFT_KEYWORDS: &[&str] = &[
     "as", "break", "case", "class", "continue", "default", "defer", "do", "else", "enum", "for", "func", "guard", "if", "import", "in", "is", "let", "return", "switch", "var", "where", "while", "extension",
-    "associatedtype", "catch", "deinit", "false", "fileprivate", "inout", "internal", "nil", "operator", "private", "protocol", "public", "rethrows", "self", "Self", "static", "struct", "subscript", "super", "throw", "throws", "true", "try", "typealias",
+    "associatedtype", "catch", "deinit", "false", "fileprivate", "inout", "internal", "nil", "operator", "private", "protocol", "public", "rethrows", "self", "Self", "static", "struct", "subscript", "super", "throw", "throws", "true", "try", "typealias", "repeat", "fallthrough", "init", "precedencegroup",
 ];
 const KOTLIN_KEYWORDS: &[&str] = &[
     "as", "break", "class", "continue", "do", "else", "false", "for", "fun", "if", "in", "interface", "is", "null", "object", "package", "return", "super", "this", "throw", "true", "try", "typealias", "typeof", "val", "var", "when", "while",
