@@ -39,6 +39,7 @@ On Apple platforms DBlayer links its own SQLite under private names. An app can 
 - **Android upload notifications.** The scheduled upload carries its initial notification. A user-initiated transfer keeps the network assigned to its job while Android restricts ordinary access for the app. See [Android background transfer](docs/files.md#android-background-transfer).
 - **Media preparation.** MediaLayer owns codecs and settings. DBlayer keeps its descriptor, handles restart and cancellation, and uploads the result.
 - **Background file reads.** Upload reads and checksums run off asynchronous executor threads. Cancellation does not wait for queued file work.
+- **Uploads in power saving.** Low Power Mode and Battery saver do not hold an upload. Only a lost network pauses it.
 - **Background delivery.** Streams receive values from library threads. Disk reads use a bounded WAL connection pool beside the writer. Closing the database ends every stream and request. See [threading](docs/threading.md).
 - **Released readers finish.** A new iterator or collector on a released stream gets `closed` once and ends. A reader of a retired entity source gets one terminal value, and a refused `pull` does not consume it. See [claiming a reader](docs/value-bridge.md#claiming-a-reader).
 - **One core, two platforms.** All logic is Rust. Swift and Kotlin contain no business logic.
