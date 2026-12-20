@@ -141,7 +141,7 @@ impl Database {
             let name = file_name(plan.file, &file.path);
             StepsBody { multipart: *multipart, mime: plan.file.source.mime().map_or_else(|| mime_of(&name).to_string(), str::to_string), name, signed_variable: "signedId".into(), item: item.to_string() }.steps()
         });
-        Ok(BatchItem { key: key_of(plan.model, plan.row, plan.action), held: false, on_row: false, fields, urgent: false, source: source.map(|(source, _)| source), prepare: plan.file.source.prepare().map(<[u8]>::to_vec), max_bytes: plan.file.source.max_bytes(), mutation: self.upload_mutation(plan, mutation)?, steps, dimensions: None })
+        Ok(BatchItem { key: key_of(plan.model, plan.row, plan.action), held: false, on_row: false, fields, source: source.map(|(source, _)| source), prepare: plan.file.source.prepare().map(<[u8]>::to_vec), max_bytes: plan.file.source.max_bytes(), mutation: self.upload_mutation(plan, mutation)?, steps, dimensions: None })
     }
 
     pub(super) fn single_of(&self, model: &str, action: &str, file: &UploadFile, held: bool) -> Result<Single, DbError> {

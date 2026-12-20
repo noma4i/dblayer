@@ -32,8 +32,7 @@ impl TransferState {
 
     fn can_start(&self, transfer: &Transfer) -> bool {
         let opened = !transfer.restored || self.phase == Phase::Ready;
-        let allowed = !self.saving || transfer.urgent;
-        opened && allowed && transfer.stage == TransferStage::Ready && !transfer.direct_waiting() && !transfer.commands.iter().any(|command| matches!(command, Waiting::Commit(..))) && (transfer.pending_step.is_none() || transfer.attempts >= ATTEMPT_LIMIT)
+        opened && transfer.stage == TransferStage::Ready && !transfer.direct_waiting() && !transfer.commands.iter().any(|command| matches!(command, Waiting::Commit(..))) && (transfer.pending_step.is_none() || transfer.attempts >= ATTEMPT_LIMIT)
     }
 
     /// No transfer has work that runs without a new external event. A PUT outside the process, a backoff, the network, a slot, the source, the declaration and the preparation are not such work. The final mutation belongs to Outbox.
@@ -66,7 +65,7 @@ impl TransferState {
         TransferEffect::Complete { transfer_id: transfer.transfer_id, attempt_id: transfer.attempt_id, cycle_id: transfer.cycle_id, key: transfer.key.clone(), upload_id: transfer.upload_id.clone(), parts, place: transfer.place, seeded: transfer.seeded.clone(), reason: Self::step_reason(transfer) }
     }
 
-    /// Ready transfers start by `(seq, position)` while a slot is free, the network is up and `saving` allows. A due retry competes in the same order.
+    /// Ready transfers start by `(seq, position)` while a slot is free, and the network is up. A due retry competes in the same order.
     pub(super) fn start_in_order(&mut self, now: crate::runtime::Time, fx: &mut Fx) {
         if self.starts_held { return; }
         while self.online == Some(true) {
@@ -91,7 +90,7 @@ impl TransferState {
     pub(super) fn attempt_committed(&mut self, now: crate::runtime::Time, id: TransferId, fx: &mut Fx) {
         let Some(operation) = self.transfers.get(&id).map(|transfer| self.operation_of(transfer)) else { return };
         let Some(transfer) = self.transfers.get_mut(&id) else { return };
-        if self.online != Some(true) || (self.saving && !transfer.urgent) || transfer.direct_waiting() {
+        if self.online != Some(true) || transfer.direct_waiting() {
             transfer.stage = TransferStage::Ready;
             transfer.in_flight = false;
             self.start_in_order(now, fx);
@@ -112,10 +111,10 @@ impl TransferState {
         fx.push(Effect::Schedule { id: put_timer(attempt_id), after: self.put_timeout, input });
     }
 
-    /// `Online(false)` and `PowerSaving(true)` of a transfer that is not urgent: the steps in the network go back to `Ready`.
+    /// `Online(false)`: the steps in the network go back to `Ready`.
     pub(super) fn leave_network(&mut self, fx: &mut Fx) {
-        let blocked = self.online != Some(true);
-        let ids: Vec<TransferId> = self.scan().filter(|transfer| matches!(transfer.stage, TransferStage::Uploading | TransferStage::Completing) && (blocked || (self.saving && !transfer.urgent))).map(|transfer| transfer.transfer_id).collect();
+        if self.online == Some(true) { return; }
+        let ids: Vec<TransferId> = self.scan().filter(|transfer| matches!(transfer.stage, TransferStage::Uploading | TransferStage::Completing)).map(|transfer| transfer.transfer_id).collect();
         for id in ids {
             self.pause_step(id, fx);
             self.show_queued(id, fx);

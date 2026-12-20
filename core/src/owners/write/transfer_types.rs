@@ -282,8 +282,6 @@ pub struct BatchItem {
     pub held: bool,
     /// The fields of the element in the list of the mutation of the batch: `SIGNED_ID_SENTINEL` stands for the signed id.
     pub fields: serde_json::Map<String, serde_json::Value>,
-    /// The action asks to go on in power saving.
-    pub urgent: bool,
     pub source: Option<Source>,
     pub prepare: Option<Vec<u8>>,
     pub max_bytes: Option<u64>,
@@ -398,7 +396,6 @@ pub enum TransferInput {
     /// The task of the effect `id` panicked.
     TaskFailed { id: EffectId },
     Online(Online),
-    PowerSaving(bool),
     EpochStarted(EpochStarted),
     Tick { kind: TransferTick },
     EpochEnded(EpochEnded),
@@ -722,7 +719,6 @@ pub struct Transfer {
     pub restored: bool,
     pub restore_element: Option<(String, Option<TransferId>)>,
     pub pending_step: Option<u64>,
-    pub urgent: bool,
     /// The operation of the optimistic effects written with the acceptance (`ReserveOp`).
     pub op_id: Option<OpId>,
     /// The final mutation left for Outbox: Outbox owns the operation, a removal does not roll it back.
@@ -845,7 +841,6 @@ pub struct TransferState {
     pub(super) peers: TransferPeers,
     pub epoch: Epoch,
     pub online: Option<bool>,
-    pub saving: bool,
     pub slots: u32,
     pub phase: Phase,
     pub transfers: BTreeMap<TransferId, Transfer>,
@@ -910,7 +905,6 @@ impl TransferState {
             peers,
             epoch,
             online: None,
-            saving: false,
             slots,
             phase: Phase::Restoring,
             transfers: BTreeMap::new(),

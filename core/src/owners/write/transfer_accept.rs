@@ -60,7 +60,7 @@ impl TransferState {
         let (transfer_id, seq) = (self.next_id, self.next_seq);
         self.next_id += 1;
         self.next_seq += 1;
-        let BatchItem { key, held, on_row, fields, urgent, source, prepare, max_bytes, mutation, steps, dimensions } = item;
+        let BatchItem { key, held, on_row, fields, source, prepare, max_bytes, mutation, steps, dimensions } = item;
         let transfer = Transfer {
             held,
             on_row,
@@ -117,7 +117,6 @@ impl TransferState {
             init_open: None,
             staged_failed: None,
             clearing: None,
-            urgent,
             op_id: None,
             submitted: false,
             intent_live: false,

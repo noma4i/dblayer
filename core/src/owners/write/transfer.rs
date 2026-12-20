@@ -1075,17 +1075,12 @@ impl TransferState {
         self.maybe_drained(fx);
     }
 
-    /// The prologue of `Online` and `PowerSaving`: the fields first, then the row.
-    fn network_changed(&mut self, now: Time, online: Option<bool>, saving: Option<bool>, fx: &mut Fx) {
+    /// The prologue of `Online`: the field first, then the row.
+    fn network_changed(&mut self, now: Time, online: bool, fx: &mut Fx) {
         let was_online = self.online;
-        if online.is_some() {
-            self.online = online;
-        }
-        if let Some(saving) = saving {
-            self.saving = saving;
-        }
+        self.online = Some(online);
         self.leave_network(fx);
-        if online == Some(true) && was_online != Some(true) {
+        if online && was_online != Some(true) {
             self.expire_failed(fx);
             self.send_orphans(true, fx);
         }
@@ -1210,8 +1205,7 @@ impl TransferState {
             TransferInput::PutProgress { transfer_id, attempt_id, sent } => self.put_progress(transfer_id, attempt_id, sent, fx),
             TransferInput::Prepared { transfer_id, attempt_id, outcome } => self.prepared(now, transfer_id, attempt_id, outcome, fx),
             TransferInput::TaskFailed { id } => self.task_failed(now, id, fx),
-            TransferInput::Online(Online(on)) => self.network_changed(now, Some(on), None, fx),
-            TransferInput::PowerSaving(saving) => self.network_changed(now, None, Some(saving), fx),
+            TransferInput::Online(Online(on)) => self.network_changed(now, on, fx),
             TransferInput::EpochStarted(started) => { self.epoch = started.epoch; },
             TransferInput::Tick { kind, .. } => self.tick(now, kind, fx),
             TransferInput::EpochEnded(ended) => self.epoch_ended(ended.cause, fx),

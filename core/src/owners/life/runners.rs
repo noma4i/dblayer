@@ -353,12 +353,7 @@ impl EffectRunner<Network> for NetworkRunner {
                     Peer::Outbox => {
                         wiring.to_outbox_at(stamp, OutboxInput::Online(Online(online)));
                     }
-                    Peer::Transfer => {
-                        if let Some(saving) = saving {
-                            wiring.to_transfer_at(stamp, TransferInput::PowerSaving(saving));
-                        }
-                        wiring.to_transfer_at(stamp, TransferInput::Online(Online(online)));
-                    }
+                    Peer::Transfer => wiring.to_transfer_at(stamp, TransferInput::Online(Online(online))),
                     Peer::Session => wiring.to_session_at(stamp, SessionInput::Snapshot { epoch, online }),
                     _ => {}
                 }
@@ -376,8 +371,7 @@ impl EffectRunner<Network> for NetworkRunner {
             NetworkEffect::Cable { cable, online_seq } => wiring.to_feed(FeedInput::Online { online: Online(cable), online_seq }),
             NetworkEffect::PowerSaving(saving) => {
                 wiring.to_windows(WindowsInput::PowerSaving { saving });
-                wiring.to_transfer(TransferInput::PowerSaving(saving));
-                wiring.tell_network(&[Peer::Transfer, Peer::Windows], NetworkEvent::PowerSaving { saving, epoch: None });
+                wiring.tell_network(&[Peer::Windows], NetworkEvent::PowerSaving { saving, epoch: None });
             }
             NetworkEffect::RotateConnections => { if let Some(transport) = &self.transport { crate::lock::effect(|| transport.rotate_connections()); } }
             NetworkEffect::Drained(drained) => wiring.to_lifecycle(LifecycleInput::Drained(drained)),

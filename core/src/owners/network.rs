@@ -25,11 +25,11 @@ pub enum NetworkEffect {
     Ordinary { online: bool, online_seq: u64, cable: Option<bool> },
     /// `Online(cable, online_seq)` to Feed after a change of `foreground`.
     Cable { cable: bool, online_seq: u64 },
-    /// `Online(online, online_seq, epoch)` and, for Transfer and Windows, `PowerSaving(saving, epoch)`.
+    /// `Online(online, online_seq, epoch)` and, for Windows only, `PowerSaving(saving, epoch)`.
     Snapshot { owner: Peer, epoch: Epoch, online: bool, online_seq: u64, saving: Option<bool> },
     /// `Foreground(seq)` to Rounds, Session and Windows, with the `online_seq` of the return.
     Foreground { seq: u64, online_seq: u64 },
-    /// `PowerSaving(value)` to Transfer and Windows.
+    /// `PowerSaving(value)` to Windows only.
     PowerSaving(bool),
     /// D-492: every network port of the database makes its next request use a new connection. It runs before the owners hear `Online(true)`.
     RotateConnections,
@@ -77,7 +77,7 @@ impl NetworkState {
 fn snapshot(owner: Peer, epoch: Epoch, physical: bool, ordinary: bool, online_seq: u64, saving: bool, foreground: bool) -> NetworkEffect {
     if owner == Peer::Session && physical != ordinary { return NetworkEffect::SessionSnapshot { epoch, physical, ordinary }; }
     let online = if matches!(owner, Peer::Transfer | Peer::Session) { physical } else { ordinary && (foreground || owner != Peer::Feed) };
-    NetworkEffect::Snapshot { owner, epoch, online, online_seq, saving: matches!(owner, Peer::Transfer | Peer::Windows).then_some(saving) }
+    NetworkEffect::Snapshot { owner, epoch, online, online_seq, saving: matches!(owner, Peer::Windows).then_some(saving) }
 }
 
 /// What one reading does to one value: a new value, the default network changing under a value that stays online, or nothing.
