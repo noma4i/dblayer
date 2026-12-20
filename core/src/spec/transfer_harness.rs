@@ -153,8 +153,7 @@ impl Out {
 }
 
 pub(super) fn mutation(key: &str) -> NewOp {
-    let mut parts = key.splitn(3, ':');
-    let (model, row, action) = (parts.next().unwrap_or("Moment"), parts.next().unwrap_or("r"), parts.next().unwrap_or("upload"));
+    let (model, row, action) = crate::store::TransferKey::parse(key).map_or(("Moment", "r", "upload"), |parsed| (parsed.model, parsed.row_id, parsed.action));
     let effects = crate::owners::store::IntentEffects { rows: vec![crate::owners::store::EffectRow { model: model.into(), row_id: row.into(), values: "{}".into() }], ..Default::default() };
     NewOp { model: model.into(), row_id: row.into(), action: action.into(), on_failure: OnFailure::Keep, origin: OpSource::Api, path: "/moments".into(), body: "{}".into(), effects, expires_after: None }
 }

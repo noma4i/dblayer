@@ -496,3 +496,75 @@ async fn xfer_status_local_url() {
     rig.database.close_now();
 }
 
+
+async fn operation_pairs(rig: &Rig, epoch: u64) -> Vec<(String, String)> {
+    let queue = rig.database.subscribe_values(epoch, ReadRequest::Operations);
+    let Some(crate::ffi::ReadValue::Operations { items, .. }) = bound(queue.pull_next()).await else {
+        panic!("the operation queue did not publish its snapshot");
+    };
+    items.iter().map(|item| (item.row_id.clone(), item.action.clone())).collect()
+}
+
+async fn row_shapes(rig: &Rig, epoch: u64) -> (Vec<String>, Vec<String>, Vec<(String, String)>) {
+    let actions = |row: Option<crate::ffi::WireRow>| row.map(|row| row.uploads.into_iter().map(|entry| entry.action).collect::<Vec<_>>()).unwrap_or_default();
+    let parent = bound(rig.database.peek_row(epoch, "Chat".into(), "c1".into())).await.unwrap();
+    let child = bound(rig.database.peek_row(epoch, "Chat".into(), "c1:child".into())).await.unwrap();
+    (actions(parent), actions(child), operation_pairs(rig, epoch).await)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn transfer_row_identity_selection() {
+    for target in ["c1:child", "c1-child"] {
+        let rig = rig().await;
+        rig.land("Chat", chat_row(target, 0)).await;
+        let database = &rig.database;
+        let epoch = database.session_epoch();
+        database.set_online(false).await.unwrap();
+        let (_directory, path) = source("photo.jpg", b"photo");
+        bound(database.upload(epoch, "Chat".into(), target.into(), "update_photo".into(), request(&path, json!({"id": target})))).await.unwrap();
+        bound(crate::ffi::settled(database)).await.unwrap();
+        let expected = vec![(target.to_string(), "update_photo".to_string())];
+        assert_eq!(operation_pairs(&rig, epoch).await, expected, "{target}");
+        let discarded = bound(database.discard(epoch, "Chat".into(), "c1".into(), None)).await;
+        assert!(matches!(discarded, Err(crate::ffi::DbError::NotFound { .. })), "{target}: {discarded:?}");
+        bound(crate::ffi::settled(database)).await.unwrap();
+        assert_eq!(operation_pairs(&rig, epoch).await, expected, "{target}");
+        assert!(matches!(bound(database.cancel_upload(epoch, "Chat".into(), target.into(), "update_photo".into())).await, Ok(true)), "{target}");
+        assert_eq!(puts(&rig), 0, "{target}");
+        database.close_now();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn transfer_row_identity_reopen() {
+    let world = World::new("server", "A", true);
+    let (directory, path) = source("photo.jpg", b"jpeg");
+    let database_path = directory.path().join("test.sqlite");
+    let (first, credentials) = Rig::signed_on_file(&database_path, world.clone(), events(chat_photo_models)).await;
+    first.land("Chat", chat_row("c1", 0)).await;
+    first.land("Chat", chat_row("c1:child", 0)).await;
+    let first_epoch = first.database.session_epoch();
+    first.database.set_online(false).await.unwrap();
+    bound(first.database.upload(first_epoch, "Chat".into(), "c1:child".into(), "update_photo".into(), request(&path, json!({"id": "c1:child"})))).await.unwrap();
+    bound(crate::ffi::settled(&first.database)).await.unwrap();
+    let before = row_shapes(&first, first_epoch).await;
+    let secret = credentials.inner.value().unwrap();
+    bound(first.database.close_database()).await.unwrap();
+    drop(first);
+
+    world.fail_next("CreateBlob", Fault::Down);
+    let reopened = Rig::reopened_on_file(&database_path, &secret, world, events(chat_photo_models)).await;
+    let database = &reopened.database;
+    let epoch = database.session_epoch();
+    database.set_online(false).await.unwrap();
+    bound(crate::ffi::settled(database)).await.unwrap();
+    let after = row_shapes(&reopened, epoch).await;
+    let cancelled = bound(database.cancel_upload(epoch, "Chat".into(), "c1:child".into(), "update_photo".into())).await;
+    let sent = puts(&reopened);
+    database.close_now();
+    let shape = (Vec::<String>::new(), vec!["update_photo".to_string()], vec![("c1:child".to_string(), "update_photo".to_string())]);
+    assert_eq!(before, shape);
+    assert_eq!(after, shape);
+    assert!(matches!(cancelled, Ok(true)), "{cancelled:?}");
+    assert_eq!(sent, 0);
+}
