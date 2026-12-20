@@ -399,6 +399,59 @@ fn a_temp_row_replaced_by_the_row_of_an_event_is_found_by_its_temporary_id() {
     assert_eq!(found, Some("m1".to_string()));
 }
 
+type Identities = (Vec<(String, String, i64)>, Vec<(String, String, i64, String)>, Vec<(String, String)>);
+
+fn stored_upload_identities(db: &Store) -> Identities {
+    let inner = db.lock();
+    let uploads = inner.connection.prepare("SELECT row_id, action, transfer_id FROM sync_upload ORDER BY transfer_id").unwrap().query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+    let parts = inner.connection.prepare("SELECT row_id, action, number, etag FROM sync_upload_part ORDER BY row_id, number").unwrap().query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+    let orphans = inner.connection.prepare("SELECT upload_id, key FROM upload_orphan ORDER BY upload_id").unwrap().query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+    (uploads, parts, orphans)
+}
+
+fn temp_row_with_uploads() -> (Arc<Store>, String) {
+    use crate::schema::{ActionDeclaration, RootShape};
+    let mut specs = all_specs();
+    let mut create = ActionDeclaration::new("create", RootShape::Upsert);
+    create.correlate = vec!["userId".into(), "text".into()];
+    specs.iter_mut().find(|spec| spec.key.as_str() == "moments").unwrap().actions.push(create);
+    let db = Arc::new(Store::open_models(None, specs, std::sync::Arc::new(crate::runtime::SystemClock)).unwrap());
+    let temp = sent_create(&db, 1, "one");
+    {
+        let inner = db.lock();
+        for (row_id, transfer, upload_id, etag) in [(temp.clone(), 11_i64, "orphan-own", "own-etag"), (format!("{temp}:child"), 12, "orphan-neighbor", "neighbor-etag")] {
+            inner.connection.execute("INSERT INTO sync_upload (model, row_id, action, status, stage, sent, total, attempts, seq, transfer_id) VALUES ('moments', ?1, 'upload', 'queued', 'prepare', 0, 1, 0, ?2, ?2)", rusqlite::params![row_id, transfer]).unwrap();
+            inner.connection.execute("INSERT INTO sync_upload_part (model, row_id, action, number, etag) VALUES ('moments', ?1, 'upload', 1, ?2)", rusqlite::params![row_id, etag]).unwrap();
+            inner.connection.execute("INSERT INTO upload_orphan (upload_id, key) VALUES (?1, ?2)", rusqlite::params![upload_id, format!("moments:{row_id}:upload")]).unwrap();
+        }
+    }
+    (db, temp)
+}
+
+#[test]
+fn the_uploads_of_a_temp_row_follow_it_to_the_server_id_by_swap_and_by_matching_event() {
+    let (explicit, temp_a) = temp_row_with_uploads();
+    write(&explicit, BatchAuthor::Outbox, vec![("moments".into(), json!({"id": "m1", "userId": "u1", "text": "one"}).to_string())], vec![StoreOp::Swap { model: "moments".into(), temp: temp_a.clone(), real: "m1".into() }]);
+    let found_a = explicit.find("moments", &crate::identity::RowId::new(&temp_a).unwrap()).unwrap().map(|row| row.id.to_string());
+    let triples_a = stored_upload_identities(&explicit);
+    let (matched, temp_b) = temp_row_with_uploads();
+    event_row(&matched, "m1", "one");
+    let found_b = matched.find("moments", &crate::identity::RowId::new(&temp_b).unwrap()).unwrap().map(|row| row.id.to_string());
+    let triples_b = stored_upload_identities(&matched);
+    let expected = |temp: &str| -> Identities {
+        (
+            vec![("m1".into(), "upload".into(), 11), (format!("{temp}:child"), "upload".into(), 12)],
+            vec![("m1".into(), "upload".into(), 1, "own-etag".into()), (format!("{temp}:child"), "upload".into(), 1, "neighbor-etag".into())],
+            vec![("orphan-neighbor".into(), format!("moments:{temp}:child:upload")), ("orphan-own".into(), "moments:m1:upload".into())],
+        )
+    };
+    let normal = |mut found: Identities| { found.0.sort(); found.1.sort(); found.2.sort(); found };
+    let (want_a, want_b) = (normal(expected(&temp_a)), normal(expected(&temp_b)));
+    assert_eq!((found_a, found_b), (Some("m1".to_string()), Some("m1".to_string())));
+    assert_eq!(normal(triples_a), want_a, "explicit swap");
+    assert_eq!(normal(triples_b), want_b, "matching event");
+}
+
 #[test]
 fn inv_row_07_fsck_quarantines_temp_rows_without_an_operation_and_keeps_the_others() {
     let directory = tempfile::tempdir().unwrap();

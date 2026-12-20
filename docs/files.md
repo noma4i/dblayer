@@ -35,7 +35,7 @@ The library copies the source file in pieces of 1 MiB. It holds at most one piec
 - `attach` replaces the old file and updates the row in one commit. If the commit fails, no file remains.
 - Destroying a row removes its files. Maintenance removes files left by crashes.
 - File operations report cleanup errors. A committed row change remains committed when subsequent disk cleanup fails.
-- A temporary row keeps its file when the row gets its server id.
+- A temporary row keeps its file, its uploads, their parts and their abort debts when the row gets its server id, whether the answer or a matching server row brings it.
 - A `:file` attribute cannot be indexed.
 
 ## Uploads

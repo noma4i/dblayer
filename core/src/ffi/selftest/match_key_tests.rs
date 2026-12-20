@@ -55,7 +55,7 @@ struct Held {
 
 /// The create with the key is in flight (its answer is held) and its temporary row is shown.
 async fn held_create() -> Held {
-    let rig = Rig::signed_as(World::new("server", "A", true), false, events(|models| { add_chat(models); add_lists(models); add_chat_key(models); })).await;
+    let rig = Rig::signed_as(World::new("server", "A", true), false, events(|models| { add_chat(models); add_lists(models); add_chat_key(models); super::upload_fixtures::add_uploads(models); })).await;
     rig.world.answer_with("ChatCreate", json!({"data": {"chatCreate": server_chat()}}));
     rig.world.answer_with("ChatList", json!({"data": {"chats": [server_chat()]}}));
     rig.world.answer_with("ChatNode", json!({"data": {"node": server_chat()}}));
@@ -106,6 +106,33 @@ async fn server_row_from_any_source_replaces_the_temp_row_by_the_match_key() {
         missed.extend(held.replaced_by(source).await);
     }
     assert!(missed.is_empty(), "{missed:#?}");
+}
+
+/// The id of the row that a read by `id` returns when that row shows an upload of the action.
+fn upload_row(rig: &Rig, id: &str, action: &str) -> Option<String> {
+    rig.database.peek_row_now(rig.database.session_epoch(), "Chat".into(), id.into()).unwrap().filter(|row| row.uploads.iter().any(|entry| entry.action == action)).map(|row| row.id)
+}
+
+/// P-DATA-23, D-216: the upload of a temporary row shows on the server row the moment the matching event replaces it.
+#[tokio::test(flavor = "multi_thread")]
+async fn upload_of_the_temp_row_shows_on_the_server_row_after_a_matching_event() {
+    let held = held_create().await;
+    let Held { rig, gate, temp, .. } = &held;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("photo.jpg");
+    std::fs::write(&path, b"bytes").unwrap();
+    let mut file = crate::owners::write::upload::UploadFile::new(path.to_str().unwrap());
+    file.variables = json!({"id": temp}).as_object().unwrap().clone();
+    let epoch = rig.database.session_epoch();
+    bound(rig.database.upload(epoch, "Chat".into(), temp.clone(), "update_photo".into(), crate::ffi::upload_wire::WireUploadRequest::of(&file))).await.unwrap();
+    settled(rig, "the upload shows on the temporary row", || upload_row(rig, temp, "update_photo").as_deref() == Some(temp.as_str())).await;
+    rig.land_unsettled("Chat", server_chat()).await;
+    settled(rig, "the key reached the row", || keyed_in_store(rig)).await;
+    bound(crate::ffi::owners_drained(&rig.database)).await.unwrap();
+    let shown = (upload_row(rig, "c9", "update_photo"), upload_row(rig, temp, "update_photo"));
+    gate.release();
+    rig.database.close_now();
+    assert_eq!(shown, (Some("c9".to_string()), Some("c9".to_string())), "both ids read the server row with the upload");
 }
 
 /// P-DATA-23 (D-410): a row that sat without the key replaces the temporary row when the key comes.
