@@ -66,6 +66,7 @@ impl Store {
             crate::store::ddl::migrate_core(&inner.connection)?;
         }
 
+        super::upload_rows::normalize_split_uploads(&inner.connection)?;
         let finished_interrupted_reset = finish_interrupted_reset(&mut inner)?;
         let fingerprints: BTreeMap<String, String> = current_fingerprints(&inner)?;
         let verdict = if rebuilt { ManifestVerdict::Fresh } else { manifest_verify(&inner.connection, &fingerprints)? };

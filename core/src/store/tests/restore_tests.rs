@@ -105,10 +105,10 @@ fn store_commit_control_restart() {
     assert!(reopened.read_restore().unwrap().orphans.is_empty(), "RemoveOrphan of the same stamp clears the debt");
 }
 
-fn put_upload(store: &crate::store::Store, row_id: &str, seq: i64, batch: Option<i64>, fields: Option<&str>) {
+fn put_upload(store: &crate::store::Store, row_id: &str, action: &str, seq: i64, batch: Option<i64>, fields: Option<&str>) {
     store.lock().connection.execute(
-        "INSERT INTO sync_upload (model, row_id, action, status, stage, sent, total, attempts, seq, transfer_id, cycle_id, batch, fields, completed, created_at, inline, size, sha256, mutation_path, mutation_body, on_failure) VALUES ('messages', ?1, 'upload', 'queued', 'prepare', 0, 1, 0, ?2, ?2, 1, ?3, ?4, 0, 0, 0, 1, 'x', 'p', '{}', 'keep')",
-        rusqlite::params![row_id, seq, batch, fields],
+        "INSERT INTO sync_upload (model, row_id, action, status, stage, sent, total, attempts, seq, transfer_id, cycle_id, batch, fields, completed, created_at, inline, size, sha256, mutation_path, mutation_body, on_failure) VALUES ('messages', ?1, ?5, 'queued', 'prepare', 0, 1, 0, ?2, ?2, 1, ?3, ?4, 0, 0, 0, 1, 'x', 'p', '{}', 'keep')",
+        rusqlite::params![row_id, seq, batch, fields, action],
     ).unwrap();
 }
 
@@ -123,7 +123,7 @@ fn store_restores_a_pending_file_step_only_to_its_exact_transfer() {
         let part = if complete { 0 } else { 1 };
         for (transfer, cycle) in [(2, 1), (1, 1), (2, 2)] {
             let (store, _) = booted_store();
-            put_upload(&store, "r", 2, None, None);
+            put_upload(&store, "r", "upload", 2, None, None);
             let steps = StepsBody { multipart: stage != UploadStage::Create, name: "file.jpg".into(), mime: "image/jpeg".into(), signed_variable: "signedId".into(), item: "r".into() }.steps();
             let req_id = step_request_id(transfer, cycle, stage, part);
             {
@@ -153,8 +153,8 @@ fn restored_failure(store: &crate::store::Store, row_id: &str) -> Option<String>
 #[test]
 fn store_restore_upload_fields_not_json_fails_the_element() {
     let (store, _) = booted_store();
-    put_upload(&store, "bad", 1, None, Some("not json"));
-    put_upload(&store, "good", 2, None, Some("{\"a\":1}"));
+    put_upload(&store, "bad", "upload", 1, None, Some("not json"));
+    put_upload(&store, "good", "upload", 2, None, Some("{\"a\":1}"));
     assert!(restored_failure(&store, "bad").is_some(), "the upload with unreadable fields restored as it was written");
     assert_eq!(restored_failure(&store, "good"), None);
 }
@@ -165,8 +165,58 @@ fn store_restore_group_rule_not_json_fails_its_members() {
     let (store, _) = booted_store();
     let rule = r#"{"minimum":2,"maximum":10,"items_key":"items","renumber":null,"mutation":{"model":"messages","row_id":"r","action":"upload","keep":true,"path":"p","body":"{}"}}"#;
     store.lock().connection.execute("INSERT INTO sync_upload_batch (batch_id, op_id, joint) VALUES (1, NULL, 'not json'), (2, NULL, ?1)", [rule]).unwrap();
-    put_upload(&store, "bad", 1, Some(1), Some("{}"));
-    put_upload(&store, "good", 2, Some(2), Some("{}"));
+    put_upload(&store, "bad", "upload", 1, Some(1), Some("{}"));
+    put_upload(&store, "good", "upload", 2, Some(2), Some("{}"));
     assert!(restored_failure(&store, "bad").is_some(), "the member of a group with an unreadable rule restored as it was written");
     assert_eq!(restored_failure(&store, "good"), None);
+}
+
+fn put_split_upload(store: &crate::store::Store, row_id: &str, action: &str, seq: i64, parts: &[(i64, &str)]) {
+    put_upload(store, row_id, action, seq, None, None);
+    let inner = store.lock();
+    for (number, etag) in parts {
+        inner.connection.execute("INSERT INTO sync_upload_part (model, row_id, action, number, etag) VALUES ('messages', ?1, ?2, ?3, ?4)", rusqlite::params![row_id, action, number, etag]).unwrap();
+    }
+}
+
+fn stored_identities(store: &crate::store::Store) -> Vec<(String, String, i64, Vec<(i64, String)>)> {
+    let inner = store.lock();
+    let rows: Vec<(String, String, i64)> = inner.connection.prepare("SELECT row_id, action, transfer_id FROM sync_upload ORDER BY transfer_id").unwrap().query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+    rows.into_iter().map(|(row_id, action, transfer)| {
+        let parts = inner.connection.prepare("SELECT number, etag FROM sync_upload_part WHERE row_id = ?1 AND action = ?2 ORDER BY number").unwrap().query_map([&row_id, &action], |row| Ok((row.get(0)?, row.get(1)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+        (row_id, action, transfer, parts)
+    }).collect()
+}
+
+/// D-216: a 6.59.7 transfer with a row id suffix at the start of its action reopens under the full row id and the action with its parts; an unaffected transfer and a transfer that owns the target key stay as they were.
+#[test]
+fn store_boot_upload_identity_split_row_id() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("split.sqlite");
+    let specs = [super::fixtures::messages_spec(), super::fixtures::items_spec()];
+    {
+        let store = crate::store::Store::open(&path, std::sync::Arc::new(crate::runtime::SystemClock)).unwrap();
+        store.boot(&specs).unwrap();
+        put_split_upload(&store, "c1", "child:update_photo", 1, &[(1, "e1"), (2, "e2")]);
+        put_split_upload(&store, "a", "b:c:upload", 2, &[(1, "m1")]);
+        put_split_upload(&store, "c2", "upload", 3, &[(1, "n1")]);
+        put_split_upload(&store, "c3", "child:upload", 4, &[(1, "old")]);
+        put_split_upload(&store, "c3:child", "upload", 5, &[(1, "own")]);
+    }
+    let expected = vec![
+        ("a:b:c".to_string(), "upload".to_string(), 2, vec![(1, "m1".to_string())]),
+        ("c1:child".to_string(), "update_photo".to_string(), 1, vec![(1, "e1".to_string()), (2, "e2".to_string())]),
+        ("c2".to_string(), "upload".to_string(), 3, vec![(1, "n1".to_string())]),
+        ("c3".to_string(), "child:upload".to_string(), 4, vec![(1, "old".to_string())]),
+        ("c3:child".to_string(), "upload".to_string(), 5, vec![(1, "own".to_string())]),
+    ];
+    let identities = |round: usize| {
+        let store = crate::store::Store::open(&path, std::sync::Arc::new(crate::runtime::SystemClock)).unwrap();
+        store.boot(&specs).unwrap();
+        let mut found = stored_identities(&store);
+        found.sort_by(|left, right| (&left.0, &left.1).cmp(&(&right.0, &right.1)));
+        assert_eq!(found, expected, "boot {round}");
+    };
+    identities(1);
+    identities(2);
 }

@@ -286,6 +286,24 @@ pub(crate) fn transfer_key(model: &str, id: &str, action: &str) -> String {
     format!("{model}:{id}:{action}")
 }
 
+/// D-216: a transfer stored with a suffix of the row id at the start of its action moves with its parts to the full row id and the action, in one transaction. A transfer that owns the target key stays as it is.
+pub(super) fn normalize_split_uploads(connection: &rusqlite::Connection) -> rusqlite::Result<()> {
+    let split: Vec<[String; 3]> = connection.prepare(include_str!("sql/boot/read_split_uploads.sql"))?.query_map([], |row| Ok([row.get(0)?, row.get(1)?, row.get(2)?]))?.collect::<rusqlite::Result<_>>()?;
+    if split.is_empty() {
+        return Ok(());
+    }
+    let transaction = connection.unchecked_transaction()?;
+    for [model, row_id, action] in &split {
+        let key = transfer_key(model, row_id, action);
+        let Some(parsed) = TransferKey::parse(&key) else { continue };
+        let moved = transaction.execute(include_str!("sql/boot/move_upload_id.sql"), rusqlite::params![model, row_id, action, parsed.row_id, parsed.action])?;
+        if moved == 1 {
+            transaction.execute(include_str!("sql/boot/move_upload_parts.sql"), rusqlite::params![model, row_id, action, parsed.row_id, parsed.action])?;
+        }
+    }
+    transaction.commit()
+}
+
 /// The model, the full row id and the action of a transfer key: the model ends at the first separator, the action starts after the last, so a row id keeps its own colons.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct TransferKey<'a> {
