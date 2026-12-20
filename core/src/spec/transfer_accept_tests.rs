@@ -169,7 +169,6 @@ fn xfer_stray_inputs_change_nothing_while_a_copy_runs_or_waits() {
         inputs.extend([
             TransferInput::MutationOutcome { transfer_id: ids[0], cycle_id: 1, intent_removed: true, outcome: OutboxOutcome::Confirmed { revision: 1, result: None, row_id: None }, row_never_created: false },
             TransferInput::Online(Online(true)),
-            TransferInput::PowerSaving(true),
             TransferInput::SlotFreed,
             TransferInput::CopyDone { transfer_id: ids[0], attempt_id: 999, size: 1, sha256: "x".into(), place: crate::store::files::Location::Directory, cached: crate::owners::write::transfer::CachedBlob::Miss },
             TransferInput::CopyFailed { transfer_id: ids[0], attempt_id: 999, error: "late".into() },
@@ -183,7 +182,6 @@ fn xfer_stray_inputs_change_nothing_while_a_copy_runs_or_waits() {
         inputs.extend([
             TransferInput::MutationOutcome { transfer_id: id, cycle_id: 1, intent_removed: true, outcome: OutboxOutcome::Confirmed { revision: 1, result: None, row_id: None }, row_never_created: false },
             TransferInput::Online(Online(true)),
-            TransferInput::PowerSaving(true),
             TransferInput::SlotFreed,
             TransferInput::CopyDone { transfer_id: id, attempt_id: 999, size: 1, sha256: "x".into(), place: crate::store::files::Location::Directory, cached: crate::owners::write::transfer::CachedBlob::Miss },
             TransferInput::CopyFailed { transfer_id: id, attempt_id: 999, error: "late".into() },

@@ -291,7 +291,7 @@ fn xfer_pending_signals() {
     let mut twin = Twin::offline();
     let (id, _) = pending(&mut twin);
     twin.commit();
-    for input in [TransferInput::Online(crate::owners::contract::Online(true)), TransferInput::PowerSaving(true), TransferInput::SlotFreed] {
+    for input in [TransferInput::Online(crate::owners::contract::Online(true)), TransferInput::SlotFreed] {
         let out = twin.post(input);
         assert_eq!((twin.stage(id), out.steps().len(), out.round_needed().len(), out.timers), (TransferStage::AwaitingSource, 0, 0, 0));
     }

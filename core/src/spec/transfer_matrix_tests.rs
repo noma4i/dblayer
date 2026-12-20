@@ -1,11 +1,11 @@
-//! Owner-level tests of the owner `Transfer`: rows of the matrix: writes the Store refuses, discard against a confirmed mutation, `urgent` in power saving.
+//! Owner-level tests of the owner `Transfer`: rows of the matrix: writes the Store refuses, discard against a confirmed mutation.
 
 use std::collections::BTreeMap;
 
 use super::transfer_harness::*;
 use crate::owners::contract::RejectReason;
 use crate::owners::store::UploadKind;
-use crate::owners::write::outbox::{Fault, OutboxOutcome, ReserveTarget};
+use crate::owners::write::outbox::{Fault, OutboxOutcome};
 use crate::owners::write::transfer::{Shown, TransferAnswer, TransferId, TransferInput, TransferStage};
 
 const KEY: &str = "Moment:r1:upload";
@@ -101,31 +101,5 @@ fn xfer_failed_retry_restore_failed() {
     assert_eq!(Twin::fault(&out, reply), Some(Fault::RestoreFailed));
     assert_eq!(out.writes(), 0);
     assert_eq!(twin.stage(1), TransferStage::Failed);
-}
-
-#[test]
-fn xfer_completing_power_saving_urgent() {
-    let mut twin = Twin::new();
-    let reply = twin.reply();
-    let mut urgent = item(KEY, 1);
-    urgent.urgent = true;
-    twin.post(TransferInput::Accept { epoch: EPOCH, item: Box::new(urgent), reply });
-    let id = twin.state().open_id(KEY).expect("an urgent transfer");
-    twin.post(TransferInput::OpReserved { target: ReserveTarget::Transfer(id), result: Ok(id) });
-    twin.commit();
-    twin.copy_done(id);
-    twin.commit();
-    twin.commit();
-    twin.step_ok(id, 1, None);
-    twin.commit();
-    twin.commit();
-    assert_eq!(twin.stage(id), TransferStage::Completing);
-    let out = twin.post(TransferInput::PowerSaving(true));
-    assert_eq!(twin.stage(id), TransferStage::Completing);
-    assert!(Twin::quiet(&out), "an urgent transfer goes on: {out:?}");
-    let mut plain = Twin::new();
-    let id = plain.completing(KEY);
-    plain.post(TransferInput::PowerSaving(true));
-    assert_eq!(plain.stage(id), TransferStage::Ready, "a plain one waits for the end of power saving");
 }
 

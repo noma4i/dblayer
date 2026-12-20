@@ -43,18 +43,16 @@ fn run_seed(start: Start, seed: u64) -> Result<(), String> {
     answers_of(&out, &mut files, &mut pool);
     let out = twin.post(TransferInput::Restored { uploads: vec![preparing_row(start)], outcomes: Default::default(), orphans: Vec::new(), batches: Default::default(), held_orphan: None });
     answers_of(&out, &mut files, &mut pool);
-    let mut external = vec![TransferInput::RestoreReady { epoch: EPOCH }, TransferInput::Online(Online(true)), TransferInput::PowerSaving(true)];
+    let mut external = vec![TransferInput::RestoreReady { epoch: EPOCH }, TransferInput::Online(Online(true))];
     if matches!(start, Start::FailedThenRetry) {
         let reply = twin.reply();
         external.push(TransferInput::Retry { key: KEY.into(), source: None, reply });
     }
-    let mut saving_off = Some(TransferInput::PowerSaving(false));
     let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
     let mut delivered: Vec<String> = Vec::new();
     for _ in 0..300 {
         let commits = usize::from(twin.has_pending());
-        let saving_ready = saving_off.is_some() && !external.iter().any(|input| matches!(input, TransferInput::PowerSaving(true)));
-        let candidates = pool.len() + external.len() + commits + usize::from(saving_ready);
+        let candidates = pool.len() + external.len() + commits;
         if candidates == 0 { break; }
         state ^= state << 13;
         state ^= state >> 7;
@@ -70,15 +68,11 @@ fn run_seed(start: Start, seed: u64) -> Result<(), String> {
                 let input = external.remove(at);
                 delivered.push(format!("{input:?}"));
                 Some(input)
-            } else if at - external.len() < commits {
+            } else {
                 delivered.push("Committed(oldest)".into());
                 let out = twin.commit();
                 answers_of(&out, &mut files, &mut pool);
                 continue;
-            } else {
-                let input = saving_off.take().expect("the saving off");
-                delivered.push(format!("{input:?}"));
-                Some(input)
             }
         };
         if let Some(input) = input {
@@ -87,7 +81,7 @@ fn run_seed(start: Start, seed: u64) -> Result<(), String> {
         }
     }
     let stage = twin.stage(1);
-    let ends = stage == TransferStage::Mutating && !twin.has_pending() && pool.is_empty() && external.is_empty() && saving_off.is_none();
+    let ends = stage == TransferStage::Mutating && !twin.has_pending() && pool.is_empty() && external.is_empty();
     if ends { Ok(()) } else { Err(format!("{start:?} seed {seed}: stage {stage:?} error {:?}, unanswered commits {}, pool {pool:?}, external {external:?}, order {delivered:?}", twin.t(1).error, twin.has_pending())) }
 }
 

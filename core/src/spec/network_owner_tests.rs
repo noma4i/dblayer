@@ -100,7 +100,7 @@ fn net_snapshot_request_carries_the_values_at_the_request() {
     assert!(twin.feed(snapshot(Peer::Outbox, 1)).is_empty(), "no value yet: the request waits");
     assert_eq!(twin.feed(online(true)), vec![rotate(), broadcast(true, 1), NetworkEffect::Snapshot { owner: Peer::Outbox, epoch: 1, online: true, online_seq: 1, saving: None }]);
     twin.feed(saving(true));
-    assert_eq!(twin.feed(snapshot(Peer::Transfer, 2)), vec![NetworkEffect::Snapshot { owner: Peer::Transfer, epoch: 2, online: true, online_seq: 1, saving: Some(true) }]);
+    assert_eq!(twin.feed(snapshot(Peer::Transfer, 2)), vec![NetworkEffect::Snapshot { owner: Peer::Transfer, epoch: 2, online: true, online_seq: 1, saving: None }]);
     assert_eq!(twin.feed(snapshot(Peer::Windows, 2)), vec![NetworkEffect::Snapshot { owner: Peer::Windows, epoch: 2, online: true, online_seq: 1, saving: Some(true) }]);
 }
 

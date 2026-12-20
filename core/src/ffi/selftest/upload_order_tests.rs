@@ -103,3 +103,21 @@ async fn xfer_reopen_discarded_batch_replays_in_every_open_order() {
     })).collect();
     for task in tasks { bound(task).await.unwrap(); }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn power_saving_allows_upload() {
+    const MOMENT: &str = r#"{"data":{"createMoment":{"__typename":"Moment","id":"m77","uuid":"u","likedByMe":false,"media":{},"createdAt":"2026-10-08T00:00:00.000Z"}}}"#;
+    let stand = Stand::new();
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("clip.mp4");
+    std::fs::write(&file, b"clip").unwrap();
+    let database = stand.open(None, &[CREATE_MOMENT]).await;
+    database.online_sink().unwrap().set_power_saving(true);
+    stand.script.data("CreateBlob", super::upload_stand::BLOB);
+    stand.script.data("CreateMoment", MOMENT);
+    let epoch = database.session_epoch();
+    let receipt = bound(database.send(clip("Moment", r#"{"text":"A"}"#, "upload_clip", &file, epoch))).await.unwrap();
+    settled(&database, "the first upload step reaches the transport", || stand.script.count("CreateBlob") == 1).await;
+    assert!(bound(database.confirmed(receipt, false)).await.is_ok(), "the receipt confirms: {:?}", stand.script.names());
+    database.close_now();
+}

@@ -449,7 +449,6 @@ fn xfer_waiting_declaration_other() {
     let mut inputs = twin.stray_results(1);
     inputs.extend([
         TransferInput::Online(Online(true)),
-        TransferInput::PowerSaving(true),
         TransferInput::SlotFreed,
         TransferInput::MutationOutcome { transfer_id: 1, cycle_id: 1, intent_removed: true, outcome: OutboxOutcome::Confirmed { revision: 1, result: None, row_id: None }, row_never_created: false },
         TransferInput::Tick { kind: crate::owners::write::transfer::TransferTick::Expire },

@@ -47,10 +47,8 @@ fn xfer_ready_start() {
     assert_eq!((out.steps().len(), out.steps()[0].0, out.shows()), (1, Some(1), vec![Shown::Uploading { progress: 0 }]));
     assert_eq!(purpose_of_steps(&out), vec![NetworkPurpose::Transfer]);
     let mut slow = Twin::offline();
-    slow.post(TransferInput::PowerSaving(true));
     let other = slow.accepted(OTHER, 2);
-    assert!(Twin::quiet(&slow.online(true)), "saving holds the start");
-    let out = slow.post(TransferInput::PowerSaving(false));
+    let out = slow.online(true);
     assert_eq!((slow.stage(other), out.steps().len()), (TransferStage::PersistingAttempt, 0));
     let out = slow.commit();
     assert_eq!((slow.stage(other), out.steps().len()), (TransferStage::Uploading, 1));
@@ -180,7 +178,7 @@ fn xfer_stray_inputs_change_nothing_in_any_steps_stage() {
     {
         let mut twin = Twin::new();
         let id = twin.uploading(KEY, 3);
-        twin.ignores(id, vec![TransferInput::Online(Online(true)), TransferInput::PowerSaving(false), TransferInput::SlotFreed]);
+        twin.ignores(id, vec![TransferInput::Online(Online(true)), TransferInput::SlotFreed]);
     }
     {
         let mut twin = Twin::new();
@@ -234,7 +232,6 @@ fn xfer_stray_inputs_change_nothing_in_any_steps_stage() {
                 TransferInput::MutationOutcome { transfer_id: id, cycle_id: 1, intent_removed: true, outcome: OutboxOutcome::Confirmed { revision: 1, result: None, row_id: None }, row_never_created: false },
                 TransferInput::SlotFreed,
                 TransferInput::Online(Online(true)),
-                TransferInput::PowerSaving(false),
             ],
         );
     }
@@ -244,8 +241,7 @@ fn xfer_stray_inputs_change_nothing_in_any_steps_stage() {
         twin.step_ok(id, 1, None);
         refuses_calls(&mut twin, KEY);
         assert!(Twin::quiet(&twin.online(false)));
-        assert!(Twin::quiet(&twin.post(TransferInput::PowerSaving(true))));
-        assert_eq!((twin.state().online, twin.state().saving, twin.stage(id)), (Some(false), true, TransferStage::PersistingPart), "the fields are updated, the state stays");
+        assert_eq!((twin.state().online, twin.stage(id)), (Some(false), TransferStage::PersistingPart), "the fields are updated, the state stays");
         twin.ignores(id, vec![TransferInput::SlotFreed]);
         let mut failing = Twin::new();
         let id = failing.persisting_failure(KEY);
@@ -335,9 +331,6 @@ fn xfer_put_timeout_cancelled() {
     assert_eq!(twin.online(false).cancels, 1, "Online(false)");
     assert_eq!(fired(&mut twin), 0);
     let (mut twin, _) = in_flight();
-    assert_eq!(twin.post(TransferInput::PowerSaving(true)).cancels, 1, "PowerSaving");
-    assert_eq!(fired(&mut twin), 0);
-    let (mut twin, _) = in_flight();
     twin.end_epoch();
     assert_eq!(fired(&mut twin), 0, "EpochEnded");
 }
@@ -384,7 +377,7 @@ fn xfer_step_tick() {
 }
 
 #[test]
-fn xfer_the_network_loss_or_saving_returns_a_running_step_to_ready() {
+fn xfer_the_network_loss_returns_a_running_step_to_ready() {
     {
         let mut twin = Twin::new();
         let id = twin.uploading(KEY, 3);
@@ -398,22 +391,9 @@ fn xfer_the_network_loss_or_saving_returns_a_running_step_to_ready() {
     }
     {
         let mut twin = Twin::new();
-        let id = twin.uploading(KEY, 3);
-        let out = twin.post(TransferInput::PowerSaving(true));
-        assert_eq!((twin.stage(id), out.cancel_steps(), out.shows()), (TransferStage::Ready, 1, vec![Shown::Queued { progress: 0 }]));
-        let out = twin.post(TransferInput::PowerSaving(false));
-        assert_eq!((twin.stage(id), out.steps().len()), (TransferStage::PersistingAttempt, 0));
-        twin.commit();
-    }
-    {
-        let mut twin = Twin::new();
         let id = twin.completing(KEY);
         let out = twin.online(false);
         assert_eq!((twin.stage(id), twin.next_step(id), out.cancel_steps(), out.shows()), (TransferStage::Ready, NextStep::Complete, 1, vec![Shown::Queued { progress: 99 }]));
-        let mut saving = Twin::new();
-        let id = saving.completing(KEY);
-        saving.post(TransferInput::PowerSaving(true));
-        assert_eq!(saving.stage(id), TransferStage::Ready);
     }
 }
 

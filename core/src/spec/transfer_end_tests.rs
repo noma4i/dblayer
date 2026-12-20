@@ -516,7 +516,6 @@ fn xfer_failed_other() {
         TransferInput::Completed { transfer_id: id, attempt_id, signed_id: None },
         TransferInput::MutationOutcome { transfer_id: id, cycle_id: 1, intent_removed: true, outcome: OutboxOutcome::Confirmed { revision: 1, result: None, row_id: None }, row_never_created: false },
         TransferInput::Online(Online(false)),
-        TransferInput::PowerSaving(true),
         TransferInput::SlotFreed,
     ]);
     twin.ignores(id, inputs);

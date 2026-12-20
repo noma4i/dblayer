@@ -140,10 +140,10 @@ fn xfer_orders_abort() {
 #[test]
 fn xfer_orders_epoch_purpose() {
     #[derive(Clone, Copy, Debug, PartialEq)]
-    enum Ev { End, Offline, Online, Slot, Retry, Power, Commit }
+    enum Ev { End, Offline, Online, Slot, Retry, Commit }
     use Ev::*;
-    let orders = orders_of(&[End, Offline, Online, Slot, Retry, Power, Commit], &[]);
-    assert_eq!(orders.len(), 5040);
+    let orders = orders_of(&[End, Offline, Online, Slot, Retry, Commit], &[]);
+    assert_eq!(orders.len(), 720);
     let steps = std::sync::atomic::AtomicUsize::new(0);
     crate::test_wait::each_in_parallel(&orders, |order| {
         let mut twin = Twin::new();
@@ -160,7 +160,6 @@ fn xfer_orders_epoch_purpose() {
                 Online => twin.online(true),
                 Slot => twin.post(TransferInput::SlotFreed),
                 Retry => twin.tick_retry(id),
-                Power => twin.post(TransferInput::PowerSaving(false)),
                 Commit => commit_if_pending(&mut twin),
             };
             if ended && *event != End {
@@ -224,10 +223,10 @@ fn xfer_orders_start_order() {
 #[test]
 fn xfer_orders_idle() {
     #[derive(Clone, Copy, Debug, PartialEq)]
-    enum Ev { Offline, Slot, Power, Expire, Retry }
+    enum Ev { Offline, Slot, Expire, Retry }
     use Ev::*;
-    let orders = orders_of(&[Offline, Slot, Power, Expire, Retry], &[]);
-    assert_eq!(orders.len(), 120);
+    let orders = orders_of(&[Offline, Slot, Expire, Retry], &[]);
+    assert_eq!(orders.len(), 24);
     for order in orders {
         let mut twin = Twin::offline();
         let id = twin.accepted(KEY, 2);
@@ -235,7 +234,6 @@ fn xfer_orders_idle() {
             let out = match event {
                 Offline => twin.online(false),
                 Slot => twin.post(TransferInput::SlotFreed),
-                Power => twin.post(TransferInput::PowerSaving(true)),
                 Expire => { twin.det.tick(Time(1)); twin.post(TransferInput::Tick { kind: TransferTick::Expire }) },
                 Retry => twin.tick_retry(id),
             };
@@ -295,10 +293,10 @@ fn xfer_orders_file_kept() {
 #[test]
 fn xfer_orders_accept_durable() {
     #[derive(Clone, Copy, Debug, PartialEq)]
-    enum Ev { CopyDone, Commit, Offline, Online, Slot, Power }
+    enum Ev { CopyDone, Commit, Offline, Online, Slot }
     use Ev::*;
-    let orders = orders_of(&[CopyDone, Commit, Offline, Online, Slot, Power], &[(CopyDone, Commit)]);
-    assert_eq!(orders.len(), 360);
+    let orders = orders_of(&[CopyDone, Commit, Offline, Online, Slot], &[(CopyDone, Commit)]);
+    assert_eq!(orders.len(), 60);
     for order in orders {
         let mut twin = Twin::offline();
         let (id, reply, _) = twin.accepting(KEY, 2);
@@ -315,7 +313,6 @@ fn xfer_orders_accept_durable() {
                 Offline => twin.online(false),
                 Online => twin.online(true),
                 Slot => twin.post(TransferInput::SlotFreed),
-                Power => twin.post(TransferInput::PowerSaving(false)),
             };
             let answers = out.replies(reply);
             assert!(written || answers.is_empty(), "{order:?} at {event:?}: the receipt waits for the write of the copy");

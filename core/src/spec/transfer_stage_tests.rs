@@ -151,8 +151,6 @@ fn xfer_stage_idle() {
     let signals = vec![
         TransferInput::Online(crate::owners::contract::Online(false)),
         TransferInput::Online(crate::owners::contract::Online(true)),
-        TransferInput::PowerSaving(true),
-        TransferInput::PowerSaving(false),
         TransferInput::SlotFreed,
         TransferInput::Tick { kind: TransferTick::Expire },
         TransferInput::RegisterOperations { declarations: Vec::new(), complete: false },
@@ -213,7 +211,6 @@ fn xfer_stage_prop_closed_lifecycle() {
                 1 if twin.stage(id) == TransferStage::Uploading => { let part = twin.t(id).confirmed_parts + 1; minted = true; twin.step_ok(id, part, Some("u1")) }
                 2 => twin.online(next(2) == 0),
                 3 if !committed => { committed = true; commit_input(&mut twin, KEY).1 }
-                4 => twin.post(TransferInput::PowerSaving(next(2) == 0)),
                 _ => continue,
             };
             completes += out.completes();

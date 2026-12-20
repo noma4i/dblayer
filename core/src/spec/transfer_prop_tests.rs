@@ -107,7 +107,7 @@ fn xfer_prop_epoch() {
     let id = twin.uploading(KEY, 3);
     twin.step_error(id, true);
     twin.end_epoch();
-    let mut outs = vec![twin.online(false), twin.online(true), twin.post(TransferInput::SlotFreed), twin.post(TransferInput::PowerSaving(false))];
+    let mut outs = vec![twin.online(false), twin.online(true), twin.post(TransferInput::SlotFreed)];
     outs.push(twin.tick_retry(id));
     outs.push(twin.post(TransferInput::Accept { epoch: EPOCH, item: Box::new(item(OTHER, 2)), reply: 7 }));
     for out in outs {

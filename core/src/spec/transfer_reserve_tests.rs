@@ -105,8 +105,8 @@ fn xfer_reserving_signals() {
     let mut twin = Twin::new();
     let (id, ..) = reserving(&mut twin);
     refuses_calls(&mut twin, KEY);
-    twin.ignores(id, vec![TransferInput::Online(Online(false)), TransferInput::Online(Online(true)), TransferInput::PowerSaving(true), TransferInput::PowerSaving(false), TransferInput::SlotFreed]);
-    assert!(twin.state().online == Some(true) && !twin.state().saving, "the fields follow the signals");
+    twin.ignores(id, vec![TransferInput::Online(Online(false)), TransferInput::Online(Online(true)), TransferInput::SlotFreed]);
+    assert!(twin.state().online == Some(true),"the fields follow the signals");
 }
 
 /// `AcceptBatch` without a transfer: a key twice in one call is a wrong call, `Invalid` with a text, no element is accepted (D-398).

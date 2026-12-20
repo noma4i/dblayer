@@ -378,7 +378,6 @@ async fn network_events_reach_the_listeners_with_the_snapshot_of_the_epoch() {
             (Peer::Rounds, NetworkEvent::Foreground(1)),
             (Peer::Session, NetworkEvent::Foreground(1)),
             (Peer::Windows, NetworkEvent::Foreground(1)),
-            (Peer::Transfer, NetworkEvent::PowerSaving { saving: true, epoch: None }),
             (Peer::Windows, NetworkEvent::PowerSaving { saving: true, epoch: None }),
             (Peer::Rounds, NetworkEvent::Foreground(2)),
             (Peer::Session, NetworkEvent::Foreground(2)),
