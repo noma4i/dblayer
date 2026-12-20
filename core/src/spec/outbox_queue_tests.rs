@@ -196,7 +196,9 @@ fn out_waits_for_the_first_online_value() {
     let id = twin.submit("r", Policy::Rollback, false);
     let committed = twin.committed(id);
     assert_eq!((sends(&committed), twin.pauses.len()), (0, 0), "no value yet: nothing goes out and no retry is scheduled: {committed:?}");
-    let online = twin.post(OutboxInput::Online(Online(true)));
+    let blocked = twin.post(OutboxInput::Access { physical: true, ordinary: false });
+    assert_eq!((sends(&blocked), twin.pauses.len()), (0, 0), "the physical path alone sends no ordinary operation and schedules no retry: {blocked:?}");
+    let online = twin.post(OutboxInput::Access { physical: true, ordinary: true });
     assert_eq!(sent_ids(&online), vec![id], "{online:?}");
 }
 

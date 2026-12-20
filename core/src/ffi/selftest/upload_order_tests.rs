@@ -121,3 +121,29 @@ async fn power_saving_allows_upload() {
     assert!(bound(database.confirmed(receipt, false)).await.is_ok(), "the receipt confirms: {:?}", stand.script.names());
     database.close_now();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn uid_access_single_upload() {
+    const MOMENT: &str = r#"{"data":{"createMoment":{"__typename":"Moment","id":"m77","uuid":"u","likedByMe":false,"media":{},"createdAt":"2026-10-08T00:00:00.000Z"}}}"#;
+    let stand = Stand::new();
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("clip.mp4");
+    std::fs::write(&file, b"clip").unwrap();
+    let database = stand.open(None, &[CREATE_MOMENT]).await;
+    let path = crate::ffi::NetworkPath { online: true, kind: crate::ffi::NetworkKind::Wifi, network: 1 };
+    database.online_sink().unwrap().set_access_path(path, false);
+    stand.script.data("CreateBlob", super::upload_stand::BLOB);
+    stand.script.data("CreateMoment", MOMENT);
+    let epoch = database.session_epoch();
+    let receipt = bound(database.send(clip("Moment", r#"{"text":"A"}"#, "upload_clip", &file, epoch))).await.unwrap();
+    bound(crate::ffi::settled(&database)).await.unwrap();
+    assert_eq!(stand.script.count("CreateBlob"), 1, "the upload step goes out under a blocked UID: {:?}", stand.script.names());
+    assert_eq!(stand.puts.seen.lock().unwrap().len(), 1, "the file goes out under a blocked UID: {:?}", stand.script.names());
+    assert_eq!(stand.script.count("CreateMoment"), 1, "the final mutation goes out under a blocked UID: {:?}", stand.script.names());
+    assert_eq!(stand.script.purposes("CreateMoment").last(), Some(&crate::transport::NetworkPurpose::Transfer));
+    assert!(bound(database.confirmed(receipt, false)).await.is_ok(), "the receipt confirms: {:?}", stand.script.names());
+    database.online_sink().unwrap().set_access_path(path, true);
+    bound(crate::ffi::settled(&database)).await.unwrap();
+    assert_eq!((stand.script.count("CreateBlob"), stand.puts.seen.lock().unwrap().len(), stand.script.count("CreateMoment")), (1, 1, 1), "restoring access repeats nothing: {:?}", stand.script.names());
+    database.close_now();
+}

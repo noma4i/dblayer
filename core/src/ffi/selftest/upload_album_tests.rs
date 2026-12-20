@@ -254,3 +254,31 @@ async fn xfer_batch_progress_weighs_the_files_by_their_copies() {
     assert_eq!(shares(&reopened), weighed, "the share of the batch after a restart");
     reopened.close_now();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn uid_access_batch_upload() {
+    let stand = Stand::new();
+    let database = stand.open(None, &ALBUM_OPERATIONS).await;
+    let path = crate::ffi::NetworkPath { online: true, kind: crate::ffi::NetworkKind::Wifi, network: 1 };
+    database.online_sink().unwrap().set_access_path(path, true);
+    let directory = tempfile::tempdir().unwrap();
+    let files = album_files(directory.path(), &["0.jpg", "1.jpg"], "image");
+    for index in 0..2 { stand.script.data("CreateBlob", &blob(index)); }
+    stand.script.data("CreateAssets", &assets(&[("a0", "key-0", 0), ("a1", "key-1", 1)]));
+    let held = stand.puts.hold_next();
+    let receipt = upload_batch(&database, items(&[&files[0], &files[1]], &["key-0", "key-1"], 2)).await;
+    held.entered().await;
+    database.online_sink().unwrap().set_access_path(path, false);
+    bound(crate::ffi::owners_drained(&database)).await.unwrap();
+    held.release();
+    bound(crate::ffi::settled(&database)).await.unwrap();
+    assert_eq!(stand.script.count("CreateBlob"), 2, "calls {:?}", stand.script.names());
+    assert_eq!(stand.puts.seen.lock().unwrap().len(), 2, "calls {:?}", stand.script.names());
+    assert_eq!(stand.script.count("CreateAssets"), 1, "the final mutation goes out under a blocked UID: {:?}", stand.script.names());
+    assert_eq!(stand.script.purposes("CreateAssets").last(), Some(&NetworkPurpose::Transfer));
+    assert_eq!(outcomes(&database, &receipt).await, ["confirmed a0", "confirmed a1"]);
+    database.online_sink().unwrap().set_access_path(path, true);
+    bound(crate::ffi::settled(&database)).await.unwrap();
+    assert_eq!((stand.script.count("CreateBlob"), stand.puts.seen.lock().unwrap().len(), stand.script.count("CreateAssets")), (2, 2, 1), "restoring access repeats nothing: {:?}", stand.script.names());
+    database.close_now();
+}
