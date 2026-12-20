@@ -99,7 +99,7 @@ impl WindowIo {
         let flights = self.flights.clone();
         spawn_on(&self.handle, crate::runtime::counted(launch, async move {
             let _watch = back.watch(request_task(request, attempt));
-            gate.paused().await;
+            gate.paused(Some(crate::runtime::Hold::Epoch(epoch))).await;
             #[cfg(test)]
             let _flight = flights.as_ref().map(super::ports::InFlight::start);
             let outcome = tokio::select! {

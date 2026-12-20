@@ -356,6 +356,7 @@ impl EffectRunner<SessionCalls> for SessionRunner {
                 let watch = back.watch(crate::owners::session::http_id(attempt_id));
                 let launch = self.wiring.handle.launch();
                 let gate = self.wiring.gate.clone();
+                let hold = request_hold(pending.class, pending.epoch);
                 let reason = if !gate.watching_requests() || self.requested.insert(request_id) { crate::transport::RequestReason::Send } else { crate::transport::RequestReason::Retry };
                 let task = crate::task::spawn_on(&self.executor, crate::runtime::counted(Some(launch), async move {
                     let _watch = watch;
@@ -366,9 +367,9 @@ impl EffectRunner<SessionCalls> for SessionRunner {
                     };
                     let author = author_kind(&pending);
                     let send = |correction: Option<crate::transport::encrypted::ClockSample>, attempt: u64| exchange.send_once(crate::transport::encrypted::SendOnce { credential: credential.as_deref(), request_id: &wire, response_key: &key, sequence, path: &pending.path, body: &body, purpose, wire: crate::transport::WireIds::new(author, request_id, attempt), correction });
-                    let mut sent = crate::runtime::send_in_cut(&gate, cut, || { gate.note(|| crate::transport::RequestRecord { operation: body["operationName"].as_str().unwrap_or_default().to_string(), variables_json: body["variables"].to_string(), reason }); send(None, attempt_id) }).await;
+                    let mut sent = crate::runtime::send_in_cut_held(&gate, (cut, hold), || { gate.note(|| crate::transport::RequestRecord { operation: body["operationName"].as_str().unwrap_or_default().to_string(), variables_json: body["variables"].to_string(), reason }); send(None, attempt_id) }).await;
                     if let Ok(Ok(crate::transport::encrypted::Sent::Marked(marked))) = sent {
-                        sent = crate::runtime::send_in_cut(&gate, cut, || send(Some(marked), crate::transport::WireIds::next_attempt())).await;
+                        sent = crate::runtime::send_in_cut_held(&gate, (cut, hold), || send(Some(marked), crate::transport::WireIds::next_attempt())).await;
                     }
                     let sent = sent.map(|result| result.and_then(crate::transport::encrypted::Sent::settled));
                     if credential.is_some() {
@@ -376,8 +377,12 @@ impl EffectRunner<SessionCalls> for SessionRunner {
                         if let Some(reason) = refusal.and_then(|input| crate::transport::answer_kind::request_refusal(input, admitted_pending)) { gate.report_refusal(pending.epoch, reason); }
                     }
                     match &sent {
-                        Ok(Ok(answer)) => gate.note_rate_limit(&answer.body.to_string()),
-                        Ok(Err(TransportError::Session { detail, .. })) => gate.note_rate_limit(detail),
+                        Ok(Ok(answer)) if crate::transport::rate_limit_pause(&answer.body).is_some() => {
+                            let consumed = sequence.is_some() && answer.sequence == sequence;
+                            let challenge = consumed && exchange.authentication_action(&pending.path) == Some(crate::owners::session::AuthenticationAction::Challenge);
+                            if let Some(hold) = refusal_hold(pending.class, pending.epoch, (challenge, consumed)) { gate.note_rate_limit(hold, &answer.body.to_string()); }
+                        }
+                        Ok(Err(TransportError::Session { detail, .. })) => if let Some(hold) = refusal_hold(pending.class, pending.epoch, (false, false)) { gate.note_rate_limit(hold, detail); },
                         _ => {}
                     }
                     back.reply(EpochStamp::Control, match sent {
@@ -418,6 +423,25 @@ impl EffectRunner<SessionCalls> for SessionRunner {
             SessionEffect::Withdrawn { epoch, op_id, req_id, transfer, withdrawn } => self.wiring.to_outbox(crate::owners::write::outbox::OutboxInput::Withdrawn { epoch, op_id, req_id, transfer, withdrawn }),
             SessionEffect::Drained(drained) => self.wiring.to_lifecycle(LifecycleInput::Drained(drained)),
         }
+    }
+}
+
+/// D-479: the pause a request of `class` waits behind: a first sign-in waits for the start pause, a sessionless call for none, any other call for the pause of its epoch.
+fn request_hold(class: OperationClass, epoch: crate::runtime::Epoch) -> Option<crate::runtime::Hold> {
+    use crate::runtime::Hold;
+    match class {
+        OperationClass::Sessionless => None,
+        OperationClass::Login => Some(Hold::Start),
+        OperationClass::Authenticated | OperationClass::Logout => Some(Hold::Epoch(epoch)),
+    }
+}
+
+/// D-479: the pause a sealed refusal sets. An unconsumed first sign-in sets the start pause, a challenge with its own sequence consumed and a sessionless call set none, any other call, a confirmation included, sets the pause of its epoch.
+fn refusal_hold(class: OperationClass, epoch: crate::runtime::Epoch, (challenge, consumed): (bool, bool)) -> Option<crate::runtime::Hold> {
+    match class {
+        OperationClass::Login if consumed => None,
+        OperationClass::Authenticated | OperationClass::Logout if challenge => None,
+        _ => request_hold(class, epoch),
     }
 }
 

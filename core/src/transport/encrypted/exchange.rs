@@ -224,6 +224,10 @@ impl Exchange {
         self.config.endpoints.session_operations.values().filter_map(|operation| operation.class.action().map(|action| (operation.path.clone(), action))).collect()
     }
 
+    pub(crate) fn authentication_action(&self, path: &str) -> Option<AuthenticationAction> {
+        self.config.endpoints.session_operations.values().find(|operation| operation.path == path).and_then(|operation| operation.class.action())
+    }
+
     /// The declared session operations and `logout`, as the owner Session takes them.
     pub(crate) fn session_operations(&self) -> Vec<crate::owners::session::SessionOperation> {
         use crate::owners::session::OperationClass;

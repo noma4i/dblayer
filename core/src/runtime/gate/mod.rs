@@ -32,8 +32,8 @@ pub struct EpochGate {
     /// The open streams of `requests`: with 0 the gate records nothing.
     watching: AtomicU64,
     refusals: Mutex<RefusalReaders>,
-    /// The time before which no request leaves: the `retryAfter` of the last sealed `RATE_LIMITED` answer.
-    pause: Mutex<Option<Duration>>,
+    /// The deadlines of the sealed `RATE_LIMITED` answers, one per scope.
+    pause: Mutex<Pauses>,
     /// Test builds record every request that reaches the network after `shutdown`; the gate fails the test that sent it when it is dropped.
     #[cfg(test)]
     recorder: recorder::Recorder,
@@ -66,6 +66,19 @@ mod recorder {
     }
 }
 
+/// What a request waits behind: the pause of its epoch, or the pause of a refused first sign-in that holds the creation of a session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Hold {
+    Epoch(Epoch),
+    Start,
+}
+
+#[derive(Default)]
+struct Pauses {
+    epoch: Option<(Epoch, Duration)>,
+    start: Option<Duration>,
+}
+
 #[derive(Clone, Copy)]
 enum Admit {
     Epoch(Epoch),
@@ -73,7 +86,7 @@ enum Admit {
 }
 
 impl Default for EpochGate {
-    fn default() -> Self { Self { state: AtomicU64::new(CLOSED), transport: OnceLock::new(), revoked: OnceLock::new(), clock: OnceLock::new(), requests: OnceLock::new(), watching: AtomicU64::new(0), refusals: Mutex::new(RefusalReaders::default()), pause: Mutex::new(None), #[cfg(test)] recorder: recorder::Recorder::default() } }
+    fn default() -> Self { Self { state: AtomicU64::new(CLOSED), transport: OnceLock::new(), revoked: OnceLock::new(), clock: OnceLock::new(), requests: OnceLock::new(), watching: AtomicU64::new(0), refusals: Mutex::new(RefusalReaders::default()), pause: Mutex::new(Pauses::default()), #[cfg(test)] recorder: recorder::Recorder::default() } }
 }
 
 fn epoch_of(state: u64) -> u64 { state >> EPOCH_SHIFT }
@@ -139,22 +152,33 @@ impl EpochGate {
 
     pub(crate) fn attach_clock(&self, clock: Arc<dyn Clock>) { let _ = self.clock.set(clock); }
 
-    /// A sealed `RATE_LIMITED` body with `retryAfter` N >= 1 holds every request of the gate until now + N s; the later deadline wins.
-    pub(crate) fn note_rate_limit(&self, body: &str) {
+    /// A sealed `RATE_LIMITED` body with `retryAfter` N >= 1 holds the requests of `hold` until now + N s; the later deadline of the scope wins. An answer for an epoch that ended sets nothing, and a new epoch never inherits the deadline of the old one.
+    pub(crate) fn note_rate_limit(&self, hold: Hold, body: &str) {
         let Some(clock) = self.clock.get() else { return };
         let Ok(body) = serde_json::from_str::<serde_json::Value>(body) else { return };
         let Some(after) = crate::transport::rate_limit_pause(&body) else { return };
         let deadline = clock.now().saturating_add(Duration::from_secs(after));
-        let mut pause = crate::lock::lock(&self.pause);
-        *pause = Some(pause.map_or(deadline, |held| held.max(deadline)));
+        let mut pauses = crate::lock::lock(&self.pause);
+        if matches!(hold, Hold::Epoch(epoch) if !self.admits(epoch)) { return; }
+        match hold {
+            Hold::Start => pauses.start = Some(pauses.start.map_or(deadline, |held| held.max(deadline))),
+            Hold::Epoch(epoch) => pauses.epoch = Some((epoch, pauses.epoch.filter(|(held, _)| *held == epoch).map_or(deadline, |(_, held)| held.max(deadline)))),
+        }
     }
 
-    /// Waits until the pause of a sealed `RATE_LIMITED` ends: a request that waits here is not on the way yet.
-    pub(crate) async fn paused(&self) {
-        let Some(clock) = self.clock.get() else { return };
+    fn deadline(&self, hold: Hold) -> Option<Duration> {
+        let pauses = crate::lock::lock(&self.pause);
+        match hold {
+            Hold::Start => pauses.start,
+            Hold::Epoch(epoch) => pauses.epoch.filter(|(held, _)| *held == epoch).map(|(_, deadline)| deadline),
+        }
+    }
+
+    /// Waits until the pause of `hold` ends: a request that waits here is not on the way yet. `None` waits for nothing.
+    pub(crate) async fn paused(&self, hold: Option<Hold>) {
+        let (Some(clock), Some(hold)) = (self.clock.get(), hold) else { return };
         loop {
-            let deadline = *crate::lock::lock(&self.pause);
-            match deadline { Some(deadline) if clock.now() < deadline => clock.sleep_until(deadline).await, _ => return }
+            match self.deadline(hold) { Some(deadline) if clock.now() < deadline => clock.sleep_until(deadline).await, _ => return }
         }
     }
 
@@ -176,7 +200,7 @@ impl EpochGate {
 
     /// A request to the network of `epoch` (`None` belongs to no epoch): the epoch check, the borrow of the transport, the call and the first poll of its future run in one synchronous stretch, a closed gate ends the request as `Interrupted` without a transport to call. The borrow lasts as long as the call.
     pub async fn query(&self, epoch: Option<Epoch>, mut request: GraphQLRequest) -> Result<Response, TransportError> {
-        self.paused().await;
+        self.paused(epoch.map(Hold::Epoch)).await;
         let transport = self.lend(epoch, Some(&mut request.variables))?;
         request.epoch = epoch;
         self.note_graphql(&request);
@@ -184,7 +208,7 @@ impl EpochGate {
     }
 
     pub async fn mutate(&self, epoch: Option<Epoch>, mut request: GraphQLRequest) -> Result<Response, TransportError> {
-        self.paused().await;
+        self.paused(epoch.map(Hold::Epoch)).await;
         let transport = self.lend(epoch, Some(&mut request.variables))?;
         self.note_graphql(&request);
         self.answer(epoch, transport.mutate(request).await).await
@@ -199,7 +223,7 @@ impl EpochGate {
     }
 
     async fn answer(&self, epoch: Option<Epoch>, result: Result<Response, TransportError>) -> Result<Response, TransportError> {
-        if let Err(TransportError::Session { code: crate::transport::SessionCode::RateLimited, detail }) = &result { self.note_rate_limit(detail); }
+        if let (Some(epoch), Err(TransportError::Session { code: crate::transport::SessionCode::RateLimited, detail })) = (epoch, &result) { self.note_rate_limit(Hold::Epoch(epoch), detail); }
         match (epoch, result) {
             (Some(epoch), Err(TransportError::Session { code: crate::transport::SessionCode::SessionEnded, detail })) => Err(self.server_ended(epoch, detail).await),
             (_, result) => result,
@@ -207,7 +231,7 @@ impl EpochGate {
     }
 
     pub async fn put(&self, epoch: Option<Epoch>, request: PutRequest) -> Result<PutReply, TransportError> {
-        self.paused().await;
+        self.paused(epoch.map(Hold::Epoch)).await;
         let transport = self.lend(epoch, None)?;
         self.note(|| RequestRecord { operation: "put".into(), variables_json: serde_json::json!({ "operation": request.identity.operation_id, "item": request.identity.item_id }).to_string(), reason: request.reason });
         transport.put(request).await
@@ -251,7 +275,7 @@ impl EpochGate {
 
 /// A request to the network of `epoch`: the gate check, the call of the transport method and the first poll of its future run in one synchronous stretch, a closed gate ends the request as `Interrupted` without calling the transport. `None` is a step that belongs to no epoch.
 pub async fn send_in_epoch<T, F: Future<Output = Result<T, TransportError>>>(gate: &EpochGate, epoch: Option<Epoch>, request: impl FnOnce() -> F) -> Result<T, TransportError> {
-    gate.paused().await;
+    gate.paused(epoch.map(Hold::Epoch)).await;
     if epoch.is_some_and(|epoch| !gate.admits(epoch)) {
         return Err(TransportError::Interrupted("the epoch ended before the request was sent".into()));
     }
@@ -261,7 +285,13 @@ pub async fn send_in_epoch<T, F: Future<Output = Result<T, TransportError>>>(gat
 }
 
 pub async fn send_in_cut<T, F: Future<Output = Result<T, TransportError>>>(gate: &EpochGate, cut: u64, request: impl FnOnce() -> F) -> Result<Result<T, TransportError>, GateClosed> {
-    gate.paused().await;
+    let hold = Hold::Epoch(epoch_of(gate.state.load(Ordering::SeqCst)));
+    send_in_cut_held(gate, (cut, Some(hold)), request).await
+}
+
+/// `send_in_cut` that waits behind `hold`: the first sign-in waits for the start pause, a sessionless call for none.
+pub(crate) async fn send_in_cut_held<T, F: Future<Output = Result<T, TransportError>>>(gate: &EpochGate, (cut, hold): (u64, Option<Hold>), request: impl FnOnce() -> F) -> Result<Result<T, TransportError>, GateClosed> {
+    gate.paused(hold).await;
     if !gate.accepts(Admit::Cut(cut)) { return Err(GateClosed); }
     #[cfg(test)]
     gate.recorder.sent("send_in_cut");

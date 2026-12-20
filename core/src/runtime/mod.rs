@@ -36,6 +36,7 @@ pub(crate) use test_clock::TestClock;
 pub use det::{wake_pumps, Choice, DetScheduler, Lane, TraceEntry};
 pub use flights::{Flights, Running};
 pub use gate::{send_in_cut, send_in_epoch, EpochGate};
+pub(crate) use gate::{send_in_cut_held, Hold};
 pub use open_slot::{OpenLease, OpenSlot};
 pub use order::{polling_place, CallOrder, DropPlace, Place};
 pub use held_ids::HeldIds;
