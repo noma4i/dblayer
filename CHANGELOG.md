@@ -14,6 +14,7 @@
 - Restore queued uploads of an older database under their full row id and action.
 - Scope a rate limit pause to its session or to a refused first sign-in.
 - Start uploads in Low Power Mode and Battery saver.
+- Finish uploads and their final mutation while Android restricts ordinary requests.
 - Return the answer of a cancelled authentication call from the interrupted answer once.
 - Return only the latest interrupted session call answer after consecutive interrupted calls.
 - Withdraw a cancelled session call that has not made its first request.
