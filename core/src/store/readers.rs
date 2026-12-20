@@ -14,9 +14,14 @@ impl super::Store {
 
 /// The id a row has in the snapshot of `reader`: a temporary id whose `create` landed gives the real one.
 pub(crate) fn resolve_in(reader: &super::Reader<'_>, model: &str, row: &crate::identity::RowId) -> Result<crate::identity::RowId, StoreError> {
-    if !row.is_temp() { return Ok(row.clone()); }
-    let real: Option<String> = reader.connection().query_row(include_str!("sql/ddl/read_row_alias.sql"), rusqlite::params![model, row.as_str()], |entry| entry.get(0)).optional()?;
+    let real = stored_alias(reader.connection(), model, row.as_str())?;
     real.map(|real| crate::identity::RowId::new(&real).map_err(|error| StoreError::Constraint(error.to_string()))).unwrap_or_else(|| Ok(row.clone()))
+}
+
+/// The stored real id of an issued temporary id whose `create` landed; `None` for any other text or an id without a real one.
+pub(super) fn stored_alias(connection: &Connection, model: &str, text: &str) -> rusqlite::Result<Option<String>> {
+    if !crate::identity::is_temp_id(text) { return Ok(None); }
+    connection.prepare_cached(include_str!("sql/ddl/read_row_alias.sql"))?.query_row(rusqlite::params![model, text], |entry| entry.get(0)).optional()
 }
 
 #[cfg(test)]

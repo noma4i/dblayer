@@ -220,3 +220,38 @@ fn store_boot_upload_identity_split_row_id() {
     identities(1);
     identities(2);
 }
+
+/// P-DATA-23, D-216: a transfer, its parts and the abort debts saved under a temporary id whose row landed reopen under the real id with its colon; the transfer of the row `temp:child` and its debt stay.
+#[test]
+fn store_boot_upload_keys_follow_the_landed_row_id() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("alias.sqlite");
+    let specs = [super::fixtures::messages_spec(), super::fixtures::items_spec()];
+    let temp = crate::identity::RowId::generate_temp(None).as_str().to_string();
+    let neighbor = format!("{temp}:child");
+    {
+        let store = crate::store::Store::open(&path, std::sync::Arc::new(crate::runtime::SystemClock)).unwrap();
+        store.boot(&specs).unwrap();
+        put_split_upload(&store, &temp, "upload", 11, &[(1, "own-etag")]);
+        put_split_upload(&store, &neighbor, "upload", 12, &[(1, "neighbor-etag")]);
+        let inner = store.lock();
+        inner.connection.execute("INSERT INTO row_alias (model, temp, real) VALUES ('messages', ?1, 'm:1')", [&temp]).unwrap();
+        inner.connection.execute("INSERT INTO upload_orphan (upload_id, key) VALUES ('orphan-own', ?1), ('orphan-lone', ?2), ('orphan-neighbor', ?3)", [format!("messages:{temp}:upload"), format!("messages:{temp}:update_photo"), format!("messages:{neighbor}:upload")]).unwrap();
+    }
+    let expected_identities = vec![
+        ("m:1".to_string(), "upload".to_string(), 11, vec![(1, "own-etag".to_string())]),
+        (neighbor.clone(), "upload".to_string(), 12, vec![(1, "neighbor-etag".to_string())]),
+    ];
+    let expected_orphans = vec![
+        ("orphan-lone".to_string(), "messages:m:1:update_photo".to_string()),
+        ("orphan-neighbor".to_string(), format!("messages:{neighbor}:upload")),
+        ("orphan-own".to_string(), "messages:m:1:upload".to_string()),
+    ];
+    for round in 1..=2 {
+        let store = crate::store::Store::open(&path, std::sync::Arc::new(crate::runtime::SystemClock)).unwrap();
+        store.boot(&specs).unwrap();
+        let identities = stored_identities(&store);
+        let orphans: Vec<(String, String)> = store.lock().connection.prepare("SELECT upload_id, key FROM upload_orphan ORDER BY upload_id").unwrap().query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+        assert_eq!((identities, orphans), (expected_identities.clone(), expected_orphans.clone()), "boot {round}");
+    }
+}

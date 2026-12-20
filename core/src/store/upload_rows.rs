@@ -286,19 +286,29 @@ pub(crate) fn transfer_key(model: &str, id: &str, action: &str) -> String {
     format!("{model}:{id}:{action}")
 }
 
-/// D-216: a transfer stored with a suffix of the row id at the start of its action moves with its parts to the full row id and the action, in one transaction. A transfer that owns the target key stays as it is.
-pub(super) fn normalize_split_uploads(connection: &rusqlite::Connection) -> rusqlite::Result<()> {
-    let split: Vec<[String; 3]> = connection.prepare(include_str!("sql/boot/read_split_uploads.sql"))?.query_map([], |row| Ok([row.get(0)?, row.get(1)?, row.get(2)?]))?.collect::<rusqlite::Result<_>>()?;
-    if split.is_empty() {
+/// D-216, P-DATA-23: a transfer stored with a suffix of the row id at the start of its action, or under a temporary id whose `create` landed, moves with its parts to the full (real) row id and the action; so do the keys of `upload_orphan`. One transaction. A transfer that owns the target key stays as it is.
+pub(super) fn normalize_upload_keys(connection: &rusqlite::Connection) -> rusqlite::Result<()> {
+    let candidates: Vec<[String; 3]> = connection.prepare(include_str!("sql/boot/read_upload_candidates.sql"))?.query_map([crate::identity::TEMP_ID_PREFIX], |row| Ok([row.get(0)?, row.get(1)?, row.get(2)?]))?.collect::<rusqlite::Result<_>>()?;
+    let orphans: Vec<[String; 2]> = connection.prepare(include_str!("sql/restore_read/read_restore_select_upload_orphan.sql"))?.query_map([], |row| Ok([row.get(0)?, row.get(1)?]))?.collect::<rusqlite::Result<_>>()?;
+    if candidates.is_empty() && orphans.is_empty() {
         return Ok(());
     }
     let transaction = connection.unchecked_transaction()?;
-    for [model, row_id, action] in &split {
+    for [model, row_id, action] in &candidates {
         let key = transfer_key(model, row_id, action);
         let Some(parsed) = TransferKey::parse(&key) else { continue };
-        let moved = transaction.execute(include_str!("sql/boot/move_upload_id.sql"), rusqlite::params![model, row_id, action, parsed.row_id, parsed.action])?;
+        let real = super::readers::stored_alias(&transaction, model, parsed.row_id)?;
+        let target = real.as_deref().unwrap_or(parsed.row_id);
+        if (target, parsed.action) == (row_id.as_str(), action.as_str()) { continue }
+        let moved = transaction.execute(include_str!("sql/boot/move_upload_id.sql"), rusqlite::params![model, row_id, action, target, parsed.action])?;
         if moved == 1 {
-            transaction.execute(include_str!("sql/boot/move_upload_parts.sql"), rusqlite::params![model, row_id, action, parsed.row_id, parsed.action])?;
+            transaction.execute(include_str!("sql/boot/move_upload_parts.sql"), rusqlite::params![model, row_id, action, target, parsed.action])?;
+        }
+    }
+    for [upload_id, key] in &orphans {
+        let Some(parsed) = TransferKey::parse(key) else { continue };
+        if let Some(real) = super::readers::stored_alias(&transaction, parsed.model, parsed.row_id)?.filter(|real| real != parsed.row_id) {
+            transaction.execute(include_str!("sql/boot/move_upload_orphan.sql"), rusqlite::params![upload_id, key, transfer_key(parsed.model, &real, parsed.action)])?;
         }
     }
     transaction.commit()

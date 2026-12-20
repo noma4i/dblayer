@@ -10,6 +10,7 @@
 
 - Keep the full row id, including colons, in upload calls and after a restart.
 - Keep uploads on the server row when an event replaces a temporary row.
+- Reopen saved uploads and pending multipart aborts under the server row id.
 - Restore queued uploads of an older database under their full row id and action.
 - Scope a rate limit pause to its session or to a refused first sign-in.
 - Start uploads in Low Power Mode and Battery saver.
