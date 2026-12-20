@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 6.60.0 - 2026-12-21
 
 ### Added
 
@@ -8,6 +8,7 @@
 
 ### Fixed
 
+- Retry or discard a singleton upload by its current row id.
 - Keep the full row id, including colons, in upload calls and after a restart.
 - Keep uploads on the server row when an event replaces a temporary row.
 - Reopen saved uploads and pending multipart aborts under the server row id.
