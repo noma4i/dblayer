@@ -186,7 +186,7 @@ Only `logout` is a name the library reserves. The other names in the table, `otp
 | `noCredential`                                                                               | the call needs a session and the database has none                                | kept                                                         |
 | `other`                                                                                      | any other `error` value, the text is in `detail`                                  | kept                                                         |
 
-A sealed `RATE_LIMITED` answer with `retryAfter` of N seconds ends its request at once. No request of the session leaves before N seconds pass, the cable open included. A later `retryAfter` inside the pause moves the end of the pause.
+A sealed `RATE_LIMITED` answer with `retryAfter` of N seconds ends its request at once and is never resent automatically. The pause covers one scope. An ordinary call holds the requests of its session for N seconds, the cable open included, and a later `retryAfter` inside the pause moves its end. A first sign-in refused before its sequence is used holds the next sign-in for N seconds. A refused challenge whose sequence is used and a call without a session set no pause, so the confirmation of the same registration leaves at once. A session reset or an end of the session drops the pause of that session, and the next account never inherits it.
 
 ### Ending a session
 
