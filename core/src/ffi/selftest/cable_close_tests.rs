@@ -84,6 +84,24 @@ async fn sealed_rate_limit_holds_the_session_requests_until_retry_after() {
     rig.database.close_now();
 }
 
+/// D-479 (3): a session reset ends the pause of the rate limit, so the login of the next account leaves at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn registration_rate_limit_ends_at_reset() {
+    let rig = Rig::encrypted().await;
+    rig.login_ios("A").await;
+    let epoch = rig.database.session_epoch();
+    rig.world.fail_next("Thread", super::rig_tests::Fault::Answer(json!({"error": "RATE_LIMITED", "retryAfter": 30})));
+    let refused = bound(rig.database.load(epoch, "Message".into(), "thread".into(), json!({"chatId": "c1"}).to_string())).await;
+    assert!(matches!(refused, Err(crate::ffi::DbError::Session { code: crate::ffi::SessionCode::RateLimited, .. })), "typed refusal: {refused:?}");
+    bound(rig.database.session_reset()).await.unwrap();
+    let reset = rig.world.hits();
+    let login = { let database = rig.database.clone(); rig.spawn(async move { database.session_call("login_link".into(), json!({"account": "B"}).to_string()).await }) };
+    rig.settle().await;
+    assert_eq!(rig.world.hits() - reset, 1, "the login left before the pause of the old session ended");
+    bound(login).await.unwrap().expect("the login after the reset is answered");
+    rig.database.close_now();
+}
+
 /// A singleton `Viewer` whose `registered` field opens the cable (`cable_when`), read by `ViewerMe`.
 fn viewer_gate(models: &mut serde_json::Value) {
     use crate::schema::{FieldSpec, ModelSpec, RelationSpec, RemoteShape};

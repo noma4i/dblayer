@@ -40,6 +40,8 @@ struct ServerState {
     signed: bool,
     challenge: Option<String>,
     forbidden: bool,
+    rate_limited_registration: bool,
+    refused_first_sign_in: usize,
     status: Option<u16>,
     hits: usize,
     calls: BTreeMap<String, usize>,
@@ -73,7 +75,27 @@ impl FakeHttp for Server {
             if let Some(status) = state.status {
                 return Ok(EncryptedReply { status, body: String::new() });
             }
-            if path.ends_with("logout") {
+            if state.rate_limited_registration {
+                let credential = request["credential"].as_str().unwrap().to_string();
+                match path.as_str() {
+                    "/api/auth/start" => {
+                        assert_eq!(request["sequence"], 1);
+                        state.challenge = Some(credential);
+                        json!({"sent":true})
+                    },
+                    "/api/auth/otp" => {
+                        assert_eq!((request["sequence"].as_i64(), state.challenge.as_deref()), (Some(2), Some(credential.as_str())));
+                        json!({"error":"RATE_LIMITED","retryAfter":30})
+                    },
+                    "/api/auth/login_link" => {
+                        assert_eq!((request["sequence"].as_i64(), state.challenge.as_deref()), (Some(3), Some(credential.as_str())));
+                        state.account = "confirmed".into();
+                        state.signed = true;
+                        json!({"sessionId":state.account})
+                    },
+                    other => panic!("unexpected path {other}"),
+                }
+            } else if path.ends_with("logout") {
                 state.signed = false;
                 json!({"revoked":true})
             } else if path == "/api/auth/otp" {
@@ -88,6 +110,9 @@ impl FakeHttp for Server {
                 state.account = "confirmed".into();
                 state.signed = true;
                 json!({"sessionId":state.account})
+            } else if path == "/api/auth/login_link" && state.refused_first_sign_in > 0 {
+                state.refused_first_sign_in -= 1;
+                json!({"error":"RATE_LIMITED","retryAfter":30})
             } else if path == "/api/auth/login_link" {
                 state.account = request["body"]["account"].as_str().unwrap().into();
                 state.signed = true;
@@ -118,7 +143,7 @@ impl FakeHttp for Server {
             pause.entered.notify_one();
             pause.release.acquire().await.unwrap().forget();
         }
-        let sequence = if request["body"]["operationName"] == "RecordEvent" && answer["error"] == "UNAUTHENTICATED" { None } else { request["sequence"].as_i64() };
+        let sequence = if request["body"]["operationName"] == "RecordEvent" && answer["error"] == "UNAUTHENTICATED" || answer["error"] == "RATE_LIMITED" && request["sequence"] == 1 { None } else { request["sequence"].as_i64() };
         Ok(EncryptedReply { status: 200, body: seal_response(&request, sequence, answer) })
     }
 }
@@ -221,6 +246,58 @@ async fn interrupt_auth(database: &Arc<Database>, server: &Server, operation: &'
     assert!(within(waiting).await.unwrap_err().is_cancelled());
     within(crate::ffi::owners_drained(database)).await.unwrap();
     pause
+}
+
+/// D-479: a rate limited challenge does not hold the confirmation of the same registration.
+#[tokio::test(flavor = "multi_thread")]
+async fn registration_rate_limit_allows_confirmation() {
+    use crate::ffi::{SessionCode, SessionStanding};
+    use crate::transport::EncryptedOperationClass;
+
+    let server = Arc::new(Server::default());
+    server.state.lock().unwrap().rate_limited_registration = true;
+    let mut config = crate::transport::encrypted::tests::protocol_tests::config();
+    for (name, path, class) in [("start", "/api/auth/start", EncryptedOperationClass::AuthenticationChallenge), ("otp", "/api/auth/otp", EncryptedOperationClass::AuthenticationChallenge), ("login_link", "/api/auth/login_link", EncryptedOperationClass::AuthenticationConfirmation)] {
+        config.endpoints.session_operations.insert(name.into(), EncryptedSessionOperation { path: path.into(), class });
+    }
+    let ports = crate::ffi::OpenPorts { partial_operations: true, transport: Some(Arc::new(super::encrypted_tests::SubscriptionsOnly)), encrypted: Some(config), credentials: Some(Arc::new(super::session_guards_tests::WatchedHeld::default())), http: Some(server.clone()), endpoint: Some(crate::ffi::FAKE_ENDPOINT.into()), ..Default::default() };
+    let database = within(OpenDatabase::new().open_with_clock(Config { path: None }, crate::ffi::specs(models()), ports, server.clock.clone(), crate::ffi::OpenOptions::default(), None)).await.unwrap();
+    database.set_online(true).await.unwrap();
+    within(database.session_call("start".into(), "{}".into())).await.unwrap();
+    let refused = within(database.session_call("otp".into(), "{}".into())).await;
+    assert!(matches!(refused, Err(DbError::Session { code: SessionCode::RateLimited, .. })), "typed refusal: {refused:?}");
+    assert_eq!(database.session_status().unwrap().phase, SessionStanding::PendingAuthentication);
+    let before = server.hits();
+    let caller = database.clone();
+    let login = tokio::spawn(crate::runtime::counted(Some(database.life.launch()), async move { caller.session_call("login_link".into(), "{}".into()).await }));
+    within(crate::ffi::settled(&database)).await.unwrap();
+    assert_eq!(server.hits(), before + 1, "the confirmation waited for the pause of the challenge");
+    assert_eq!(database.session_status().unwrap().phase, SessionStanding::Active);
+    within(login).await.unwrap().unwrap();
+    within(database.close_database()).await.unwrap();
+}
+
+/// D-479: a first sign-in refused before its sequence is consumed holds the next sign-in until `retryAfter`.
+#[tokio::test(flavor = "multi_thread")]
+async fn rate_limit_unconsumed_first_sign_in_holds_the_next_sign_in() {
+    use crate::ffi::SessionCode;
+
+    let server = Arc::new(Server::default());
+    server.state.lock().unwrap().refused_first_sign_in = 1;
+    let database = open(server.clone()).await;
+    let refused = within(database.session_call("login_link".into(), json!({"account":"A"}).to_string())).await;
+    assert!(matches!(refused, Err(DbError::Session { code: SessionCode::RateLimited, .. })), "typed refusal: {refused:?}");
+    let before = server.hits();
+    let caller = database.clone();
+    let login = tokio::spawn(crate::runtime::counted(Some(database.life.launch()), async move { caller.session_call("login_link".into(), json!({"account":"B"}).to_string()).await }));
+    within(crate::ffi::settled(&database)).await.unwrap();
+    server.clock.advance(29_999);
+    within(crate::ffi::settled(&database)).await.unwrap();
+    assert_eq!(server.hits(), before, "the sign-in left before the pause ended");
+    server.clock.advance(1);
+    within(login).await.unwrap().unwrap();
+    assert_eq!(server.hits(), before + 1, "the sign-in left once after the pause");
+    within(database.close_database()).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
