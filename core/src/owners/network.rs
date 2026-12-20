@@ -15,13 +15,13 @@ pub enum NetworkMode {
 pub enum NetworkEffect {
     /// `Online(value, online_seq)` to every owner: the physical path and the ordinary access moved together.
     Broadcast { online: bool, online_seq: u64, cable: Option<bool> },
-    /// `Online(value)` to Transfer only: the physical path moved alone; Session hears `Session`.
+    /// `Online(value)` to Transfer only: the physical path moved alone; Session and Outbox hear `Session`.
     Physical { online: bool },
-    /// 1 reading to Session when the physical path and the ordinary access differ before or after it. A bounce of the path is `(false, false)` first.
+    /// 1 reading to Session and Outbox when the physical path and the ordinary access differ before or after it. A bounce of the path is `(false, false)` first.
     Session { physical: bool, ordinary: bool },
-    /// The first reading to Session for `epoch` when the physical path and the ordinary access differ.
-    SessionSnapshot { epoch: Epoch, physical: bool, ordinary: bool },
-    /// `Online(value, online_seq)` to every owner except Transfer and Session: ordinary eligibility moved alone.
+    /// The first reading to Session or Outbox for `epoch` when the physical path and the ordinary access differ.
+    PairSnapshot { owner: Peer, epoch: Epoch, physical: bool, ordinary: bool },
+    /// `Online(value, online_seq)` to every owner except Transfer, Session and Outbox: ordinary eligibility moved alone.
     Ordinary { online: bool, online_seq: u64, cable: Option<bool> },
     /// `Online(cable, online_seq)` to Feed after a change of `foreground`.
     Cable { cable: bool, online_seq: u64 },
@@ -75,7 +75,7 @@ impl NetworkState {
 }
 
 fn snapshot(owner: Peer, epoch: Epoch, physical: bool, ordinary: bool, online_seq: u64, saving: bool, foreground: bool) -> NetworkEffect {
-    if owner == Peer::Session && physical != ordinary { return NetworkEffect::SessionSnapshot { epoch, physical, ordinary }; }
+    if matches!(owner, Peer::Session | Peer::Outbox) && physical != ordinary { return NetworkEffect::PairSnapshot { owner, epoch, physical, ordinary }; }
     let online = if matches!(owner, Peer::Transfer | Peer::Session) { physical } else { ordinary && (foreground || owner != Peer::Feed) };
     NetworkEffect::Snapshot { owner, epoch, online, online_seq, saving: matches!(owner, Peer::Windows).then_some(saving) }
 }

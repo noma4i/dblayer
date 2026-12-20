@@ -77,7 +77,7 @@ impl OutboxState {
         let attempts = self.ops[&op_id].attempts;
         if attempts >= ATTEMPT_LIMIT {
             self.fail_exhausted(op_id, fx);
-        } else if self.is_online() && !self.ops.get_mut(&op_id).is_some_and(|operation| std::mem::take(&mut operation.path_bounced)) {
+        } else if self.eligible_op(op_id) && !self.ops.get_mut(&op_id).is_some_and(|operation| std::mem::take(&mut operation.path_bounced)) {
             if let Some(operation) = self.ops.get_mut(&op_id) {
                 operation.waiting_retry = true;
             }
@@ -101,10 +101,10 @@ impl OutboxState {
             return;
         }
         match self.stage_of(op_id) {
-            Some(Stage::Sending) if self.is_online() && self.slots_taken() - usize::from(!self.ops[&op_id].waiting_retry) >= DRAIN_LIMIT => {
+            Some(Stage::Sending) if self.eligible_op(op_id) && self.slots_taken() - usize::from(!self.ops[&op_id].waiting_retry) >= DRAIN_LIMIT => {
                 self.requeue(op_id, fx);
             }
-            Some(Stage::Sending) if self.is_online() => {
+            Some(Stage::Sending) if self.eligible_op(op_id) => {
                 if self.ops[&op_id].attempts < ATTEMPT_LIMIT {
                     self.begin_attempt(op_id, fx);
                 } else {
@@ -610,15 +610,19 @@ impl OutboxState {
         self.drain(now, fx);
     }
 
-    pub(super) fn online_changed(&mut self, now: u64, on: bool, fx: &mut Effects<Outbox>) {
-        self.online = Some(on);
-        if !on {
-            for operation in self.ops.values_mut().filter(|operation| operation.stage == Stage::Sending && operation.pair_in_flight && !operation.waiting_retry) { operation.path_bounced = true; }
-            let waiting: Vec<OpId> = self.ops.values().filter(|operation| operation.stage == Stage::Sending && operation.waiting_retry).map(|operation| operation.op_id).collect();
-            for op_id in waiting {
-                fx.push(Effect::Cancel(ScheduleId(op_id)));
-                self.requeue(op_id, fx);
-            }
+    /// One reading: an operation whose purpose lost its access bounces or requeues; the others keep their pair and their retry.
+    pub(super) fn access_changed(&mut self, now: u64, physical: bool, ordinary: bool, fx: &mut Effects<Outbox>) {
+        self.online = Some(ordinary);
+        self.physical = physical;
+        let lost: Vec<OpId> = self.ops.values().filter(|operation| operation.stage == Stage::Sending && !self.eligible(&operation.op.origin)).map(|operation| operation.op_id).collect();
+        let mut waiting = Vec::new();
+        for op_id in lost {
+            let Some(operation) = self.ops.get_mut(&op_id) else { continue };
+            if operation.waiting_retry { waiting.push(op_id); } else if operation.pair_in_flight { operation.path_bounced = true; }
+        }
+        for op_id in waiting {
+            fx.push(Effect::Cancel(ScheduleId(op_id)));
+            self.requeue(op_id, fx);
         }
         self.drain(now, fx);
     }
@@ -703,7 +707,7 @@ impl OutboxState {
     fn is_quiet(&self) -> bool {
         self.writes_active() == 0 && self.ops.values().all(|operation| match operation.stage {
             Stage::Submitting | Stage::PersistingAttempt | Stage::Landing | Stage::RollingBack(_) | Stage::MarkingFailed | Stage::MarkingRetry => false,
-            Stage::Sending => operation.waiting_retry || !self.is_online(),
+            Stage::Sending => operation.waiting_retry || !self.eligible(&operation.op.origin),
             Stage::WaitingDeclaration | Stage::Queued | Stage::Failed | Stage::Done => true,
         })
     }

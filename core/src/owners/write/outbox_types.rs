@@ -283,6 +283,8 @@ pub enum OutboxInput {
     /// The id a temporary id has after its `create` landed (the same id before).
     Resolve { model: String, row: String, reply: ReplyId },
     Online(Online),
+    /// D-491: the physical path and the ordinary access of 1 reading when they differ; `Online(on)` is the pair `(on, on)`.
+    Access { physical: bool, ordinary: bool },
     /// The generation at the start of the epoch.
     EpochStarted(EpochStarted),
     EpochEnded(EpochEnded),

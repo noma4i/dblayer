@@ -51,6 +51,8 @@ pub struct OutboxState {
     pub(super) peers: OutboxPeers,
     pub epoch: Epoch,
     pub online: Option<bool>,
+    /// The physical path of the last reading; the ordinary access is `online`. Read only after `online` is set.
+    pub(super) physical: bool,
     /// The clock in milliseconds as the last `Tick` or `Submit` told it.
     pub ops: BTreeMap<OpId, QueuedOperation>,
     pub next_op: OpId,
@@ -103,17 +105,27 @@ impl OutboxState {
         let mut state = Self::new(epoch, OutboxPeers { store, session: None, transfer: None });
         state.author = BatchAuthor::LocalWrites;
         state.online = Some(true);
+        state.physical = true;
         state.phase = Phase::Ready;
         state
     }
 
     pub(super) fn is_online(&self) -> bool { self.online == Some(true) }
 
+    /// The purpose of the request of an operation: a transfer and its final mutation need the physical path, the other calls the ordinary access.
+    pub(super) fn purpose_of(origin: &OpSource) -> u8 { if matches!(origin, OpSource::Transfer { .. } | OpSource::TransferGroup { .. }) { PURPOSE_TRANSFER } else { PURPOSE_STANDARD } }
+
+    /// The operation may go out: its purpose has the access it needs. The ordinary access implies the physical path.
+    pub(super) fn eligible(&self, origin: &OpSource) -> bool { if Self::purpose_of(origin) == PURPOSE_TRANSFER { self.online.is_some() && self.physical } else { self.is_online() } }
+
+    pub(super) fn eligible_op(&self, op_id: OpId) -> bool { self.ops.get(&op_id).is_some_and(|operation| self.eligible(&operation.op.origin)) }
+
     pub fn new(epoch: Epoch, peers: OutboxPeers) -> Self {
         Self {
             peers,
             epoch,
             online: None,
+            physical: false,
             ops: BTreeMap::new(),
             next_op: 1,
             next_batch: 1,
@@ -309,7 +321,7 @@ impl OutboxState {
     /// The row, the held pair or an earlier `Submit` keeps the operation back, whatever the slots say.
     pub(super) fn waits_for_turn(&self, op_id: OpId) -> bool { self.row_busy(op_id) || self.pair_held_by_other(op_id) || self.earlier_submitting(op_id) }
 
-    pub(super) fn goes_out(&self, op_id: OpId) -> bool { self.is_online() && !self.waits_for_turn(op_id) && self.slots_taken() < DRAIN_LIMIT }
+    pub(super) fn goes_out(&self, op_id: OpId) -> bool { self.eligible_op(op_id) && !self.waits_for_turn(op_id) && self.slots_taken() < DRAIN_LIMIT }
 
     pub(super) fn expired(&self, now: u64, op_id: OpId) -> bool {
         let Some(operation) = self.ops.get(&op_id) else { return false };
@@ -318,7 +330,7 @@ impl OutboxState {
 
     /// The Queued operations in `seq` order: each one goes out while a slot is free or ends `Rejected{Expired}`.
     pub(super) fn drain(&mut self, now: u64, fx: &mut Effects<Outbox>) {
-        if !self.is_online() {
+        if self.online.is_none_or(|ordinary| !ordinary && !self.physical) {
             return;
         }
         let queued: Vec<OpId> = self.ops.values().filter(|operation| operation.stage == Stage::Queued && !self.removed.contains(&operation.op_id)).map(|operation| operation.op_id).collect();
@@ -396,7 +408,7 @@ impl OutboxState {
         operation.pair_in_flight = true;
         operation.path_bounced = false;
         operation.waiting_retry = false;
-        let purpose = if matches!(operation.op.origin, OpSource::Transfer { .. } | OpSource::TransferGroup { .. }) { PURPOSE_TRANSFER } else { PURPOSE_STANDARD };
+        let purpose = Self::purpose_of(&operation.op.origin);
         let owner = Some(crate::transport::RequestOwner::Operation { seq: i64::try_from(op_id).unwrap_or(i64::MAX) });
         let mutate = SessionInput::Mutate { author: OUTBOX_AUTHOR, owner, req_id: operation.request_id, epoch: self.epoch, path: operation.op.path.clone(), body: operation.op.body.clone(), purpose };
         if let Some(session) = self.peers.session { fx.push(Effect::Send(Outbound::new(session, mutate))); }
@@ -671,7 +683,7 @@ impl OutboxState {
     /// A Queued operation on a free row ends `Rejected{Expired}` when its time is over, else goes to the network while a slot is free: the first `Mutate` of the cycle at once, a repeat after its attempt is written, the 41st attempt never.
     pub(super) fn try_start(&mut self, now: u64, op_id: OpId, fx: &mut Effects<Outbox>) {
         let Some(operation) = self.ops.get(&op_id) else { return };
-        if operation.stage != Stage::Queued || !self.is_online() {
+        if operation.stage != Stage::Queued || !self.eligible(&operation.op.origin) {
             return;
         }
         if let Err(detail) = Self::awaited_temps(operation) {
@@ -1012,7 +1024,8 @@ impl OutboxState {
             OutboxInput::Resolve { .. } => {}
             #[cfg(test)]
             OutboxInput::WhenQuiet { .. } => {}
-            OutboxInput::Online(Online(on)) => self.online_changed(now, on, fx),
+            OutboxInput::Online(Online(on)) => self.access_changed(now, on, on, fx),
+            OutboxInput::Access { physical, ordinary } => self.access_changed(now, physical, ordinary, fx),
             OutboxInput::ActivateEpoch(epoch) => self.begin_epoch(epoch),
             OutboxInput::EpochStarted(_) => {}
             OutboxInput::EpochEnded(ended) => {

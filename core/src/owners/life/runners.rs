@@ -307,7 +307,6 @@ impl NetworkRunner {
     fn ordinary(wiring: &Wiring, online: bool, online_seq: u64, cable: Option<bool>) {
         wiring.to_windows(WindowsInput::Online { online: Online(online), online_seq });
         if let Some(cable) = cable { wiring.to_feed(FeedInput::Online { online: Online(cable), online_seq }); }
-        wiring.to_outbox(OutboxInput::Online(Online(online)));
         wiring.to_lifecycle(LifecycleInput::Online(online));
         wiring.to_calls(CallsInput::Online(Online(online)));
         let ordinary: Vec<Peer> = ALL_PEERS.into_iter().filter(|peer| !PHYSICAL_PEERS.contains(peer)).collect();
@@ -327,16 +326,25 @@ impl EffectRunner<Network> for NetworkRunner {
         let wiring = &self.wiring;
         match effect {
             NetworkEffect::Broadcast { online, online_seq, cable } => {
+                wiring.to_outbox(OutboxInput::Online(Online(online)));
                 Self::ordinary(wiring, online, online_seq, cable);
                 Self::physical(wiring, online, true);
             }
             NetworkEffect::Ordinary { online, online_seq, cable } => Self::ordinary(wiring, online, online_seq, cable),
             NetworkEffect::Physical { online } => Self::physical(wiring, online, false),
-            NetworkEffect::Session { physical, ordinary } => wiring.to_session(SessionInput::Reading { physical, ordinary }),
-            NetworkEffect::SessionSnapshot { epoch, physical, ordinary } => {
+            NetworkEffect::Session { physical, ordinary } => {
+                wiring.to_session(SessionInput::Reading { physical, ordinary });
+                wiring.to_outbox(OutboxInput::Access { physical, ordinary });
+            }
+            NetworkEffect::PairSnapshot { owner, epoch, physical, ordinary } => {
                 if wiring.epoch_passed(epoch) { return; }
-                wiring.to_session_at(EpochStamp::Epoch(epoch), SessionInput::SnapshotReading { epoch, physical, ordinary });
-                wiring.tell_network(&[Peer::Session], NetworkEvent::Online { online: physical, epoch: Some(epoch) });
+                let stamp = EpochStamp::Epoch(epoch);
+                if owner == Peer::Session {
+                    wiring.to_session_at(stamp, SessionInput::SnapshotReading { epoch, physical, ordinary });
+                } else {
+                    wiring.to_outbox_at(stamp, OutboxInput::Access { physical, ordinary });
+                }
+                wiring.tell_network(&[owner], NetworkEvent::Online { online: if owner == Peer::Session { physical } else { ordinary }, epoch: Some(epoch) });
             }
             NetworkEffect::Snapshot { owner, epoch, online, online_seq, saving } => {
                 if wiring.epoch_passed(epoch) {
