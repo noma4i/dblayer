@@ -217,7 +217,7 @@ API 34 and later run one user-initiated job with a network requirement. Below AP
 The multipart abort uses the transfer network too. A custom `Transport.put` receives a `TransferIdentity` with the operation, the item and the step. The identity of an item stays the same when the batch changes. The item key is an opaque value, not a file name.
 The background job keeps the epoch of the accepted upload. A late refusal of the system applies only to that epoch.
 
-`retry` and `discard` take an `action`. Pass `null` for the whole record, or a declared action. `retry` returns a new receipt. Preparing the request and calling the library run off the caller thread.
+`retry` and `discard` take an `action`. Pass `null` for the whole record, or a declared action. For the current member of a singleton type, the call with the visible row id finds the upload that began before the record appeared: an upload under the exact row id is chosen first, otherwise the singleton upload. The literal singleton id stays exact. `retry` returns a new receipt. Preparing the request and calling the library run off the caller thread.
 
 ### Upload with the app in the background
 

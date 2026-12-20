@@ -159,6 +159,12 @@ impl Database {
         })
     }
 
+    /// The key of a visible row for an explicit call: the literal singleton stays exact, any other row also meets the current singleton member.
+    async fn member_target(&self, epoch: u64, model: &str, row: &str, action: &str) -> Result<CancelTarget, DbError> {
+        if row == crate::schema::SINGLETON { return Ok(CancelTarget::Exact(transfer_key(model, row, action))); }
+        self.upload_target(epoch, model, row, action).await
+    }
+
     pub(super) fn single_upload(&self, (model, row, action): (&str, &str, &str), single: Single, file: &UploadFile, effects: IntentEffects) -> Result<BatchItem, DbError> {
         let mut variables = file.variables.clone();
         variables.insert("signedId".into(), Value::String(SIGNED_ID_SENTINEL.into()));
@@ -367,7 +373,7 @@ impl Database {
 
     pub async fn cancel_upload(&self, epoch: u64, model: String, row_id: String, action: String) -> Result<bool, DbError> { let this_db = self.clone(); super::database::on_core(self.scope(), async move {
         let (row, _) = this_db.operation_target(epoch, &model, &row_id, Some(&action), true).await?;
-        let target = if row == crate::schema::SINGLETON { CancelTarget::Exact(transfer_key(&model, &row, &action)) } else { this_db.upload_target(epoch, &model, &row, &action).await? };
+        let target = this_db.member_target(epoch, &model, &row, &action).await?;
         this_db.cancel_target(epoch, target).await
     }).await? }
 
@@ -379,7 +385,7 @@ impl Database {
     pub async fn discard_staged(&self, epoch: u64, model: String, row_id: String, action: String) -> Result<bool, DbError> { let this_db = self.clone(); super::database::on_core(self.scope(), async move {
         this_db.account_call(epoch)?;
         let row = id(&row_id)?;
-        let waiter = this_db.life.discard_upload(epoch, transfer_key(&model, row.as_str(), &action));
+        let waiter = this_db.life.discard_upload(epoch, CancelTarget::Exact(transfer_key(&model, row.as_str(), &action)));
         match this_db.transfer_answer(waiter, "discard staged").await? {
             TransferAnswer::Ok => Ok(true),
             _ => Err(DbError::Internal { detail: "the owner answered a discard with no result".into() }),
@@ -464,7 +470,8 @@ impl Database {
             let (name, verb, target) = (model.clone(), action.clone(), row.clone());
             Some(self.offload(move || database.supplied_source(&name, &target, &verb, source, measured)).await?)
         } else { None };
-        let waiter = self.life.retry_upload(epoch, transfer_key(&model, row.as_str(), &action), source);
+        let target = self.member_target(epoch, &model, row.as_str(), &action).await?;
+        let waiter = self.life.retry_upload(epoch, target, source);
         let TransferAnswer::Receipt(held) = self.transfer_answer(waiter, "retry").await? else { return Err(DbError::Internal { detail: "the owner answered a retry with no receipt".into() }) };
         let value = held.optimistic.as_ref().map(|shown| self.wire_of_row(&model, shown)).transpose()?;
         Ok(self.transfer_receipt(epoch, model, held, value))
@@ -472,7 +479,8 @@ impl Database {
 
     /// `discard` of the transfer of an action.
     pub(super) async fn discard_transfer(&self, epoch: u64, model: &str, row: &str, action: &str) -> Result<(), DbError> {
-        let waiter = self.life.discard_upload(epoch, transfer_key(model, row, action));
+        let target = self.member_target(epoch, model, row, action).await?;
+        let waiter = self.life.discard_upload(epoch, target);
         self.transfer_answer(waiter, "discard").await.map(drop)
     }
 

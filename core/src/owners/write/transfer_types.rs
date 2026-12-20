@@ -27,6 +27,12 @@ pub type Key = String;
 #[cfg_attr(test, derive(PartialEq))]
 pub enum CancelTarget { Exact(Key), Singleton { singleton: Key, row: Key } }
 
+impl CancelTarget {
+    pub(super) fn map(self, key: impl Fn(Key) -> Key) -> Self {
+        match self { Self::Exact(exact) => Self::Exact(key(exact)), Self::Singleton { singleton, row } => Self::Singleton { singleton: key(singleton), row: key(row) } }
+    }
+}
+
 impl From<Key> for CancelTarget { fn from(key: Key) -> Self { Self::Exact(key) } }
 
 impl From<&str> for CancelTarget { fn from(key: &str) -> Self { Self::Exact(key.to_string()) } }
@@ -379,8 +385,8 @@ pub enum TransferInput {
     /// The width and height a staged upload measured: `commit_staged` writes them with the row (D-413).
     StagedDimensions { key: Key, reply: ReplyId },
     SourceFailed { epoch: Epoch, key: Key, message: String, reply: ReplyId },
-    Retry { key: Key, source: Option<SuppliedSource>, reply: ReplyId },
-    Discard { key: Key, reply: ReplyId },
+    Retry { key: CancelTarget, source: Option<SuppliedSource>, reply: ReplyId },
+    Discard { key: CancelTarget, reply: ReplyId },
     /// A `retry` or `discard` without an action: `rows` are the names of the row, `outbox_min` the smallest open operation of the row in Outbox.
     SelectRow { model: String, rows: Vec<String>, outbox_min: Option<(OpId, String)>, kind: super::outbox_types::SelectKind, reply: ReplyId, version: u64 },
     SelectConfirmed { reply: ReplyId },
@@ -980,19 +986,30 @@ impl TransferState {
         let key = |key: Key| self.aliases.canonical_key(&key);
         match input {
             TransferInput::Accept { epoch, mut item, reply } => { item.key = key(item.key); TransferInput::Accept { epoch, item, reply } }
-            TransferInput::AcceptDirect { epoch, mut item, target, reply } => { item.key = key(item.key); TransferInput::AcceptDirect { epoch, item, target: match target { CancelTarget::Exact(exact) => CancelTarget::Exact(key(exact)), CancelTarget::Singleton { singleton, row } => CancelTarget::Singleton { singleton: key(singleton), row: key(row) } }, reply } }
+            TransferInput::AcceptDirect { epoch, mut item, target, reply } => { item.key = key(item.key); TransferInput::AcceptDirect { epoch, item, target: target.map(key), reply } }
             TransferInput::AcceptBatch { epoch, mut items, joint, reply } => { for item in &mut items { item.key = key(std::mem::take(&mut item.key)); } TransferInput::AcceptBatch { epoch, items, joint, reply } }
             TransferInput::StatusInterestPlus { key: asked, stream_id, generation } => TransferInput::StatusInterestPlus { key: key(asked), stream_id, generation },
             TransferInput::StatusInterestMinus { key: asked, stream_id } => TransferInput::StatusInterestMinus { key: key(asked), stream_id },
-            TransferInput::Cancel { key: asked, reply } => TransferInput::Cancel { key: match asked { CancelTarget::Exact(exact) => CancelTarget::Exact(key(exact)), CancelTarget::Singleton { singleton, row } => CancelTarget::Singleton { singleton: key(singleton), row: key(row) } }, reply },
+            TransferInput::Cancel { key: asked, reply } => TransferInput::Cancel { key: asked.map(key), reply },
             TransferInput::SupplySource { epoch, key: asked, source, reply } => TransferInput::SupplySource { epoch, key: key(asked), source, reply },
             TransferInput::Commit { epoch, key: asked, request, reply } => TransferInput::Commit { epoch, key: key(asked), request, reply },
             TransferInput::UploadMinted { transfer_id, attempt_id, request_id, upload_id, key: asked } => TransferInput::UploadMinted { transfer_id, attempt_id, request_id, upload_id, key: key(asked) },
             TransferInput::StagedDimensions { key: asked, reply } => TransferInput::StagedDimensions { key: key(asked), reply },
             TransferInput::SourceFailed { epoch, key: asked, message, reply } => TransferInput::SourceFailed { epoch, key: key(asked), message, reply },
-            TransferInput::Retry { key: asked, source, reply } => TransferInput::Retry { key: key(asked), source, reply },
-            TransferInput::Discard { key: asked, reply } => TransferInput::Discard { key: key(asked), reply },
+            TransferInput::Retry { key: asked, source, reply } => TransferInput::Retry { key: asked.map(key), source, reply },
+            TransferInput::Discard { key: asked, reply } => TransferInput::Discard { key: asked.map(key), reply },
             other => other,
+        }
+    }
+
+    /// The key a call addresses: a cancellation takes the open singleton key before the key of the current row, `retry` and `discard` the open exact key before the singleton.
+    pub(super) fn open_key(&self, target: CancelTarget, singleton_first: bool) -> Key {
+        match target {
+            CancelTarget::Exact(exact) => exact,
+            CancelTarget::Singleton { singleton, row } => {
+                let (first, second) = if singleton_first { (singleton, row) } else { (row, singleton) };
+                if self.open_id(&first).is_some() { first } else { second }
+            }
         }
     }
 

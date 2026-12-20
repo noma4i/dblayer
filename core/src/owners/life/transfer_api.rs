@@ -29,7 +29,7 @@ impl Life {
 
     pub fn cancel_upload(&self, epoch: Epoch, key: CancelTarget) -> Waiter<LifeReply> { self.transfer_call(epoch, |reply| TransferInput::Cancel { key, reply }) }
 
-    pub fn retry_upload(&self, epoch: Epoch, key: String, source: Option<SuppliedSource>) -> Waiter<LifeReply> { self.transfer_call(epoch, |reply| TransferInput::Retry { key, source, reply }) }
+    pub fn retry_upload(&self, epoch: Epoch, key: CancelTarget, source: Option<SuppliedSource>) -> Waiter<LifeReply> { self.transfer_call(epoch, |reply| TransferInput::Retry { key, source, reply }) }
 
     pub fn supply_source(&self, epoch: Epoch, key: String, source: SuppliedSource) -> Waiter<LifeReply> { self.transfer_call(epoch, |reply| TransferInput::SupplySource { epoch, key, source, reply }) }
 
@@ -39,7 +39,7 @@ impl Life {
 
     pub fn staged_dimensions(&self, epoch: Epoch, key: String) -> Waiter<LifeReply> { self.transfer_call(epoch, |reply| TransferInput::StagedDimensions { key, reply }) }
 
-    pub fn discard_upload(&self, epoch: Epoch, key: String) -> Waiter<LifeReply> { self.transfer_call(epoch, |reply| TransferInput::Discard { key, reply }) }
+    pub fn discard_upload(&self, epoch: Epoch, key: CancelTarget) -> Waiter<LifeReply> { self.transfer_call(epoch, |reply| TransferInput::Discard { key, reply }) }
 
     pub fn forget_prepared(&self, epoch: Epoch, source_sha256: String, prepare_sha256: String) -> Waiter<LifeReply> { self.transfer_call(epoch, |reply| TransferInput::ForgetPrepared { epoch, source_sha256, prepare_sha256, reply }) }
 

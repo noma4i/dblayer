@@ -1175,7 +1175,7 @@ impl TransferState {
             TransferInput::Committed(committed) => self.committed(now, (committed.batch, committed.revision, committed.shown), fx),
             TransferInput::Rejected(rejected) => self.rejected(now, rejected, fx),
             TransferInput::Cancel { key, reply } => {
-                let open = match key { CancelTarget::Exact(exact) => exact, CancelTarget::Singleton { singleton, row } => if self.open_id(&singleton).is_some() { singleton } else { row } };
+                let open = self.open_key(key, true);
                 self.cancel(now, &open, reply, true, fx)
             }
             TransferInput::SupplySource { epoch, key, source, reply } => self.supply_source(epoch, &key, source, reply, fx),
@@ -1185,7 +1185,7 @@ impl TransferState {
                 reply(fx, rep, TransferAnswer::Dimensions(transfer.and_then(|transfer| transfer.dimensions.clone()), transfer.is_some_and(|transfer| transfer.on_row)));
             }
             TransferInput::SourceFailed { epoch, key, message, reply } => self.source_failed(now, epoch, &key, message, reply, fx),
-            TransferInput::Discard { key, reply } => self.cancel(now, &key, reply, false, fx),
+            TransferInput::Discard { key, reply } => { let open = self.open_key(key, false); self.cancel(now, &open, reply, false, fx) }
             TransferInput::SelectRow { model, rows, outbox_min, kind, reply, version } => self.select_row((model, rows), outbox_min, kind, reply, version, fx),
             TransferInput::SelectConfirmed { reply: reply_id } => {
                 if let Some((id, kind)) = self.selecting.remove(&reply_id) {
@@ -1196,7 +1196,7 @@ impl TransferState {
                     }
                 }
             }
-            TransferInput::Retry { key, source, reply } => self.retry(&key, source, reply, fx),
+            TransferInput::Retry { key, source, reply } => { let open = self.open_key(key, false); self.retry(&open, source, reply, fx) }
             TransferInput::SlotFreed => self.start_in_order(now, fx),
             TransferInput::PrepareSlotFreed => self.start_prepares(fx),
             TransferInput::PrepareCleared { transfer_id, clear_id } => self.prepare_cleared(transfer_id, clear_id, fx),

@@ -85,6 +85,45 @@ async fn a_singleton_upload_is_visible_on_its_current_row() {
     rig.database.close_now();
 }
 
+/// A singleton upload that failed on its PUT, then `discard` or `retry` by `row_id`: the answer is accepted, the status after, the PUTs sent after the failure.
+async fn singleton_row_recovery(discard: bool, row_id: &str) -> (bool, Option<WireUploadStatus>, usize) {
+    let rig = Rig::signed_as(World::new("server", "A", true), false, singleton_photo_model).await;
+    let epoch = rig.database.session_epoch();
+    let rows = Arc::new(Rows::default());
+    let stream = rig.database.watch_query(r#"{"model":"User","relation":"profile","params":{}}"#, rows.clone());
+    bound(stream.wait_for_initial_load()).await.unwrap();
+    settled(&rig, "the singleton row is visible", || rows.len() == 1).await;
+    let (_directory, path) = source("photo.jpg", b"jpeg");
+    rig.world.fail_next("PUT", Fault::Http(400));
+    bound(rig.database.upload(epoch, "User".into(), crate::schema::SINGLETON.into(), "photo".into(), request(&path, json!({})))).await.unwrap();
+    settled(&rig, "the singleton upload failed on the row", || status(&rows, "user", "photo") == Some(WireUploadStatus::Failed)).await;
+    let before = puts(&rig);
+    let accepted = if discard {
+        bound(rig.database.discard(epoch, "User".into(), row_id.into(), Some("photo".into()))).await.is_ok()
+    } else {
+        bound(rig.database.retry(epoch, "User".into(), row_id.into(), Some("photo".into()), None)).await.is_ok()
+    };
+    if accepted { bound(crate::ffi::settled(&rig.database)).await.unwrap(); }
+    let outcome = (accepted, status(&rows, "user", "photo"), puts(&rig) - before);
+    rig.database.close_now();
+    outcome
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn singleton_row_recovery_discards_by_the_visible_row_and_the_literal_singleton() {
+    for row_id in ["user", crate::schema::SINGLETON] {
+        assert_eq!(singleton_row_recovery(true, row_id).await, (true, None, 0), "{row_id}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn singleton_row_recovery_retries_by_the_visible_row_and_the_literal_singleton() {
+    for row_id in ["user", crate::schema::SINGLETON] {
+        let (accepted, _, sent) = singleton_row_recovery(false, row_id).await;
+        assert_eq!((accepted, sent), (true, 1), "{row_id}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_current_row_cancels_a_restored_singleton_upload() {
     let world = World::new("server", "A", true);
