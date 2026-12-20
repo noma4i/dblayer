@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- Cancel an upload by row id and action on the model type.
+
 ### Fixed
 
 - Scope a rate limit pause to its session or to a refused first sign-in.

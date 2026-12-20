@@ -118,9 +118,10 @@ extension DBModel {
       try await database.failSource(epoch: epoch, model: modelName, rowId: id, action: action, message: message)
     }
   }
-  nonisolated(nonsending) public func cancelUpload(action: String, in scope: AccountScope? = nil) async throws -> Bool {
+  nonisolated(nonsending) public func cancelUpload(action: String, in scope: AccountScope? = nil) async throws -> Bool { try await Self.cancelUpload(id: id, action: action, in: scope) }
+  nonisolated(nonsending) public static func cancelUpload(id: String, action: String, in scope: AccountScope? = nil) async throws -> Bool {
     try await DB.ordered(scope) { root, database, epoch in
-      return try await database.cancelUpload(epoch: epoch, model: Self.modelName, rowId: id, action: action)
+      try await database.cancelUpload(epoch: epoch, model: modelName, rowId: id, action: action)
     }
   }
 }

@@ -50,4 +50,23 @@ extension BridgeProbeTests {
     #expect(transport.puts == 1)
     await DB.closeForCleanup()
   }
+
+  @MainActor
+  @Test(.timeLimit(.minutes(1)))
+  func cancelUploadById() async throws {
+    let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try Data("clip".utf8).write(to: file)
+    defer { try? FileManager.default.removeItem(at: file) }
+    let transport = HeldUploadTransport()
+    transport.base.enqueue("CreateBlob", reply: #"{"data":{"blobCreate":{"url":"https://storage.test/file","headers":{},"signedId":"signed","blobId":"blob"}}}"#)
+    _ = try await openSigned(config: Config(path: nil), modelsJson: modelsJSON, transport: transport, operations: #"[{"name":"CreateBlob","document":"mutation CreateBlob { createBlob { url headers signedId blobId } }"},{"name":"CreateMoment","document":"mutation CreateMoment { createMoment { id } }"}]"#)
+    let scope = try DB.account()
+    let sent = try await scope.send(Moment.self, values: ["text": .string("hello")], upload: UploadCommand(action: "upload_clip", request: UploadRequest(path: file.path)))
+    _ = try #require(await Cursor(transport.arrived.stream).next("the PUT starts"))
+    let id = try #require(sent.optimisticValue).id
+    #expect(try await Moment.cancelUpload(id: id, action: "upload_clip", in: scope) == true)
+    _ = try #require(await Cursor(transport.finished.stream).next("the cancelled PUT ends"))
+    #expect(transport.puts == 1)
+    await DB.closeForCleanup()
+  }
 }

@@ -16,7 +16,9 @@ data class UploadRequest(
     }
 }
 
-suspend fun DBModel.cancelUpload(action: String, account: AccountScope? = null): Boolean = onAccountOf(account) { _, database, epoch -> database.cancelUpload(epoch, modelName, id, action) }
+suspend fun DBModel.cancelUpload(action: String, account: AccountScope? = null): Boolean = cancelUploadOf(modelName, id, action, account)
+suspend fun <Model : DBModel> ModelDecoder<Model>.cancelUpload(id: String, action: String, account: AccountScope? = null): Boolean = cancelUploadOf(modelName, id, action, account)
+private suspend fun cancelUploadOf(modelName: String, id: String, action: String, account: AccountScope?): Boolean = onAccountOf(account) { _, database, epoch -> database.cancelUpload(epoch, modelName, id, action) }
 
 /** A staged file associated with a new or existing row. */
 class StagedUpload<Model : DBModel> internal constructor(private val database: Database, private val epoch: ULong, private val decoder: ModelDecoder<Model>, val id: String, val action: String) {

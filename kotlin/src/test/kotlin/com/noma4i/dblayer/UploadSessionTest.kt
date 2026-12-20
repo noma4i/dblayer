@@ -54,4 +54,25 @@ class UploadSessionTest {
             file.delete()
         }
     }
+
+    @Test
+    fun cancelUploadById() = bounded {
+        val file = Files.createTempFile("clip", ".mp4").toFile().apply { writeText("clip") }
+        val transport = HeldUploadTransport()
+        try {
+            transport.base.enqueue("CreateBlob", """{"data":{"blobCreate":{"url":"https://storage.test/file","headers":{},"signedId":"signed","blobId":"blob"}}}""")
+            openSigned(Config(null), modelsJSON, transport, operations = """[{"name":"CreateBlob","document":"mutation CreateBlob { createBlob { url headers signedId blobId } }"},{"name":"CreateMoment","document":"mutation CreateMoment { createMoment { id } }"}]""")
+            val scope = AccountScope.current()
+            val sent = scope.send(Moment, buildJsonObject { put("text", "hello") }, upload = UploadCommand("upload_clip", UploadRequest(file.path)))
+            transport.arrived.await()
+            val id = sent.optimisticValue!!.id
+            assertEquals(true, Moment.cancelUpload(id, "upload_clip", scope))
+            transport.finished.await()
+            assertEquals("a second PUT started after the cancel", 1, transport.puts.get())
+        } finally {
+            transport.released.complete(Unit)
+            closeForCleanup()
+            file.delete()
+        }
+    }
 }
