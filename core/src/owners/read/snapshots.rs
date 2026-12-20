@@ -51,13 +51,13 @@ impl Snapshots for DbSnapshots {
             return Ok((version, ReadData::Operations(items)));
         }
         if view.kind == Kind::RowUpload {
-            let (model, id, action) = crate::store::split_transfer_key(&view.subject).ok_or_else(|| format!("{} is no transfer key", view.subject))?;
+            let crate::store::TransferKey { model, row_id: id, action } = crate::store::TransferKey::parse(&view.subject).ok_or_else(|| format!("{} is no transfer key", view.subject))?;
             let id = crate::identity::RowId::new(id).map_err(|error| error.to_string())?;
             let (version, key, upload) = self.db.read_row_upload(model, &id, action, revision, from, view).map_err(|error| error.to_string())?;
             return Ok((version, ReadData::RowUpload { key, upload: upload.as_ref().map(crate::ffi::wire::upload) }));
         }
         if view.kind == Kind::Blob {
-            let (model, id, action) = crate::store::split_transfer_key(&view.subject).ok_or_else(|| format!("{} is no transfer key", view.subject))?;
+            let crate::store::TransferKey { model, row_id: id, action } = crate::store::TransferKey::parse(&view.subject).ok_or_else(|| format!("{} is no transfer key", view.subject))?;
             let id = crate::identity::RowId::new(id).map_err(|error| error.to_string())?;
             let (version, upload) = self.db.read_transfer(model, &id, action, revision, from, view).map_err(|error| error.to_string())?;
             return Ok((version, ReadData::Upload(upload.as_ref().map(crate::ffi::wire::upload))));

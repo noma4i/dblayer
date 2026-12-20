@@ -8,6 +8,7 @@
 
 ### Fixed
 
+- Keep the full row id, including colons, in upload calls and after a restart.
 - Scope a rate limit pause to its session or to a refused first sign-in.
 - Start uploads in Low Power Mode and Battery saver.
 - Return the answer of a cancelled authentication call from the interrupted answer once.

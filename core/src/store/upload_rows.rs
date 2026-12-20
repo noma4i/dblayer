@@ -286,9 +286,18 @@ pub(crate) fn transfer_key(model: &str, id: &str, action: &str) -> String {
     format!("{model}:{id}:{action}")
 }
 
-/// The model, the row id and the action of a transfer key.
-pub(crate) fn split_transfer_key(key: &str) -> Option<(&str, &str, &str)> {
-    let (model, rest) = key.split_once(':')?;
-    let (id, action) = rest.rsplit_once(':')?;
-    Some((model, id, action))
+/// The model, the full row id and the action of a transfer key: the model ends at the first separator, the action starts after the last, so a row id keeps its own colons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TransferKey<'a> {
+    pub model: &'a str,
+    pub row_id: &'a str,
+    pub action: &'a str,
+}
+
+impl<'a> TransferKey<'a> {
+    pub(crate) fn parse(key: &'a str) -> Option<Self> {
+        let (model, rest) = key.split_once(':')?;
+        let (row_id, action) = rest.rsplit_once(':')?;
+        Some(Self { model, row_id, action })
+    }
 }

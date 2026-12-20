@@ -210,7 +210,7 @@ impl Store {
             }
             if let Some(virtual_transfers) = reader.virtual_transfers() {
                 for (key, transfer) in virtual_transfers {
-                    let Some((model, row_id, action)) = super::upload_rows::split_transfer_key(key) else { continue };
+                    let Some(super::upload_rows::TransferKey { model, row_id, action }) = super::upload_rows::TransferKey::parse(key) else { continue };
                     let transfer_id = i64::try_from(transfer.transfer_id).map_err(|_| CoreError::Internal("transfer id overflow".into()))?;
                     let op_id = transfer.op_id.and_then(|id| i64::try_from(id).ok());
                     transfers.push(ActiveTransfer { model: model.into(), row_id: row_id.into(), action: action.into(), transfer_id, op_id, info: None, restore_error: Some(transfer.error.clone()) });

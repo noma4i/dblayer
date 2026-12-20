@@ -6,10 +6,9 @@ use crate::schema::OnFailure;
 use super::StoreError;
 
 fn key_parts(key: &str) -> Result<[&str; 3], StoreError> {
-    let mut parts = key.splitn(3, ':');
-    match (parts.next(), parts.next(), parts.next()) {
-        (Some(model), Some(id), Some(action)) => Ok([model, id, action]),
-        _ => Err(StoreError::Constraint(format!("invalid transfer key: {key}"))),
+    match super::upload_rows::TransferKey::parse(key) {
+        Some(parsed) => Ok([parsed.model, parsed.row_id, parsed.action]),
+        None => Err(StoreError::Constraint(format!("invalid transfer key: {key}"))),
     }
 }
 

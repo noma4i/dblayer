@@ -8,7 +8,7 @@ use super::receipt::{receipt_of_transfer, ItemId, WireBatchReceipt, WireItemRece
 use super::upload_wire::{WireSource, WireStagedUpload, WireUploadBatch, WireUploadItem, WireUploadRequest, WireUploadSource};
 use super::write::refused;
 use super::{Database, DbError};
-use crate::store::Planned;
+use crate::store::{transfer_key, Planned};
 use crate::owners::life::LifeReply;
 use crate::owners::store::IntentEffects;
 use crate::owners::write::outbox::{NewOp, OpSource, OutboxOutcome, Receipt};
@@ -40,9 +40,6 @@ fn file_name(file: &UploadFile, path: &str) -> String {
 }
 
 fn invalid(detail: impl Into<String>) -> DbError { DbError::Invalid { detail: detail.into() } }
-
-/// The key of a transfer: the address of the API.
-fn key_of(model: &str, row: &str, action: &str) -> String { format!("{model}:{row}:{action}") }
 
 impl Database {
     async fn cancel_target(&self, epoch: u64, target: CancelTarget) -> Result<bool, DbError> {
@@ -141,7 +138,7 @@ impl Database {
             let name = file_name(plan.file, &file.path);
             StepsBody { multipart: *multipart, mime: plan.file.source.mime().map_or_else(|| mime_of(&name).to_string(), str::to_string), name, signed_variable: "signedId".into(), item: item.to_string() }.steps()
         });
-        Ok(BatchItem { key: key_of(plan.model, plan.row, plan.action), held: false, on_row: false, fields, source: source.map(|(source, _)| source), prepare: plan.file.source.prepare().map(<[u8]>::to_vec), max_bytes: plan.file.source.max_bytes(), mutation: self.upload_mutation(plan, mutation)?, steps, dimensions: None })
+        Ok(BatchItem { key: transfer_key(plan.model, plan.row, plan.action), held: false, on_row: false, fields, source: source.map(|(source, _)| source), prepare: plan.file.source.prepare().map(<[u8]>::to_vec), max_bytes: plan.file.source.max_bytes(), mutation: self.upload_mutation(plan, mutation)?, steps, dimensions: None })
     }
 
     pub(super) fn single_of(&self, model: &str, action: &str, file: &UploadFile, held: bool) -> Result<Single, DbError> {
@@ -157,8 +154,8 @@ impl Database {
         let asked = model.to_string();
         let member = self.read_in_epoch(epoch, move |database| Ok(database.db.read(&[asked.as_str()], |reader| reader.singleton_member(&asked))?)).await?;
         Ok(match member {
-            Some(member) if member == row || row == crate::schema::SINGLETON => CancelTarget::Singleton { singleton: key_of(model, crate::schema::SINGLETON, action), row: key_of(model, &member, action) },
-            _ => CancelTarget::Exact(key_of(model, row, action)),
+            Some(member) if member == row || row == crate::schema::SINGLETON => CancelTarget::Singleton { singleton: transfer_key(model, crate::schema::SINGLETON, action), row: transfer_key(model, &member, action) },
+            _ => CancelTarget::Exact(transfer_key(model, row, action)),
         })
     }
 
@@ -241,7 +238,7 @@ impl Database {
         let measured = this_db.measured_supply(&model, &action, &source).await?;
         let (name, verb, target) = (model.clone(), action.clone(), row.clone());
         let source = this_db.offload(move || database.supplied_source(&name, &target, &verb, source, measured)).await?;
-        match this_db.transfer_answer(this_db.life.supply_source(epoch, key_of(&model, row.as_str(), &action), source), "supply source").await? {
+        match this_db.transfer_answer(this_db.life.supply_source(epoch, transfer_key(&model, row.as_str(), &action), source), "supply source").await? {
             TransferAnswer::Ok => Ok(()),
             _ => Err(super::database::foreign_reply()),
         }
@@ -249,7 +246,7 @@ impl Database {
 
     pub async fn fail_source(&self, epoch: u64, model: String, row_id: String, action: String, message: String) -> Result<(), DbError> { let this_db = self.clone(); super::database::on_core(self.scope(), async move {
         let (row, _) = this_db.operation_target(epoch, &model, &row_id, Some(&action), true).await?;
-        match this_db.transfer_answer(this_db.life.fail_source(epoch, key_of(&model, row.as_str(), &action), message), "fail source").await? {
+        match this_db.transfer_answer(this_db.life.fail_source(epoch, transfer_key(&model, row.as_str(), &action), message), "fail source").await? {
             TransferAnswer::Ok => Ok(()),
             _ => Err(super::database::foreign_reply()),
         }
@@ -297,7 +294,7 @@ impl Database {
 
     pub async fn commit_staged(&self, epoch: u64, model: String, row_id: String, action: String, values_json: String, variables_json: String) -> Result<WireOperationReceipt, DbError> { let this_db = self.clone(); super::database::on_core(self.scope(), async move {
         this_db.account_call(epoch)?;
-        let (shown, on_row) = match this_db.transfer_answer(this_db.life.staged_dimensions(epoch, key_of(&model, &row_id, &action)), "commit").await? {
+        let (shown, on_row) = match this_db.transfer_answer(this_db.life.staged_dimensions(epoch, transfer_key(&model, &row_id, &action)), "commit").await? {
             TransferAnswer::Dimensions(shown, on_row) => (shown.unwrap_or_default(), on_row),
             _ => return Err(super::database::foreign_reply()),
         };
@@ -321,7 +318,7 @@ impl Database {
         }).await?;
         let wrap = this_db.db.spec(&model)?.upload_action(&action).ok_or_else(|| invalid("upload action is not declared"))?.wrap.clone();
         let refused = planned.is_none();
-        let waiter = this_db.life.commit_upload(epoch, key_of(&model, &row_id, &action), CommitRequest { effects: planned.unwrap_or_default(), variables, wrap, refused });
+        let waiter = this_db.life.commit_upload(epoch, transfer_key(&model, &row_id, &action), CommitRequest { effects: planned.unwrap_or_default(), variables, wrap, refused });
         let TransferAnswer::Receipt(held) = this_db.transfer_answer(waiter, "commit").await? else { return Err(DbError::Internal { detail: "the owner answered a commit with no receipt".into() }) };
         let value = held.optimistic.as_ref().map(|shown| this_db.wire_of_row(&model, shown)).transpose()?;
         Ok(this_db.transfer_receipt(epoch, model, held, value))
@@ -370,19 +367,19 @@ impl Database {
 
     pub async fn cancel_upload(&self, epoch: u64, model: String, row_id: String, action: String) -> Result<bool, DbError> { let this_db = self.clone(); super::database::on_core(self.scope(), async move {
         let (row, _) = this_db.operation_target(epoch, &model, &row_id, Some(&action), true).await?;
-        let target = if row == crate::schema::SINGLETON { CancelTarget::Exact(key_of(&model, &row, &action)) } else { this_db.upload_target(epoch, &model, &row, &action).await? };
+        let target = if row == crate::schema::SINGLETON { CancelTarget::Exact(transfer_key(&model, &row, &action)) } else { this_db.upload_target(epoch, &model, &row, &action).await? };
         this_db.cancel_target(epoch, target).await
     }).await? }
 
     pub async fn cancel_staged(&self, epoch: u64, model: String, row_id: String, action: String) -> Result<bool, DbError> { let this_db = self.clone(); super::database::on_core(self.scope(), async move {
         let (row, _) = this_db.operation_target(epoch, &model, &row_id, Some(&action), true).await?;
-        this_db.cancel_target(epoch, CancelTarget::Exact(key_of(&model, &row, &action))).await
+        this_db.cancel_target(epoch, CancelTarget::Exact(transfer_key(&model, &row, &action))).await
     }).await? }
 
     pub async fn discard_staged(&self, epoch: u64, model: String, row_id: String, action: String) -> Result<bool, DbError> { let this_db = self.clone(); super::database::on_core(self.scope(), async move {
         this_db.account_call(epoch)?;
         let row = id(&row_id)?;
-        let waiter = this_db.life.discard_upload(epoch, key_of(&model, row.as_str(), &action));
+        let waiter = this_db.life.discard_upload(epoch, transfer_key(&model, row.as_str(), &action));
         match this_db.transfer_answer(waiter, "discard staged").await? {
             TransferAnswer::Ok => Ok(true),
             _ => Err(DbError::Internal { detail: "the owner answered a discard with no result".into() }),
@@ -467,7 +464,7 @@ impl Database {
             let (name, verb, target) = (model.clone(), action.clone(), row.clone());
             Some(self.offload(move || database.supplied_source(&name, &target, &verb, source, measured)).await?)
         } else { None };
-        let waiter = self.life.retry_upload(epoch, key_of(&model, row.as_str(), &action), source);
+        let waiter = self.life.retry_upload(epoch, transfer_key(&model, row.as_str(), &action), source);
         let TransferAnswer::Receipt(held) = self.transfer_answer(waiter, "retry").await? else { return Err(DbError::Internal { detail: "the owner answered a retry with no receipt".into() }) };
         let value = held.optimistic.as_ref().map(|shown| self.wire_of_row(&model, shown)).transpose()?;
         Ok(self.transfer_receipt(epoch, model, held, value))
@@ -475,7 +472,7 @@ impl Database {
 
     /// `discard` of the transfer of an action.
     pub(super) async fn discard_transfer(&self, epoch: u64, model: &str, row: &str, action: &str) -> Result<(), DbError> {
-        let waiter = self.life.discard_upload(epoch, key_of(model, row, action));
+        let waiter = self.life.discard_upload(epoch, transfer_key(model, row, action));
         self.transfer_answer(waiter, "discard").await.map(drop)
     }
 

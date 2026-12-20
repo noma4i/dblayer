@@ -32,7 +32,7 @@ mod upload_rows;
 mod prepare_rows;
 mod prepare_import;
 pub(crate) use prepare_import::import_saved_preparations;
-pub(crate) use upload_rows::{split_transfer_key, transfer_key};
+pub(crate) use upload_rows::{transfer_key, TransferKey};
 mod window_read;
 mod db_error;
 mod record;

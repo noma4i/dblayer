@@ -204,7 +204,7 @@ impl TransferState {
     /// The smallest `op_id` among the open transfers of the row decides: a transfer that does not follow the operation of Outbox answers the call itself.
     pub(super) fn select_row(&mut self, (model, rows): (String, Vec<String>), outbox_min: Option<(super::outbox::OpId, String)>, kind: super::outbox_types::SelectKind, rep: ReplyId, version: u64, fx: &mut Fx) {
         self.selecting.remove(&rep);
-        let named = |key: &str| rows.iter().any(|row| key.strip_prefix(&format!("{model}:{row}:")).is_some());
+        let named = |key: &str| crate::store::TransferKey::parse(key).is_some_and(|parsed| parsed.model == model && rows.iter().any(|row| row == parsed.row_id));
         let first = self.scan().filter(|transfer| transfer.stage != TransferStage::Done && named(&transfer.key)).filter_map(|transfer| {
             let op_id = transfer.op_id.or_else(|| self.group_entry(transfer.transfer_id).and_then(|group| self.groups.get(&group)?.op_id))?;
             Some((op_id, transfer.transfer_id))

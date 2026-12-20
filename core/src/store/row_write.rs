@@ -189,8 +189,7 @@ impl RowWrite<'_> {
     }
 
     pub fn touch_upload(&mut self, key: &str) -> Result<CommitResult, StoreError> {
-        let mut parts = key.splitn(3, ':');
-        let (Some(model), Some(id), Some(_)) = (parts.next(), parts.next(), parts.next()) else { return Err(StoreError::Constraint(format!("invalid transfer key: {key}"))) };
+        let Some(super::upload_rows::TransferKey { model, row_id: id, .. }) = super::upload_rows::TransferKey::parse(key) else { return Err(StoreError::Constraint(format!("invalid transfer key: {key}"))) };
         let shown = if id == crate::schema::SINGLETON { Reader::new(self.connection, self.models).singleton_member(model)? } else { None };
         let id = RowId::new(shown.as_deref().unwrap_or(id)).map_err(|error| StoreError::Constraint(error.to_string()))?;
         let mut envelope = BatchPlan::new();

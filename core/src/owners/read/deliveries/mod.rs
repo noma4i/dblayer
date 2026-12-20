@@ -452,7 +452,7 @@ struct Delivery {
 fn entity_row(view: &View) -> Option<(String, &str)> {
     match view.kind {
         Kind::Entity { .. } => Some((crate::store::ddl::table_name(&view.model), view.subject.as_str())),
-        Kind::Blob | Kind::RowUpload => crate::store::split_transfer_key(&view.subject).map(|(model, id, _)| (crate::store::ddl::table_name(model), id)),
+        Kind::Blob | Kind::RowUpload => crate::store::TransferKey::parse(&view.subject).map(|key| (crate::store::ddl::table_name(key.model), key.row_id)),
         _ => None,
     }
 }

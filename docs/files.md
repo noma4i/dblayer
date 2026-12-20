@@ -118,6 +118,8 @@ val later = WireUploadRequest(WireSource.Pending, "{}")
 
 An upload belongs to a declared upload action of the model. A standalone blob upload without a record does not exist: the upload creates or updates a record, and `uploads[action]` on that record shows its state, progress and error.
 
+A row id keeps all its characters, including colons: the upload of the row `c1:child` is never the upload of the row `c1`. Every call that takes a row id and an action, such as `cancelUpload`, `retry` and `discard`, and the saved key of an operation, address exactly that row, also after a restart.
+
 An upload sends a local file to storage and then runs one content mutation with the stored blob. It is an operation of the library: it lives in the same queue as other pending operations, survives restarts, and shows its state on the record.
 
 After the upload call returns, the library owns a copy of the source. The application can delete its temporary file.

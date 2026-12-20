@@ -29,8 +29,7 @@ impl AliasMap {
 
     /// The key `model:row:action` with the real id of its row when a swap gave one.
     pub(super) fn canonical_key(&self, key: &str) -> String {
-        let Some((model, rest)) = key.split_once(':') else { return key.to_string() };
-        let Some((row, action)) = rest.rsplit_once(':') else { return key.to_string() };
-        self.real(model, row).map_or_else(|| key.to_string(), |real| format!("{model}:{real}:{action}"))
+        let Some(crate::store::TransferKey { model, row_id, action }) = crate::store::TransferKey::parse(key) else { return key.to_string() };
+        self.real(model, row_id).map_or_else(|| key.to_string(), |real| crate::store::transfer_key(model, real, action))
     }
 }
