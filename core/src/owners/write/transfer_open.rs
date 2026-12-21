@@ -95,6 +95,11 @@ impl TransferState {
             let id = self.insert_restored(&row, TransferStage::Failed);
             return self.failed_restored(id, "RestoreFailed".into(), fx);
         }
+        if let Some(saved) = outcomes.get(&row.transfer_id).filter(|cycles| matches!(cycles.get(&row.cycle_id.max(1)), Some(OutboxOutcome::Unconfirmed))) {
+            let id = self.insert_restored(&row, TransferStage::Mutating);
+            if let Some(transfer) = self.transfers.get_mut(&id) { transfer.outcomes = saved.clone(); }
+            return self.unconfirmed(id, fx);
+        }
         if row.held {
             let id = self.insert_restored(&row, TransferStage::Ready);
             if row.copying { return self.restore_copy(id, fx); }
@@ -189,6 +194,10 @@ impl TransferState {
                     self.set(id, TransferStage::PersistingFailure);
                     self.begin_failure_at(now, id, error.clone(), false, row.failed_at, fx);
                 }
+            }
+            Some(OutboxOutcome::Unconfirmed) => {
+                self.set(id, TransferStage::Mutating);
+                self.unconfirmed(id, fx);
             }
             Some(OutboxOutcome::Ended(_)) => self.drop_transfer(id, fx),
             None => {

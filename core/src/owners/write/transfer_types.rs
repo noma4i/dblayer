@@ -422,6 +422,7 @@ pub enum Shown {
     Uploading { progress: u32 },
     Preparing { progress: u32 },
     Failed { error: String },
+    Unconfirmed,
     Gone,
 }
 
@@ -436,6 +437,7 @@ impl Shown {
             Self::Uploading { progress } => (3, *progress),
             Self::Failed { .. } => (4, 0),
             Self::Gone => (5, 0),
+            Self::Unconfirmed => (6, 0),
         }
     }
 
@@ -448,6 +450,7 @@ impl Shown {
             Self::Uploading { progress: 100.. } => (UploadStatus::Sending, Some(UploadStage::Mutation)),
             Self::Uploading { .. } => (UploadStatus::Uploading, Some(UploadStage::Part)),
             Self::Failed { .. } => (UploadStatus::Failed, None),
+            Self::Unconfirmed => (UploadStatus::Unconfirmed, None),
             Self::Gone => return None,
         })
     }
@@ -585,6 +588,8 @@ pub enum TransferStage {
     PersistingBatchIntent,
     Mutating,
     Failed,
+    /// The server cannot say whether the final write ran: the file and the operation stay, nothing sends again.
+    Unconfirmed,
     Done,
 }
 

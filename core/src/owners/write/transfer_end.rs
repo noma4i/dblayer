@@ -25,6 +25,7 @@ impl TransferState {
         let Some(transfer) = self.transfers.get_mut(&id) else { return };
         let (stage, batched, committing) = (transfer.stage, transfer.batch_id.is_some(), transfer.commit_reply.is_some());
         let supplying = transfer.supply_back.is_some();
+        if stage == TransferStage::Unconfirmed { return Self::refuse(fx, rep, Fault::InFlight); }
         if cancel && stage == TransferStage::PersistingPrepared { transfer.skip_keep = true; }
         if stage == TransferStage::Mutating && !Self::defers_removal(stage, batched, supplying, committing) && self.group_entry(id).is_some_and(|group| self.phase_of(group) == Some(BatchPhase::Mutating)) {
             return Self::refuse(fx, rep, Fault::InFlight);
@@ -388,7 +389,7 @@ impl TransferState {
 
     pub(super) fn failure_committed(&mut self, now: crate::runtime::Time, id: TransferId, fx: &mut Fx) {
         self.leave_retry(id, fx);
-        let Some(transfer) = self.transfers.get_mut(&id) else { return };
+        let Some(transfer) = self.transfers.get_mut(&id).filter(|transfer| transfer.stage != TransferStage::Unconfirmed) else { return };
         if transfer.failure_abort {
             if let Some(upload_id) = transfer.upload_id.take() {
                 self.orphans.insert(upload_id, transfer.key.clone());

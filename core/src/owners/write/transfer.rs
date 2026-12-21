@@ -33,6 +33,7 @@ impl TransferState {
             TransferStage::Preparing | TransferStage::Measuring | TransferStage::PersistingPrepared => Shown::Preparing { progress: transfer.prep.as_ref().map_or(100, |prep| prep.percent) },
             TransferStage::AwaitingSource => Shown::WaitingSource,
             TransferStage::Failed => Shown::Failed { error: transfer.error.clone().unwrap_or_default() },
+            TransferStage::Unconfirmed => Shown::Unconfirmed,
             TransferStage::Done => Shown::Gone,
             TransferStage::Completing | TransferStage::PersistingComplete | TransferStage::Held | TransferStage::PersistingCommit => Shown::Uploading { progress: Self::share(transfer, self.sizing.part_size, true).unwrap_or(transfer.floor) },
             TransferStage::BatchReady | TransferStage::PersistingBatchIntent | TransferStage::Mutating => Shown::Uploading { progress: 100 },
@@ -645,6 +646,31 @@ impl TransferState {
         }
     }
 
+    /// The final write of the cycle is unknown: it supersedes `Failed`, answers every waiter and releases the round. Nothing is removed, expired or sent again.
+    pub(super) fn unconfirmed(&mut self, id: TransferId, fx: &mut Fx) {
+        let Some(transfer) = self.transfers.get_mut(&id).filter(|transfer| matches!(transfer.stage, TransferStage::Mutating | TransferStage::PersistingFailure | TransferStage::Failed)) else { return };
+        transfer.stage = TransferStage::Unconfirmed;
+        transfer.outcomes.insert(transfer.cycle_id, OutboxOutcome::Unconfirmed);
+        transfer.error = None;
+        transfer.failed_at = None;
+        transfer.failure_abort = false;
+        transfer.intent_live = true;
+        transfer.discard_sent = false;
+        let group = transfer.batch_id;
+        let cancels = std::mem::take(&mut transfer.cancel_replies);
+        let discards = std::mem::take(&mut transfer.discard_waiters);
+        let withdraws = std::mem::take(&mut transfer.withdraw_waiters);
+        if !transfer.commands.is_empty() { self.removal_pending.insert(id); }
+        if let Some(entry) = group.and_then(|group| self.groups.get_mut(&group)).filter(|entry| entry.phase == BatchPhase::Collecting) { entry.phase = BatchPhase::Singles; }
+        for (waiter, cancel) in cancels { reply(fx, waiter, if cancel { TransferAnswer::Cancelled(false) } else { TransferAnswer::Err(Fault::InFlight) }); }
+        for waiter in discards { reply(fx, waiter, TransferAnswer::Err(Fault::InFlight)); }
+        for waiter in withdraws { reply(fx, waiter, TransferAnswer::Cancelled(false)); }
+        self.leave_retry(id, fx);
+        self.show(id, Shown::Unconfirmed, fx);
+        self.settle(id, OutboxOutcome::Unconfirmed, fx);
+        self.rounds_idle(id, fx);
+    }
+
     pub(super) fn answer_discarded_outcome(&mut self, id: TransferId, answer: TransferAnswer, fx: &mut Fx) {
         let Some((cycle, _)) = self.confirmed_discards.remove(&id) else { return };
         let Some(transfer) = self.transfers.get_mut(&id) else { return };
@@ -1022,7 +1048,7 @@ impl TransferState {
             return;
         }
         let stage = pending.ids.first().and_then(|id| self.stage_of(*id));
-        if matches!(stage, Some(TransferStage::PersistingFailure | TransferStage::Failed)) && pending.kind != StoreKind::Failed { return; }
+        if matches!(stage, Some(TransferStage::PersistingFailure | TransferStage::Failed | TransferStage::Unconfirmed)) && pending.kind != StoreKind::Failed { return; }
         let persisting = matches!(stage, Some(TransferStage::PersistingCopy | TransferStage::PersistingAttempt | TransferStage::PersistingBatchIntent | TransferStage::PersistingRetry | TransferStage::PersistingPart | TransferStage::PersistingComplete | TransferStage::PersistingFailure | TransferStage::PersistingPrepared | TransferStage::Removing));
         match (&rejected.reason, persisting) {
             (RejectReason::Invalid(_), true) if stage == Some(TransferStage::Removing) && pending.kind == StoreKind::Removed => {}
@@ -1095,7 +1121,7 @@ impl TransferState {
         let Some(input) = self.hold_result(input) else { return };
         match input {
             TransferInput::CloudRowsErased { rows } => {
-                let ids: Vec<_> = self.transfers.values().filter(|transfer| !transfer.submitted && !matches!(transfer.stage, TransferStage::PersistingFailure | TransferStage::Removing | TransferStage::Failed | TransferStage::Done) && rows.contains(&(transfer.mutation.model.clone(), transfer.mutation.row_id.clone()))).map(|transfer| transfer.transfer_id).collect();
+                let ids: Vec<_> = self.transfers.values().filter(|transfer| !transfer.submitted && !matches!(transfer.stage, TransferStage::PersistingFailure | TransferStage::Removing | TransferStage::Failed | TransferStage::Unconfirmed | TransferStage::Done) && rows.contains(&(transfer.mutation.model.clone(), transfer.mutation.row_id.clone()))).map(|transfer| transfer.transfer_id).collect();
                 for id in ids { self.begin_failure(now, id, "cloud account changed".into(), true, fx); }
             }
             TransferInput::ForgetPrepared { epoch, source_sha256, prepare_sha256, reply: id } => {

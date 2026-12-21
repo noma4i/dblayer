@@ -42,7 +42,7 @@ impl TransferState {
             TransferStage::Reserving | TransferStage::Accepting | TransferStage::PersistingPrepared | TransferStage::PersistingCopy | TransferStage::PersistingRetry | TransferStage::PersistingFailure | TransferStage::Removing | TransferStage::PersistingAttempt | TransferStage::PersistingPart | TransferStage::PersistingComplete | TransferStage::PersistingCommit | TransferStage::PersistingBatchIntent => false,
             TransferStage::Uploading | TransferStage::Completing => transfer.waiting_retry || transfer.pending_step.is_some() || !transfer.in_flight,
             TransferStage::Ready => transfer.waiting_retry || self.starts_held || self.online != Some(true) || self.active() >= self.slots || !self.can_start(transfer),
-            TransferStage::WaitingDeclaration | TransferStage::AwaitingSource | TransferStage::Copying | TransferStage::CopyReady | TransferStage::Preparing | TransferStage::Measuring | TransferStage::Held | TransferStage::BatchReady | TransferStage::Mutating | TransferStage::Failed | TransferStage::Done => true,
+            TransferStage::WaitingDeclaration | TransferStage::AwaitingSource | TransferStage::Copying | TransferStage::CopyReady | TransferStage::Preparing | TransferStage::Measuring | TransferStage::Held | TransferStage::BatchReady | TransferStage::Mutating | TransferStage::Failed | TransferStage::Unconfirmed | TransferStage::Done => true,
         })
     }
 
@@ -397,7 +397,7 @@ impl TransferState {
     }
 
     pub(super) fn mutation_outcome(&mut self, now: crate::runtime::Time, id: TransferId, (outcome, row_never_created): (OutboxOutcome, bool), fx: &mut Fx) {
-        if !self.waits_for_discard(id) { return; }
+        if !self.waits_for_discard(id) && !matches!(outcome, OutboxOutcome::Unconfirmed) { return; }
         if let Some(transfer) = self.transfers.get_mut(&id).filter(|transfer| !transfer.withdraw_waiters.is_empty()) {
             match outcome {
                 // D-496: a cancelled upload keeps its prepared file.
@@ -408,8 +408,9 @@ impl TransferState {
         }
         let waiting = self.transfers.get(&id).is_some_and(|transfer| !transfer.discard_waiters.is_empty() || !transfer.cancel_replies.is_empty());
         let failed_waiting = waiting && self.stage_of(id) == Some(TransferStage::Failed);
-        let next_single = (!matches!(outcome, OutboxOutcome::Ended(_)) && !(failed_waiting && !matches!(outcome, OutboxOutcome::Confirmed { .. } | OutboxOutcome::Discarded))).then(|| self.group_entry(id)).flatten().filter(|group| self.phase_of(*group) == Some(BatchPhase::Singles));
+        let next_single = (!matches!(outcome, OutboxOutcome::Ended(_)) && !(failed_waiting && !matches!(outcome, OutboxOutcome::Confirmed { .. } | OutboxOutcome::Discarded | OutboxOutcome::Unconfirmed))).then(|| self.group_entry(id)).flatten().filter(|group| self.phase_of(*group) == Some(BatchPhase::Singles));
         match outcome {
+            OutboxOutcome::Unconfirmed => self.unconfirmed(id, fx),
             OutboxOutcome::Confirmed { revision, result, row_id } => {
                 for replacement in self.replacements.values_mut().filter(|replacement| replacement.old == id && replacement.direct.is_some()) { replacement.confirmed = true; }
                 if let Some(transfer) = self.transfers.get_mut(&id) {
