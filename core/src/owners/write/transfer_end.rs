@@ -444,7 +444,7 @@ impl TransferState {
                     Self::refuse(fx, rep, Fault::Ended(cause));
                 }
             }
-            Removal::Confirmed { .. } => {
+            Removal::Confirmed { .. } | Removal::WithoutData { .. } => {
                 for (rep, cancel) in cancels {
                     reply(fx, rep, if cancel { TransferAnswer::Cancelled(false) } else { TransferAnswer::Err(Fault::NotFound) });
                 }
@@ -490,11 +490,12 @@ impl TransferState {
             match removal.clone() {
                 Removal::Cancel | Removal::Discarded => self.settle(id, OutboxOutcome::Discarded, fx),
                 Removal::Confirmed(outcome) => self.settle(id, outcome, fx),
+                Removal::WithoutData { receipt_ids } => self.settle(id, OutboxOutcome::CompletedWithoutData { receipt_ids }, fx),
                 Removal::CopyFailed { .. } | Removal::Storage | Removal::Invalid { .. } => run(fx, TransferEffect::DeleteFile { path: file_id(id) }),
             }
             if let Some((file, _)) = self.transfers.get(&id).and_then(|transfer| transfer.keep_prepared.as_ref()) {
                 run(fx, TransferEffect::KeepPrepared { transfer_id: id, file: file.clone() });
-            } else if matches!(removal, Removal::Cancel | Removal::Discarded | Removal::Confirmed { .. }) && self.transfers.get(&id).is_some_and(|transfer| transfer.source.is_some() || transfer.restore_element.as_ref().is_some_and(|(_, holder)| holder.is_some())) {
+            } else if matches!(removal, Removal::Cancel | Removal::Discarded | Removal::Confirmed { .. } | Removal::WithoutData { .. }) && self.transfers.get(&id).is_some_and(|transfer| transfer.source.is_some() || transfer.restore_element.as_ref().is_some_and(|(_, holder)| holder.is_some())) {
                 self.delete_copy(id, fx);
             }
             self.finish(id, fx);
@@ -554,6 +555,7 @@ impl TransferState {
                     match removal {
                         Removal::Cancel | Removal::Discarded => self.settle(id, OutboxOutcome::Discarded, fx),
                         Removal::Confirmed(outcome) => self.settle(id, outcome, fx),
+                        Removal::WithoutData { receipt_ids } => self.settle(id, OutboxOutcome::CompletedWithoutData { receipt_ids }, fx),
                         Removal::CopyFailed { .. } | Removal::Storage | Removal::Invalid { .. } => {}
                     }
                     answered.push(id);

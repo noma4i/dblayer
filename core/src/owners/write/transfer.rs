@@ -364,8 +364,6 @@ impl TransferState {
                 if kind == StoreKind::Unconfirmed {
                     ops.push(StoreOp::Outcome { owner: OutcomeOwner::Transfer, id, cycle_id: transfer.cycle_id, model: transfer.mutation.model.clone(), outcome: OutboxOutcome::Unconfirmed });
                     if let Some(op_id) = transfer.op_id.filter(|_| transfer.has_operation) { ops.push(StoreOp::MarkUnconfirmed { op_id }); }
-                    let answers: std::collections::BTreeSet<u64> = transfer.answer_saved.into_iter().chain(Self::file_request(transfer)).collect();
-                    ops.extend(answers.into_iter().map(|request_id| StoreOp::RemoveAnswer { request_id }));
                 } else if kind == StoreKind::Removed {
                     if let (Some(source_sha256), Some(prepare_sha256)) = (&transfer.source_sha256, &transfer.prepare_sha256) {
                         if let Some((file, created_at)) = &transfer.keep_prepared {
@@ -483,6 +481,11 @@ impl TransferState {
                         ops.push(StoreOp::Intent { op_id, created_at: transfer.created_at.0, model: transfer.mutation.model.clone(), row_id: transfer.mutation.row_id.clone(), action: transfer.mutation.action.clone(), payload: body.replace(SIGNED_ID_SENTINEL, signed), effects: Default::default(), origin: crate::owners::store::IntentOrigin::Transfer { transfer_id: transfer.transfer_id }, attempts: 1, cycle_id: cycle_of(transfer, kind) });
                     }
                 }
+                // A terminal step consumes its answer in the batch that records its outcome.
+                if kind == StoreKind::Unconfirmed || (kind == StoreKind::Removed && matches!(transfer.removal, Some(Removal::WithoutData { .. }))) {
+                    let answers: std::collections::BTreeSet<u64> = transfer.answer_saved.into_iter().chain(Self::file_request(transfer)).collect();
+                    ops.extend(answers.into_iter().map(|request_id| StoreOp::RemoveAnswer { request_id }));
+                }
                 ops
             }))
             .chain(numbers)
@@ -520,7 +523,7 @@ impl TransferState {
     pub(super) fn removal_orphan(transfer: &Transfer, removal: &Removal) -> Option<String> {
         match removal {
             Removal::Cancel => Self::orphan_of(transfer),
-            Removal::Discarded => transfer.upload_id.clone().filter(|_| !transfer.aborted),
+            Removal::Discarded | Removal::WithoutData { .. } => transfer.upload_id.clone().filter(|_| !transfer.aborted),
             _ => None,
         }
     }
@@ -1174,7 +1177,7 @@ impl TransferState {
             TransferInput::WhenQuiet { .. } => {}
             TransferInput::UploadMinted { transfer_id, request_id, upload_id, key, .. } => self.upload_minted(transfer_id, request_id, upload_id, key, fx),
             TransferInput::StepError { transfer_id, attempt_id, temporary, error } => self.step_error(now, transfer_id, attempt_id, (temporary, error), fx),
-            TransferInput::StepUnconfirmed { transfer_id, attempt_id } => self.step_unconfirmed(now, transfer_id, attempt_id, fx),
+            TransferInput::StepTerminal { transfer_id, attempt_id, terminal } => self.step_terminal(now, transfer_id, attempt_id, terminal, fx),
             TransferInput::Completed { transfer_id, attempt_id, signed_id } => self.completed(now, transfer_id, attempt_id, signed_id, fx),
             TransferInput::CompleteError { transfer_id, attempt_id, temporary, error } => self.complete_error(now, transfer_id, attempt_id, (temporary, error), fx),
             TransferInput::MutationOutcome { transfer_id, cycle_id, outcome, intent_removed: _, row_never_created } => {

@@ -30,6 +30,8 @@ pub enum TransportError {
     Decode(String),
     #[error("unconfirmed: the server cannot confirm the write")]
     Unconfirmed,
+    #[error("the write completed without data")]
+    CompletedWithoutData { receipt_ids: Vec<String> },
     #[error("no scripted reply for {0}")]
     Unscripted(String),
     #[error("storage: {0}")]

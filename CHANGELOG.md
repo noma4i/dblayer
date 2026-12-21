@@ -32,6 +32,7 @@
 - Withdraw direct session calls cancelled while a rate limit delays them.
 - Keep each cloud send result when another record in the batch fails.
 - Keep pending requests through power loss, so sequence numbers are not reused.
+- End uploads with `CompletedWithoutData` when a file step returns no data.
 
 ### Removed
 

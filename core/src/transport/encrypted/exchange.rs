@@ -170,7 +170,7 @@ pub(crate) fn session_failure(error: crate::owners::session::SessionError) -> Tr
         Failed::SequenceConflict => TransportError::Session { code: SessionCode::SequenceConflict, detail: "the sequence of the request conflicts with the server".into() },
         Failed::Invalid => TransportError::Decode("the answer does not confirm the sequence".into()),
         Failed::Unconfirmed => TransportError::Unconfirmed,
-        Failed::CompletedWithoutData { .. } => TransportError::Decode("the write completed without data".into()),
+        Failed::CompletedWithoutData { receipt_ids } => TransportError::CompletedWithoutData { receipt_ids },
         Failed::Unauthorized => TransportError::Http { status: 401, body: String::new() },
         Failed::Security { code, detail } => TransportError::Security { code, detail },
         Failed::Http { status } => TransportError::Http { status, body: "the request was refused".into() },

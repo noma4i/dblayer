@@ -690,7 +690,12 @@ impl TransferState {
     pub(super) fn remove_with(&mut self, id: TransferId, removal: Removal, fx: &mut Fx) {
         self.release_step(id, fx);
         // A write without data replaces an earlier failure of the cycle.
-        if let (Some(transfer), Removal::Confirmed(outcome @ OutboxOutcome::CompletedWithoutData { .. })) = (self.transfers.get_mut(&id), &removal) { transfer.outcomes.insert(transfer.cycle_id, outcome.clone()); }
+        let without_data = match &removal {
+            Removal::Confirmed(outcome @ OutboxOutcome::CompletedWithoutData { .. }) => Some(outcome.clone()),
+            Removal::WithoutData { receipt_ids } => Some(OutboxOutcome::CompletedWithoutData { receipt_ids: receipt_ids.clone() }),
+            _ => None,
+        };
+        if let (Some(transfer), Some(outcome)) = (self.transfers.get_mut(&id), without_data) { transfer.outcomes.insert(transfer.cycle_id, outcome); }
         self.stage_removal(id, removal);
     }
 

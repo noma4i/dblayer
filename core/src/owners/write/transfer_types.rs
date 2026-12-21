@@ -326,6 +326,14 @@ pub struct AbortFault {
 }
 
 #[derive(Clone, Debug)]
+pub enum StepTerminal {
+    /// The server cannot say whether it ran.
+    Unconfirmed,
+    /// The server ran it and gives no result.
+    CompletedWithoutData { receipt_ids: Vec<String> },
+}
+
+#[derive(Clone, Debug)]
 pub enum TransferInput {
     CloudRowsErased { rows: BTreeSet<(String, String)> },
     ForgetPrepared { epoch: Epoch, source_sha256: String, prepare_sha256: String, reply: ReplyId },
@@ -366,8 +374,8 @@ pub enum TransferInput {
     WhenQuiet { reply: ReplyId },
     UploadMinted { transfer_id: TransferId, attempt_id: AttemptId, request_id: u64, upload_id: String, key: Key },
     StepError { transfer_id: TransferId, attempt_id: AttemptId, temporary: bool, error: String },
-    /// The server cannot say whether the step or `complete` of the attempt ran.
-    StepUnconfirmed { transfer_id: TransferId, attempt_id: AttemptId },
+    /// The step or `complete` of the attempt ended without a result: it is not sent again and no final mutation follows.
+    StepTerminal { transfer_id: TransferId, attempt_id: AttemptId, terminal: StepTerminal },
     Completed { transfer_id: TransferId, attempt_id: AttemptId, signed_id: Option<String> },
     CompleteError { transfer_id: TransferId, attempt_id: AttemptId, temporary: bool, error: String },
     MutationOutcome { transfer_id: TransferId, cycle_id: CycleId, outcome: OutboxOutcome, intent_removed: bool, row_never_created: bool },
@@ -603,6 +611,8 @@ pub enum Removal {
     Cancel,
     /// The final write ran: the outcome of its cycle, with rows or without data.
     Confirmed(crate::owners::write::outbox::OutboxOutcome),
+    /// A file step ran without data: the unsent write and its optimistic effects go.
+    WithoutData { receipt_ids: Vec<String> },
     Discarded,
     CopyFailed { error: String },
     Storage,

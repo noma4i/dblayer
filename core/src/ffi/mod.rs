@@ -228,6 +228,7 @@ impl From<crate::transport::TransportError> for DbError {
             TransportError::Unscripted(detail) | TransportError::Internal(detail) => Self::Internal { detail },
             TransportError::Storage(detail) => Self::Storage { detail },
             TransportError::Unconfirmed => Self::Unconfirmed,
+            TransportError::CompletedWithoutData { receipt_ids } => Self::CompletedWithoutData { receipt_ids },
         }
     }
 }

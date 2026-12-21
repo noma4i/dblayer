@@ -11,7 +11,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 
 use super::failure;
-use super::transfer::{file_id, prepared_file_id, staged_file_id, task_id, AbortFault, CachedBlob, StatusSink, Source, Steps, TaskKind, TransferAnswer, TransferEffect, TransferId, TransferInput, Transfers, DETACHED_TASK};
+use super::transfer::{file_id, prepared_file_id, staged_file_id, task_id, AbortFault, CachedBlob, StatusSink, Source, StepTerminal, Steps, TaskKind, TransferAnswer, TransferEffect, TransferId, TransferInput, Transfers, DETACHED_TASK};
 use super::wire::{Flights, Running, Wire};
 use crate::store::files::{CopiedSource, FileDirectories};
 use crate::owners::contract::{Drained, ReplyId};
@@ -367,7 +367,8 @@ impl TransferExecutor {
             },
             move |result| match result {
                 Ok(done) => Some(TransferInput::StepOk { transfer_id, attempt_id, part, upload_id: done.upload_id, etag: done.etag }),
-                Err(TransportError::Unconfirmed) => Some(TransferInput::StepUnconfirmed { transfer_id, attempt_id }),
+                Err(TransportError::Unconfirmed) => Some(TransferInput::StepTerminal { transfer_id, attempt_id, terminal: StepTerminal::Unconfirmed }),
+                Err(TransportError::CompletedWithoutData { receipt_ids }) => Some(TransferInput::StepTerminal { transfer_id, attempt_id, terminal: StepTerminal::CompletedWithoutData { receipt_ids } }),
                 Err(error) => Some(TransferInput::StepError { transfer_id, attempt_id, temporary: temporary(&error), error: failure::of_transport(&error) }),
             },
         );
@@ -387,7 +388,8 @@ impl TransferExecutor {
             },
             move |result| Some(match result {
                 Ok(signed_id) => TransferInput::Completed { transfer_id, attempt_id, signed_id },
-                Err(TransportError::Unconfirmed) => TransferInput::StepUnconfirmed { transfer_id, attempt_id },
+                Err(TransportError::Unconfirmed) => TransferInput::StepTerminal { transfer_id, attempt_id, terminal: StepTerminal::Unconfirmed },
+                Err(TransportError::CompletedWithoutData { receipt_ids }) => TransferInput::StepTerminal { transfer_id, attempt_id, terminal: StepTerminal::CompletedWithoutData { receipt_ids } },
                 Err(error) => TransferInput::CompleteError { transfer_id, attempt_id, temporary: temporary(&error), error: failure::of_transport(&error) },
             }),
         );

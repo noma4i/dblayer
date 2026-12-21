@@ -401,6 +401,7 @@ A finished upload closes its operation and removes its entry from `uploads`, . T
 - A `403` renews the single-upload url or affected part url after backoff. The renewal uses that PUT step's retry budget. Urls older than the presign lifetime are requested again for unfinished parts.
 - The final content mutation uses the [outbox retry policy](server-sync.md#retries), including its saved budget and encrypted request identity.
 - Retrying the content mutation preserves confirmed file transfers.
+- When the server ran a file step or the completion and gives no result, the upload ends. Its receipt throws `CompletedWithoutData` with the row ids you may see, possibly none. The content mutation does not run and the step is not sent again. The optimistic value goes away.
 - The grant, including `signedId`, `blobId`, URL and headers, is stored before PUT. A separate flag records confirmed transfer.
 - A restarted unfinished PUT saves another attempt before sending. `retry(action)` after a failed content mutation skips confirmed transfers.
 - A multipart failure calls `abort` only while parts remain unconfirmed. After all parts are confirmed, a failed `complete` preserves their ETags and upload id.

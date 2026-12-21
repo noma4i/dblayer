@@ -235,8 +235,8 @@ impl TransferState {
         self.start_in_order(now, fx);
     }
 
-    /// The attempt stops and its slot is free; the outcome is written before it is shown.
-    pub(super) fn step_unconfirmed(&mut self, now: crate::runtime::Time, id: TransferId, attempt_id: AttemptId, fx: &mut Fx) {
+    /// The attempt stops and its slot is free; the outcome is written before any waiter learns it.
+    pub(super) fn step_terminal(&mut self, now: crate::runtime::Time, id: TransferId, attempt_id: AttemptId, terminal: StepTerminal, fx: &mut Fx) {
         if !self.live(id, TransferStage::Uploading, attempt_id) && !self.live(id, TransferStage::Completing, attempt_id) {
             return;
         }
@@ -244,8 +244,13 @@ impl TransferState {
         fx.push(Effect::Cancel(put_timer(attempt_id)));
         let Some(transfer) = self.transfers.get_mut(&id) else { return };
         transfer.in_flight = false;
-        transfer.stage = TransferStage::PersistingUnconfirmed;
-        self.store(&[id], StoreKind::Unconfirmed, fx);
+        match terminal {
+            StepTerminal::Unconfirmed => {
+                transfer.stage = TransferStage::PersistingUnconfirmed;
+                self.store(&[id], StoreKind::Unconfirmed, fx);
+            }
+            StepTerminal::CompletedWithoutData { receipt_ids } => self.remove_with_batch(id, Removal::WithoutData { receipt_ids }, fx),
+        }
         self.start_in_order(now, fx);
     }
 
