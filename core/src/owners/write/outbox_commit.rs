@@ -66,8 +66,6 @@ impl OutboxState {
         operation.request_id = crate::owners::contract::next_request_id();
         operation.attempts = 1;
         operation.attempt_unsent = true;
-        // A write that went out before never expires in the queue.
-        operation.sends = operation.sends.max(1);
         operation.sent = false;
         operation.pending_owned = false;
         operation.pair_in_flight = false;

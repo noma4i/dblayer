@@ -333,7 +333,7 @@ impl OutboxState {
 
     pub(super) fn expired(&self, now: u64, op_id: OpId) -> bool {
         let Some(operation) = self.ops.get(&op_id) else { return false };
-        !operation.consented && operation.attempts <= 1 && operation.sends == 0 && !operation.pending_owned && operation.op.expires_after.is_some_and(|after| u128::from(now.saturating_sub(operation.created_at)) > after.as_millis())
+        operation.cycle_id == 1 && operation.attempts <= 1 && operation.sends == 0 && !operation.pending_owned && operation.op.expires_after.is_some_and(|after| u128::from(now.saturating_sub(operation.created_at)) > after.as_millis())
     }
 
     /// The Queued operations in `seq` order: each one goes out while a slot is free or ends `Rejected{Expired}`.

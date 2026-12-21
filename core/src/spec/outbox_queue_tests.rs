@@ -76,6 +76,23 @@ fn out_queued_expired() {
     }
 }
 
+#[test]
+fn out_replaced_write_does_not_expire_after_restore() {
+    for attempts in [0, 1] {
+        let mut twin = Twin::bare();
+        declare(&mut twin);
+        let op = NewOp { expires_after: Some(Duration::from_secs(10)), ..model_op("r", Policy::Rollback, false) };
+        twin.det.tick(Time(11_000));
+        let replaced = StoredOp { op, cycle_id: 2, attempts, ..stored(1, "r") };
+        let mut ready = twin.post(OutboxInput::Restored { ops: vec![replaced], pending_lost: false });
+        ready.extend(twin.post(OutboxInput::RestoreReady { epoch: EPOCH }));
+        assert!(!kinds(&ready).contains(&o_rollback()), "attempts {attempts}: a replaced write is not expired: {ready:?}");
+        let mut sent = sent_ids(&ready);
+        if kinds(&ready).contains(&crate::owners::write::outbox::CommitKind::Attempt) { sent.extend(sent_ids(&twin.committed(1))); }
+        assert_eq!(sent, vec![1], "attempts {attempts}: the replaced write goes out once without a further wakeup: {ready:?}");
+    }
+}
+
 fn o_rollback() -> crate::owners::write::outbox::CommitKind { crate::owners::write::outbox::CommitKind::Rollback }
 
 struct Dice(u64);

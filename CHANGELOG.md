@@ -26,6 +26,7 @@
 
 ### Fixed
 
+- Keep an explicitly repeated write from expiring after a key change or restart.
 - Keep a write with an unknown receipt instead of rolling it back.
 - Keep an active unconfirmed upload outcome past the seven-day cleanup.
 - Count sent bytes of an unconfirmed upload from confirmed parts.
