@@ -9,6 +9,7 @@ use super::rig_tests::{bound, Switchable, World};
 use crate::ffi::{Config, Database, DbError, EncryptedHttp, EncryptedSessionOperation, FetchPorts, OnlineSink, OpenDatabase, OpenOptions, OpenPorts, PlatformObserver, TestClock};
 use crate::transport::encrypted::tests::bootstrap_tests::reply_with;
 use crate::transport::encrypted::tests::fake_server_tests::{decrypt_request, seal_response};
+use crate::test_wait::signalled;
 use crate::transport::SessionCode;
 
 const WRITE: &str = "UnregisterDevice";
@@ -29,6 +30,9 @@ struct ConflictHttp {
     outer: Option<i64>,
     spent: OnceLock<&'static str>,
     sent: Mutex<Vec<Value>>,
+    refreshed: OnceLock<&'static str>,
+    configs: Mutex<Vec<Value>>,
+    fetched: tokio::sync::Notify,
 }
 
 #[async_trait::async_trait]
@@ -38,10 +42,18 @@ impl EncryptedHttp for ConflictHttp {
 
     async fn send(&self, request: crate::transport::HttpRequest) -> crate::transport::RawOutcome {
         if request.author == crate::transport::Author::Bootstrap {
-            let answer = reply_with(&decrypt_request(&request.body).unwrap(), |response| {
+            let plain = decrypt_request(&request.body).unwrap();
+            let earlier = {
+                let mut configs = self.configs.lock().unwrap();
+                configs.push(plain.clone());
+                configs.len() - 1
+            };
+            let epoch = self.refreshed.get().copied().filter(|_| earlier > 0).unwrap_or("server-a");
+            let answer = reply_with(&plain, move |response| {
                 response["body"]["writeReceipts"] = json!(1);
-                response["body"]["epoch"] = json!("server-a");
+                response["body"]["epoch"] = json!(epoch);
             });
+            self.fetched.notify_waiters();
             return crate::transport::RawOutcome::response(answer.status, answer.body);
         }
         if request.operation != WRITE {
@@ -72,7 +84,7 @@ async fn signed_in(conflicts: usize) -> (Arc<Database>, Arc<ConflictHttp>) {
 
 async fn answering(conflicts: usize, receipt: &'static str, outer: Option<i64>) -> (Arc<Database>, Arc<ConflictHttp>) {
     let world = World::new("server", "A", true);
-    let http = Arc::new(ConflictHttp { world: world.clone(), conflicts: conflicts.into(), receipt, outer, spent: Default::default(), sent: Default::default() });
+    let http = Arc::new(ConflictHttp { world: world.clone(), conflicts: conflicts.into(), receipt, outer, spent: Default::default(), sent: Default::default(), refreshed: Default::default(), configs: Default::default(), fetched: Default::default() });
     let mut config = crate::transport::encrypted::tests::protocol_tests::config();
     config.endpoints.session_operations.insert("login_link".into(), EncryptedSessionOperation { path: "/api/auth/login_link".into(), class: crate::transport::EncryptedOperationClass::Authenticated });
     let clock = TestClock::new(1_000_000);
@@ -185,6 +197,30 @@ async fn a_done_receipt_on_a_conflict_settles_the_write() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unknown_receipt_on_a_conflict_settles_the_write() {
     assert_settles("unknown").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn receipt_unknown_refresh_gives_the_next_write_the_new_epoch() {
+    let (database, http) = answering(1, "unknown", None).await;
+    http.refreshed.set("server-b").unwrap();
+    let settled = write(&database).await;
+    assert!(matches!(settled, Err(DbError::Unconfirmed)), "{settled:?}");
+
+    bound(signalled(&http.fetched, "the config refresh after unknown", || http.configs.lock().unwrap().len() == 2)).await;
+    bound(crate::ffi::settled(&database)).await.unwrap();
+    let configs = http.configs.lock().unwrap().clone();
+    for field in ["platform", "version", "build"] {
+        assert_eq!(configs[1]["body"][field], configs[0]["body"][field], "{field}");
+    }
+
+    let next = write(&database).await;
+    assert!(next.is_ok(), "{next:?}");
+    let pairs = sent(&http);
+    assert_eq!(pairs.len(), 2);
+    let next_id = receipt_id(&pairs[1]);
+    assert_eq!(pairs[1]["body"]["receipt"], json!({"id": next_id, "epoch": "server-b", "repeat": false}));
+    bound(database.close_database()).await.unwrap();
+    assert_eq!(http.configs.lock().unwrap().len(), 2);
 }
 
 #[tokio::test(flavor = "multi_thread")]
