@@ -5,9 +5,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 use serde_json::{json, Value};
 use tokio::sync::oneshot;
 
+use super::bridge_support_tests::group;
 use super::rig_models::{plain_models, plain_operations};
 use super::rig_tests::{bound, Gate, Switchable, World};
-use crate::ffi::{Config, Database, DbError, EncryptedHttp, EncryptedSessionOperation, FetchPorts, OnlineSink, OpenDatabase, OpenOptions, OpenPorts, PlatformObserver, TestClock};
+use crate::ffi::{Config, Database, DbError, EncryptedHttp, EncryptedSessionOperation, FetchPorts, OnlineSink, OpenDatabase, OpenOptions, OpenPorts, OperationInfo, OperationQueueStatus, PlatformObserver, ReadRequest, ReadValue, TestClock};
 use crate::transport::encrypted::tests::bootstrap_tests::reply_with;
 use crate::transport::encrypted::tests::fake_server_tests::{decrypt_request, seal_response};
 use crate::test_wait::signalled;
@@ -63,10 +64,10 @@ impl EncryptedHttp for ConflictHttp {
             }
             return crate::transport::RawOutcome::response(answer.status, answer.body);
         }
-        if request.operation != WRITE {
+        let envelope = decrypt_request(&request.body).unwrap();
+        if request.operation != WRITE && envelope["body"]["operationName"] != "CreateGroup" {
             return EncryptedHttp::send(self.world.as_ref(), request).await;
         }
-        let envelope = decrypt_request(&request.body).unwrap();
         self.sent.lock().unwrap().push(envelope.clone());
         let sequence = envelope["sequence"].as_i64().unwrap();
         let conflict = self.conflicts.try_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1)).is_ok();
@@ -232,6 +233,63 @@ async fn receipt_unknown_refresh_gives_the_next_write_the_new_epoch() {
     assert_eq!(pairs[1]["body"]["receipt"], json!({"id": next_id, "epoch": "server-b", "repeat": false}));
     bound(database.close_database()).await.unwrap();
     assert_eq!(http.configs.lock().unwrap().len(), 2);
+}
+
+async fn operations(database: &Database) -> Vec<OperationInfo> {
+    let stream = database.subscribe_values(database.session_epoch(), ReadRequest::Operations);
+    let items = match bound(stream.pull_next()).await {
+        Some(ReadValue::Operations { items, .. }) => items,
+        other => panic!("the operation queue ended: {other:?}"),
+    };
+    bound(stream.cancel()).await;
+    items
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn receipt_consent_repeats_the_original_key() {
+    let (database, http) = answering(1, "unknown", None).await;
+    http.refreshed.set("server-b").unwrap();
+    http.spent.set("done").unwrap();
+    let epoch = database.session_epoch();
+    let (values, args) = group("g");
+    let accepted = bound(database.create(epoch, "Group".into(), values, args)).await.unwrap();
+    let unconfirmed = bound(database.confirmed(accepted, false)).await;
+    assert!(matches!(unconfirmed, Err(DbError::Unconfirmed)), "{unconfirmed:?}");
+    bound(signalled(&http.fetched, "the config refresh after unknown", || http.configs.lock().unwrap().len() == 2)).await;
+    bound(crate::ffi::settled(&database)).await.unwrap();
+    let items = operations(&database).await;
+    assert_eq!(items.len(), 1, "{items:?}");
+    let item = &items[0];
+    assert_eq!(item.status, OperationQueueStatus::Unconfirmed);
+    assert_eq!(sent(&http).len(), 1);
+
+    let (one, other) = bound(async { tokio::join!(database.send_again(epoch, item.seq, item.key.clone()), database.send_again(epoch, item.seq, item.key.clone())) }).await;
+    assert_ne!(one.is_ok(), other.is_ok(), "exactly one consent is accepted: {one:?} {other:?}");
+
+    let stream = database.subscribe_values(epoch, ReadRequest::Operations);
+    bound(async {
+        loop {
+            match stream.pull_next().await {
+                Some(ReadValue::Operations { items, .. }) if items.is_empty() => break,
+                Some(ReadValue::Operations { .. }) => {}
+                other => panic!("the operation queue ended: {other:?}"),
+            }
+        }
+    })
+    .await;
+    bound(stream.cancel()).await;
+
+    let pairs = sent(&http);
+    assert_eq!(pairs.len(), 2);
+    assert_eq!(pairs[1]["body"]["variables"], pairs[0]["body"]["variables"]);
+    assert_eq!(pairs[0]["body"]["receipt"], json!({"id": item.key, "epoch": "server-a", "repeat": false}));
+    assert_eq!(pairs[1]["body"]["receipt"], json!({"id": item.key, "epoch": "server-a", "repeat": true}));
+
+    let stale = bound(database.send_again(epoch, item.seq, item.key.clone())).await;
+    assert!(stale.is_err(), "{stale:?}");
+    bound(crate::ffi::settled(&database)).await.unwrap();
+    bound(database.close_database()).await.unwrap();
+    assert_eq!(sent(&http).len(), 2);
 }
 
 #[tokio::test(flavor = "multi_thread")]
