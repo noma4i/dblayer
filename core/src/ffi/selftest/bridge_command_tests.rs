@@ -361,6 +361,7 @@ struct ReceiptHttp {
     world: Arc<super::rig_tests::World>,
     creates: Mutex<Vec<serde_json::Value>>,
     done_conflict: Option<&'static [&'static str]>,
+    done_gate: Option<Arc<super::rig_tests::Gate>>,
 }
 
 #[async_trait::async_trait]
@@ -383,6 +384,7 @@ impl crate::ffi::EncryptedHttp for ReceiptHttp {
                 let sequence = envelope["sequence"].as_i64().unwrap();
                 let body = json!({"error": "SEQUENCE_CONFLICT", "serverSequence": sequence + 2, "receipt": "done", "receiptIds": ids});
                 let answer = crate::transport::encrypted::tests::fake_server_tests::seal_response(&envelope, None, body);
+                if let Some(gate) = &self.done_gate { gate.pass().await; }
                 return crate::transport::RawOutcome::response(200, answer);
             }
         }
@@ -397,10 +399,13 @@ struct AnnouncedCreate {
     accepted: crate::ffi::WireOperationReceipt,
     id: String,
     key: String,
+    clock: Arc<crate::ffi::TestClock>,
+    node: Option<(Arc<crate::ffi::tape::Rows>, Arc<crate::ffi::tape::Watched>)>,
 }
 
 /// Queues `Group.create` offline, then announces write receipts and returns online.
-async fn announced_offline_create(done_conflict: Option<&'static [&'static str]>) -> AnnouncedCreate {
+/// With `node`, the `node` read of that server id is open and loaded before the network goes, and the `done` answer waits at its gate.
+async fn announced_offline_create(done_conflict: Option<&'static [&'static str]>, node: Option<&'static str>) -> AnnouncedCreate {
     use super::rig_models::{plain_models, plain_operations};
     use super::rig_tests::{Switchable, World};
     use crate::ffi::{Config, EncryptedSessionOperation, FetchPorts, OnlineSink, OpenDatabase, OpenOptions, OpenPorts, PlatformObserver, TestClock};
@@ -412,16 +417,31 @@ async fn announced_offline_create(done_conflict: Option<&'static [&'static str]>
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("receipts.sqlite").to_string_lossy().into_owned();
     let world = World::new("server", "A", true);
-    let http = Arc::new(ReceiptHttp { world: world.clone(), creates: Default::default(), done_conflict });
+    let done_gate = node.map(|_| super::rig_tests::Gate::new());
+    let http = Arc::new(ReceiptHttp { world: world.clone(), creates: Default::default(), done_conflict, done_gate });
+    let mut models: serde_json::Value = serde_json::from_str(&plain_models()).unwrap();
+    if node.is_some() { super::standalone_refetch_tests::with_group_node(&mut models); }
     let mut config = crate::transport::encrypted::tests::protocol_tests::config();
     config.endpoints.session_operations.insert("login_link".into(), EncryptedSessionOperation { path: "/api/auth/login_link".into(), class: crate::transport::EncryptedOperationClass::Authenticated });
     let clock = TestClock::new(1_000_000);
     let ports = OpenPorts { partial_operations: true, transport: Some(Switchable::new(Some(world.clone()), false)), encrypted: Some(config.clone()), credentials: Some(Arc::new(crate::ffi::tests::session_guards_tests::WatchedHeld::default())), http: Some(http.clone()), endpoint: Some(crate::ffi::FAKE_ENDPOINT.into()), ..Default::default() };
     let opener = OpenDatabase::new();
-    let database = bound(opener.open_with_clock(Config { path: Some(path) }, crate::ffi::specs(plain_models()), ports, clock.clone(), OpenOptions::default(), None)).await.unwrap();
-    bound(database.register_operations(plain_operations())).await.unwrap();
+    let database = bound(opener.open_with_clock(Config { path: Some(path) }, crate::ffi::specs(models.to_string()), ports, clock.clone(), OpenOptions::default(), None)).await.unwrap();
+    let operations = if node.is_some() { super::standalone_refetch_tests::group_node_operations() } else { plain_operations() };
+    bound(database.register_operations(operations)).await.unwrap();
     bound(database.set_online(true)).await.unwrap();
     bound(database.session_call("login_link".into(), json!({"account": "A"}).to_string())).await.unwrap();
+    let node = match node {
+        Some(id) => {
+            world.answer_with("GroupNode", json!({"data": {"node": {"__typename": "Group", "id": id, "name": "friends"}}}));
+            let rows = Arc::new(crate::ffi::tape::Rows::default());
+            let watch = database.watch_query(&json!({"model": "Group", "relation": "node", "params": {crate::schema::NODE_PARAM: id}}).to_string(), rows.clone());
+            settled(&database, "the node is read", || rows.len() == 1).await;
+            clock.advance(1_000);
+            Some((rows, watch))
+        }
+        None => None,
+    };
     bound(database.set_online(false)).await.unwrap();
     bound(crate::ffi::settled(&database)).await.unwrap();
 
@@ -443,16 +463,16 @@ async fn announced_offline_create(done_conflict: Option<&'static [&'static str]>
     assert_eq!(key, id, "the public queue shows another key than the stored one");
     assert!(http.creates.lock().unwrap().is_empty(), "the create went out without the network");
 
-    let fetch = crate::ffi::fetch_server_config_with_clock(config, crate::transport::AppPlatform::Ios, "3.8.0".into(), None, FetchPorts { http: http.clone(), retries: None, observers: Some(Arc::new(Online)) }, clock);
+    let fetch = crate::ffi::fetch_server_config_with_clock(config, crate::transport::AppPlatform::Ios, "3.8.0".into(), None, FetchPorts { http: http.clone(), retries: None, observers: Some(Arc::new(Online)) }, clock.clone());
     bound(fetch).await.unwrap();
     bound(database.set_online(true)).await.unwrap();
-    AnnouncedCreate { _directory: directory, database, http, accepted, id, key }
+    AnnouncedCreate { _directory: directory, database, http, accepted, id, key, clock, node }
 }
 
 /// A create queued before the server announced write receipts carries the receipt of the announcement when it is first sent.
 #[tokio::test(flavor = "multi_thread")]
 async fn receipt_for_offline_outbox_create_follows_the_config_announced_before_the_send() {
-    let AnnouncedCreate { _directory, database, http, accepted, id, key } = announced_offline_create(None).await;
+    let AnnouncedCreate { _directory, database, http, accepted, id, key, .. } = announced_offline_create(None, None).await;
     bound(database.confirmed(accepted, false)).await.expect("the queued create succeeds");
 
     let sent = http.creates.lock().unwrap().clone();
@@ -465,7 +485,7 @@ async fn receipt_for_offline_outbox_create_follows_the_config_announced_before_t
 /// A queued create answered with a `done` receipt on a conflict completed without data: it is neither rejected nor kept.
 #[tokio::test(flavor = "multi_thread")]
 async fn receipt_done_queued_create_is_not_rejected() {
-    let AnnouncedCreate { _directory, database, http, accepted, .. } = announced_offline_create(Some(&[])).await;
+    let AnnouncedCreate { _directory, database, http, accepted, .. } = announced_offline_create(Some(&[]), None).await;
     let outcome = bound(database.confirmed(accepted, true)).await;
     assert!(matches!(&outcome, Err(DbError::CompletedWithoutData { receipt_ids }) if receipt_ids.is_empty()), "{outcome:?}");
     bound(crate::ffi::settled(&database)).await.unwrap();
@@ -484,12 +504,35 @@ async fn receipt_done_queued_create_is_not_rejected() {
 /// The ids of a `done` receipt reach every read of the ticket in the server order, the saved outcome included.
 #[tokio::test(flavor = "multi_thread")]
 async fn receipt_done_visible_queued_ids() {
-    let AnnouncedCreate { _directory, database, http, accepted, .. } = announced_offline_create(Some(&["row-2", "row-1"])).await;
+    let AnnouncedCreate { _directory, database, http, accepted, .. } = announced_offline_create(Some(&["row-2", "row-1"]), None).await;
     for discard_on_failure in [false, true] {
         let outcome = bound(database.confirmed(accepted.clone(), discard_on_failure)).await;
         assert!(matches!(&outcome, Err(DbError::CompletedWithoutData { receipt_ids }) if receipt_ids == &["row-2", "row-1"]), "discard {discard_on_failure}: {outcome:?}");
         bound(crate::ffi::settled(&database)).await.unwrap();
     }
+    assert_eq!(http.creates.lock().unwrap().len(), 1, "the completed create was sent again");
+    bound(database.close_database()).await.unwrap();
+}
+
+/// The visible id of a `done` receipt makes the open node read of that row ask the server once more.
+#[tokio::test(flavor = "multi_thread")]
+async fn receipt_done_reloads_visible_node() {
+    let AnnouncedCreate { _directory, database, http, accepted, clock, node, .. } = announced_offline_create(Some(&["g-visible"]), Some("g-visible")).await;
+    let (rows, _watch) = node.expect("the node reader");
+    let gate = http.done_gate.clone().expect("the done gate");
+    let read = |name: &str| (http.world.count("GroupNode"), rows.0.lock().unwrap().iter().any(|row| named(row, name)));
+    gate.entered().await;
+    settled(&database, "the create waits for its done answer", || true).await;
+    assert_eq!(read("friends"), (1, true), "before done: node reads and the old name");
+
+    http.world.answer_with("GroupNode", json!({"data": {"node": {"__typename": "Group", "id": "g-visible", "name": "renamed"}}}));
+    gate.release();
+    let outcome = bound(database.confirmed(accepted, false)).await;
+    assert!(matches!(&outcome, Err(DbError::CompletedWithoutData { receipt_ids }) if receipt_ids == &["g-visible"]), "{outcome:?}");
+    clock.advance(1_000);
+    bound(crate::ffi::settled(&database)).await.unwrap();
+
+    assert_eq!(read("renamed"), (2, true), "after done: node reads and the new name");
     assert_eq!(http.creates.lock().unwrap().len(), 1, "the completed create was sent again");
     bound(database.close_database()).await.unwrap();
 }

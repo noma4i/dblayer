@@ -59,7 +59,7 @@ async fn a_standalone_operation_refetches_after_success() {
 
 use super::rig_tests::Fault;
 
-fn with_group_node(models: &mut serde_json::Value) {
+pub(super) fn with_group_node(models: &mut serde_json::Value) {
     use crate::schema::{NodeRead, RelationSpec, RemoteShape, VariableSource, NODE_PARAM};
     let mut node = RelationSpec::new("node", &[]);
     node.text_params = vec![NODE_PARAM.into()];
@@ -69,6 +69,13 @@ fn with_group_node(models: &mut serde_json::Value) {
     node.remote = Some(remote);
     let group = models.as_array_mut().unwrap().iter_mut().find(|model| model["key"] == "Group").unwrap();
     group["relations"].as_array_mut().unwrap().push(serde_json::to_value(node).unwrap());
+}
+
+/// The plain operations and the node read that `with_group_node` declares.
+pub(super) fn group_node_operations() -> String {
+    let mut operations: Vec<serde_json::Value> = serde_json::from_str(&super::rig_models::plain_operations()).unwrap();
+    operations.push(json!({"name": "GroupNode", "document": "query GroupNode($id: ID!) { node(id: $id) { ... on Group { id name } } }"}));
+    serde_json::to_string(&operations).unwrap()
 }
 
 struct Open {
@@ -82,9 +89,7 @@ struct Open {
 
 async fn group_with_open_readers() -> Open {
     let rig = Rig::signed_with_operations(World::new("server", "A", true), false, with_group_node, json!([])).await;
-    let mut operations: Vec<serde_json::Value> = serde_json::from_str(&super::rig_models::plain_operations()).unwrap();
-    operations.push(json!({"name": "GroupNode", "document": "query GroupNode($id: ID!) { node(id: $id) { ... on Group { id name } } }"}));
-    bound(rig.database.register_operations(serde_json::to_string(&operations).unwrap())).await.unwrap();
+    bound(rig.database.register_operations(group_node_operations())).await.unwrap();
     let epoch = rig.database.session_epoch();
     let (values, args) = group("friends");
     let receipt = bound(rig.database.create(epoch, "Group".into(), values, args)).await.unwrap();
