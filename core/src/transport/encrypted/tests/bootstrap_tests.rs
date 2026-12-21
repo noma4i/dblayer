@@ -264,6 +264,7 @@ fn answered(edit: impl Fn(&mut Value) + Send + Sync + 'static) -> Step {
 fn good() -> Step { answered(|_| {}) }
 pub(crate) fn good_reply(token: &str) -> HttpReply { let plain: Value = serde_json::from_str(&decrypt_request(token)).unwrap(); reply_for_plain(&plain) }
 pub(crate) fn reply_for_plain(plain: &Value) -> HttpReply { good()(plain).unwrap() }
+pub(crate) fn reply_with(plain: &Value, edit: impl Fn(&mut Value) + Send + Sync + 'static) -> HttpReply { answered(edit)(plain).unwrap() }
 fn status(status: u16) -> Step { Box::new(move |_| Ok(HttpReply { status, body: String::new(), server_time: None })) }
 fn failing(kind: crate::transport::RawFailureKind) -> Step {
     Box::new(move |_| Err(crate::transport::classify(&crate::transport::RawFailure::of_kind(kind, "x"), crate::transport::ExchangeKind::Post)))
