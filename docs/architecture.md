@@ -41,6 +41,7 @@ The generator groups declaration parsing and validation by fields, selections, a
 ## Key ideas
 
 - **Store commits.** The Store applies batches in SQLite transactions and assigns revisions.
+- **Power loss.** The commit that saves a pending session request is synchronized to disk before the request is sent, with `fullfsync` on Apple platforms. Other writes use `synchronous = NORMAL`.
 - **Live reads.** Streams deliver values from the core. See [live data](live-data.md).
 - **Value bridge.** List streams send snapshots and deltas in a session epoch. The screen keeps its own projection. See [value bridge](value-bridge.md).
 - **Normalized storage.** Model scalars use columns, lists and arrays use child tables, and unrestricted values use node tables.

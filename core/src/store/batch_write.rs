@@ -26,6 +26,22 @@ struct WrittenBatch<'a> {
     swaps: Vec<(String, String, String)>,
 }
 
+/// `synchronous = FULL` on the writer until dropped, after its transaction ended: the commit that saves a pending pair is on disk before the pair is sent. A failed restore leaves the writer at the stricter mode.
+struct Synchronized<'a>(&'a rusqlite::Connection);
+
+impl<'a> Synchronized<'a> {
+    fn on(connection: &'a rusqlite::Connection) -> rusqlite::Result<Self> {
+        connection.pragma_update(None, "synchronous", "FULL")?;
+        Ok(Self(connection))
+    }
+}
+
+impl Drop for Synchronized<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.pragma_update(None, "synchronous", "NORMAL");
+    }
+}
+
 type ExpiryParts = (Vec<crate::owners::store::MemoryExpiry>, Vec<(String, String)>, Vec<String>);
 type ResetParts = (Vec<u64>, Vec<(String, String)>, Vec<crate::owners::store::EphemeralReset>);
 
@@ -91,6 +107,8 @@ impl Store {
     fn write_batch_prepared<'a>(&'a self, batch: &StoreBatch, min_pin_revision: Option<u64>, now: i64, files: &[super::file_write::PreparedFile]) -> Result<WrittenBatch<'a>, StoreError> {
         let inner = self.lock();
         if !inner.ready { return Err(StoreError::Refused); }
+        let saves_pair = batch.ops.iter().any(|op| matches!(op, crate::owners::store::StoreOp::Pending { .. }));
+        let synchronized = saves_pair.then(|| Synchronized::on(&inner.connection)).transpose()?;
         let transaction = inner.connection.unchecked_transaction()?;
         transaction.execute_batch(include_str!("sql/batch_write/write_batch_prepared_create_table_batch_file_deletions.sql"))?;
         transaction.execute_batch(&format!(include_str!("sql/batch_write/write_batch_prepared_create_table_batch_released_temps.sql"), flag = crate::identity::permanent_row_flag("OLD.row_id")))?;
@@ -228,6 +246,7 @@ impl Store {
             if position != current.position { self.overlays.publish(snapshot); }
         }
         if let Some(journal) = journal { journal.finish(); }
+        drop(synchronized);
         Ok(WrittenBatch { committed: self.commit_announcement(inner, combined), base_revision, observed, refused, live_files, discarded, expiry: (expiring, removed_memory, stale_parents), resets: (removed_operations, removed_rows, arms), candidates, pointer_rows, shown, ended_temps, swaps })
     }
 }

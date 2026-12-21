@@ -228,6 +228,7 @@ pub fn prepare_connection(connection: &Connection) -> Result<(), DdlError> {
     connection.busy_timeout(LOCK_WAIT)?;
     connection.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()))?;
     connection.pragma_update(None, "synchronous", "NORMAL")?;
+    connection.pragma_update(None, "fullfsync", true)?;
     connection.pragma_update(None, "foreign_keys", "OFF")?;
     connection.pragma_update(None, "temp_store", "MEMORY")?;
     Ok(())
