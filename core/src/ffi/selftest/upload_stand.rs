@@ -110,6 +110,7 @@ pub(super) struct Call {
     pub(super) variables: Value,
     pub(super) purpose: NetworkPurpose,
     pub(super) full: bool,
+    pub(super) receipt: Value,
 }
 
 pub(super) struct Script {
@@ -162,6 +163,7 @@ impl Script {
     }
     /// For each send of the operation: does it carry the full document.
     pub(super) fn full_pairs(&self, operation: &str) -> Vec<bool> { self.calls.lock().unwrap().iter().filter(|call| call.operation == operation).map(|call| call.full).collect() }
+    pub(super) fn receipts(&self, operation: &str) -> Vec<Value> { self.calls.lock().unwrap().iter().filter(|call| call.operation == operation).map(|call| call.receipt.clone()).collect() }
     /// The documents the app declared: a real server knows them, an undeclared document gets `PERSISTED_QUERY_NOT_FOUND`.
     pub(super) fn register_documents(&self, named: &[(&str, &str)]) {
         if self.forgotten.load(Ordering::SeqCst) { return }
@@ -182,7 +184,7 @@ impl FakeHttp for ScriptedHttp {
     async fn post(&self, path: String, body: String, purpose: NetworkPurpose) -> Result<EncryptedReply, DbError> {
         let request = decrypt_request(&body).unwrap();
         let Some(operation) = request["body"]["operationName"].as_str().map(str::to_string) else { return self.session.post(path, body, purpose).await };
-        self.script.calls.lock().unwrap().push(Call { operation: operation.clone(), pair: (request["requestId"].as_str().unwrap_or_default().to_string(), request["sequence"].as_i64()), variables: request["body"]["variables"].clone(), purpose, full: request["body"]["query"].is_string() });
+        self.script.calls.lock().unwrap().push(Call { operation: operation.clone(), pair: (request["requestId"].as_str().unwrap_or_default().to_string(), request["sequence"].as_i64()), variables: request["body"]["variables"].clone(), purpose, full: request["body"]["query"].is_string(), receipt: request["body"]["receipt"].clone() });
         let contract_request = Request::from_wire("upload", &request);
         let (admission, taken) = {
             let mut contract = self.script.contract.lock().unwrap();

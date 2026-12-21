@@ -1,11 +1,78 @@
-use serde_json::Value;
+use std::sync::Arc;
+
+use serde_json::{json, Value};
 
 use super::rig_tests::bound;
 use super::upload_stand::{clip, plain, request, Stand, BLOB, CREATE_MOMENT};
 use crate::ffi::wire::WireUploadStatus;
-use crate::ffi::DbError;
+use crate::ffi::{DbError, EncryptedHttp, FetchPorts, OnlineSink, PlatformObserver, TestClock};
+use crate::transport::encrypted::tests::bootstrap_tests::reply_with;
+use crate::transport::encrypted::tests::fake_server_tests::decrypt_request;
 
 const ROW: &str = r#""__typename":"Moment","id":"m77","uuid":"u","likedByMe":false,"media":{},"createdAt":"2026-10-08T00:00:00.000Z""#;
+
+struct Online;
+impl PlatformObserver for Online {
+    fn start(&self, sink: Arc<OnlineSink>) { sink.set_online(true); }
+    fn stop(&self) {}
+}
+
+struct ReceiptBootstrap;
+
+#[async_trait::async_trait]
+impl EncryptedHttp for ReceiptBootstrap {
+    fn app_headers(&self) -> std::collections::HashMap<String, String> { Default::default() }
+    fn rotate_connections(&self) {}
+
+    async fn send(&self, request: crate::transport::HttpRequest) -> crate::transport::RawOutcome {
+        assert_eq!(request.author, crate::transport::Author::Bootstrap);
+        let answer = reply_with(&decrypt_request(&request.body).unwrap(), |response| {
+            response["body"]["writeReceipts"] = json!(1);
+            response["body"]["epoch"] = json!("server-a");
+        });
+        crate::transport::RawOutcome::response(answer.status, answer.body)
+    }
+}
+
+fn receipt_id(receipt: &Value) -> String {
+    let id = receipt["id"].as_str().unwrap_or_else(|| panic!("the request carries no receipt: {receipt}"));
+    assert_eq!(uuid::Uuid::parse_str(id).map(|uuid| uuid.get_version_num()), Ok(4), "{id}");
+    id.into()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn receipt_upload_steps() {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    let clock = TestClock::new(now);
+    let fetch = FetchPorts { http: Arc::new(ReceiptBootstrap), retries: None, observers: Some(Arc::new(Online)) };
+    let config = crate::transport::encrypted::tests::protocol_tests::config();
+    bound(crate::ffi::fetch_server_config_with_clock(config, crate::transport::AppPlatform::Ios, "3.8.0".into(), None, fetch, clock.clone())).await.unwrap();
+    let stand = Stand::new();
+    let database = stand.open_with(None, &[CREATE_MOMENT], Some(clock)).await;
+    stand.script.forget_documents();
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("photo.jpg");
+    std::fs::write(&source, b"image").unwrap();
+    stand.script.data("CreateBlob", BLOB);
+    let final_mutation = stand.script.hold("CreateMoment", &format!(r#"{{"data":{{"createMoment":{{{ROW}}}}}}}"#));
+
+    let sent = bound(database.send(clip("Moment", r#"{"text":"group"}"#, "upload_clip", &source, database.session_epoch()))).await.unwrap();
+    final_mutation.entered().await;
+    let queued = crate::ffi::tests::queue_view_tests::queued(&database);
+    let stored = queued.iter().find(|held| Some(held.id.0) == sent.operation).expect("the upload is in the queue").client_mutation_id.clone();
+    final_mutation.release();
+    assert!(bound(database.confirmed(sent, false)).await.is_ok());
+
+    assert_eq!(stand.script.full_pairs("CreateBlob"), [false, true]);
+    let blob = stand.script.receipts("CreateBlob");
+    let blob_id = receipt_id(&blob[0]);
+    let step = json!({"id": blob_id, "epoch": "server-a", "repeat": false});
+    assert_eq!(blob, [step.clone(), step]);
+    assert_ne!(blob_id, stored);
+    let last = json!({"id": stored, "epoch": "server-a", "repeat": false});
+    assert_eq!(stand.script.receipts("CreateMoment"), [last.clone(), last]);
+    database.close_now();
+}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_waiting_upload_reports_the_copied_file_size() {
