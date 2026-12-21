@@ -35,6 +35,7 @@ pub(super) enum Batch {
     Operation { op_id: OpId, kind: CommitKind },
     Write { reply: ReplyId, call: Box<LocalCall>, expire: Option<Time> },
     Member { op_id: OpId },
+    Consent { op_id: OpId, reply: ReplyId, cycle_id: u64 },
 }
 
 #[derive(Debug)]
@@ -927,6 +928,10 @@ impl OutboxState {
             self.give_outcome(op_id, &outcome, fx);
         }
         self.waiting.clear();
+        let consents: Vec<BatchId> = self.batches.iter().filter(|(_, batch)| matches!(batch, Batch::Consent { .. })).map(|(id, _)| *id).collect();
+        for id in consents {
+            if let Some(Batch::Consent { reply, .. }) = self.batches.remove(&id) { Self::reply(fx, reply, OutboxAnswer::Err(fault.clone())); }
+        }
     }
 
     pub(super) fn handle(&mut self, now: u64, input: OutboxInput, fx: &mut Effects<Outbox>) {
@@ -968,7 +973,7 @@ impl OutboxState {
             self.retry_transfer_answer(uploads.iter().map(|row| (row.transfer_id, row.cycle_id)).collect(), Err(Fault::Rejected(RejectReason::Storage(error.clone()))), fx);
             return;
         }
-        if let (Some(error), OutboxInput::Submit { reply, .. } | OutboxInput::Retry { reply, .. } | OutboxInput::Discard { reply, .. } | OutboxInput::Outcome { reply, .. }) = (&self.queue_error, &input) {
+        if let (Some(error), OutboxInput::Submit { reply, .. } | OutboxInput::Retry { reply, .. } | OutboxInput::Discard { reply, .. } | OutboxInput::Outcome { reply, .. } | OutboxInput::SendAgain { reply, .. }) = (&self.queue_error, &input) {
             return Self::reply(fx, *reply, OutboxAnswer::Err(Fault::Rejected(RejectReason::Storage(error.clone()))));
         }
         match input {
@@ -1023,7 +1028,8 @@ impl OutboxState {
             OutboxInput::RefusalDebt { op_id, stale, owe } => {
                 if let Some(operation) = self.ops.get_mut(&op_id) { operation.stale = stale; operation.owe = owe; }
             }
-            OutboxInput::Retry { model, row_id, action: None, reply } => self.select_row((model, row_id), SelectKind::Retry, reply, fx),
+            OutboxInput::SendAgain { op_id, key, reply } => self.send_again(op_id, key, reply, fx),
+            OutboxInput::Retry { model, row_id, action: None, reply } =>self.select_row((model, row_id), SelectKind::Retry, reply, fx),
             OutboxInput::Retry { model, row_id, action, reply } => self.retry(&model, &row_id, action.as_deref(), reply, fx),
             OutboxInput::RetryTransfer { model, row_id, reply, uploads } => self.retry_transfer(&model, &row_id, reply, uploads, fx),
             OutboxInput::Discard { model, row_id, action: None, reply } => self.select_row((model, row_id), SelectKind::Discard, reply, fx),
@@ -1101,7 +1107,7 @@ impl StateOwner for Outbox {
                 _ => {}
             }
             match &input {
-                OutboxInput::Submit { reply, .. } | OutboxInput::Retry { reply, .. } | OutboxInput::Discard { reply, .. } | OutboxInput::DiscardTransfer { reply, .. } | OutboxInput::Outcome { reply, .. } | OutboxInput::Resolve { reply, .. } | OutboxInput::LocalWrite { reply, .. } => OutboxState::reply(&mut fx, *reply, OutboxAnswer::Err(Fault::Ended(crate::ffi::EndCause::Closed))),
+                OutboxInput::Submit { reply, .. } | OutboxInput::Retry { reply, .. } | OutboxInput::Discard { reply, .. } | OutboxInput::DiscardTransfer { reply, .. } | OutboxInput::Outcome { reply, .. } | OutboxInput::Resolve { reply, .. } | OutboxInput::LocalWrite { reply, .. } | OutboxInput::SendAgain { reply, .. } => OutboxState::reply(&mut fx, *reply, OutboxAnswer::Err(Fault::Ended(crate::ffi::EndCause::Closed))),
                 #[cfg(test)]
                 OutboxInput::WhenQuiet { reply } => OutboxState::reply(&mut fx, *reply, OutboxAnswer::Err(Fault::Ended(crate::ffi::EndCause::Closed))),
                 OutboxInput::ReserveOp { target, .. } => state.opened(&mut fx, *target, Err(Fault::Ended(crate::ffi::EndCause::Closed))),

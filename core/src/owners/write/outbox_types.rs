@@ -280,6 +280,8 @@ pub enum OutboxInput {
     OutcomeReadFailed { reply: ReplyId },
     Retry { model: String, row_id: String, action: Option<String>, reply: ReplyId },
     RetryTransfer { model: String, row_id: String, reply: ReplyId, uploads: Vec<crate::owners::store::UploadRow> },
+    /// The user allows 1 repeat of the unconfirmed write `op_id` under its `key`: `Ok` once it is back in the queue.
+    SendAgain { op_id: OpId, key: String, reply: ReplyId },
     Discard { model: String, row_id: String, action: Option<String>, reply: ReplyId },
     /// The discard of the operation of one transfer, addressed by the identity of the transfer and its cycle, never by the row.
     DiscardTransfer { transfer_id: u64, cycle_id: u64, reply: ReplyId },

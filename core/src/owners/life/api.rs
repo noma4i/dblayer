@@ -173,6 +173,8 @@ impl Life {
 
     pub fn retry_operation(&self, epoch: Epoch, (model, row_id): (String, String), action: Option<String>) -> Waiter<LifeReply> { self.outbox_call(epoch, |reply| OutboxInput::Retry { model, row_id, action, reply }) }
 
+    pub fn send_again(&self, epoch: Epoch, op_id: u64, key: String) -> Waiter<LifeReply> { self.outbox_call(epoch, |reply| OutboxInput::SendAgain { op_id, key, reply }) }
+
     /// The id a row has now: a temporary id of a `create` that landed gives the real one.
     pub fn resolve_row(&self, epoch: Epoch, model: String, row: String) -> Waiter<LifeReply> { self.outbox_call(epoch, |reply| OutboxInput::Resolve { model, row, reply }) }
 

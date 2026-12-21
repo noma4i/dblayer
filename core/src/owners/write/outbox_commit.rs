@@ -18,6 +18,10 @@ impl OutboxState {
         let Some(batch) = self.batches.remove(&committed.batch) else { return };
         match batch {
             Batch::Member { op_id } => self.member_committed(now, op_id, fx),
+            Batch::Consent { op_id, reply, cycle_id } => {
+                self.consent_committed(op_id, reply, cycle_id, fx);
+                self.drain(now, fx);
+            }
             Batch::Write { reply, call, expire } => {
                 Self::reply(fx, reply, OutboxAnswer::Written { revision: committed.revision, shown: committed.shown.into_iter().last().flatten(), files_removed: committed.files_removed });
                 if let Some(due) = expire {
@@ -35,6 +39,29 @@ impl OutboxState {
                 self.drain(now, fx);
             }
         }
+    }
+
+    /// The operation waits in the queue as an unsent attempt of its new cycle, under a new request.
+    fn consent_committed(&mut self, op_id: OpId, reply: crate::owners::contract::ReplyId, cycle_id: u64, fx: &mut Effects<Outbox>) {
+        let removed = self.removed.contains(&op_id);
+        let Some(operation) = self.ops.get_mut(&op_id).filter(|operation| !removed && operation.stage == Stage::Unconfirmed) else {
+            return Self::reply(fx, reply, OutboxAnswer::Err(Fault::NotFound));
+        };
+        operation.stage = Stage::Queued;
+        operation.cycle_id = cycle_id;
+        operation.request_id = crate::owners::contract::next_request_id();
+        operation.attempts = 1;
+        operation.attempt_unsent = true;
+        // A consented write never expires in the queue, also after a restore reset the count.
+        operation.sends = operation.sends.max(1);
+        operation.sent = false;
+        operation.pending_owned = false;
+        operation.pair_in_flight = false;
+        operation.path_bounced = false;
+        operation.waiting_retry = false;
+        operation.cause = None;
+        operation.cause_stored = None;
+        Self::reply(fx, reply, OutboxAnswer::Ok);
     }
 
     /// The outcome of an operation whose row the server removed: a write of the app is `Rejected` with `NOT_FOUND`, a `destroy` and a transfer are `Discarded`.
@@ -266,6 +293,7 @@ impl OutboxState {
         let Some(batch) = self.batches.remove(&rejected.batch) else { return };
         match batch {
             Batch::Member { op_id } => self.member_rejected(now, op_id, rejected.reason, fx),
+            Batch::Consent { reply, .. } => Self::reply(fx, reply, OutboxAnswer::Err(Fault::of_reject(rejected.reason))),
             Batch::Write { reply, .. } => {
                 Self::reply(fx, reply, OutboxAnswer::Err(Fault::of_reject(rejected.reason)));
                 self.maybe_drained(fx);

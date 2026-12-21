@@ -182,7 +182,7 @@ impl OutboxState {
         let fault = Fault::Ended(cause.clone());
         for input in std::mem::take(&mut self.held) {
             match input {
-                OutboxInput::Submit { reply, .. } | OutboxInput::Retry { reply, .. } | OutboxInput::Discard { reply, .. } | OutboxInput::DiscardTransfer { reply, .. } => Self::reply(fx, reply, OutboxAnswer::Err(fault.clone())),
+                OutboxInput::Submit { reply, .. } | OutboxInput::Retry { reply, .. } | OutboxInput::Discard { reply, .. } | OutboxInput::DiscardTransfer { reply, .. } | OutboxInput::SendAgain { reply, .. } => Self::reply(fx, reply, OutboxAnswer::Err(fault.clone())),
                 OutboxInput::RetryTransfer { uploads, .. } => self.retry_transfer_answer(uploads.into_iter().map(|row| (row.transfer_id, row.cycle_id)).collect(), Err(fault.clone()), fx),
                 OutboxInput::Outcome { reply, .. } => Self::reply(fx, reply, OutboxAnswer::Outcome(OutboxOutcome::Ended(cause.clone()))),
                 OutboxInput::ReserveOp { target, .. } => self.opened(fx, target, Err(fault.clone())),
@@ -205,7 +205,7 @@ impl OutboxState {
             }
             OutboxInput::ReservedFloor { op_id } => self.next_op = self.next_op.max(op_id + 1),
             held @ (OutboxInput::CloudRowsErased { .. } | OutboxInput::ReserveOp { .. } | OutboxInput::ReserveReplacement { .. } | OutboxInput::ReserveActiveReplacement { .. } | OutboxInput::FinishReplacement { .. } | OutboxInput::SubmitReserved { .. } | OutboxInput::RowRemoved { .. } | OutboxInput::AliasFacts { .. }) => self.held.push(held),
-            held @ (OutboxInput::Retry { .. } | OutboxInput::RetryTransfer { .. } | OutboxInput::Discard { .. } | OutboxInput::DiscardTransfer { .. } | OutboxInput::CancelTransfer { .. } | OutboxInput::Outcome { .. }) => self.held.push(held),
+            held @ (OutboxInput::Retry { .. } | OutboxInput::RetryTransfer { .. } | OutboxInput::Discard { .. } | OutboxInput::DiscardTransfer { .. } | OutboxInput::CancelTransfer { .. } | OutboxInput::Outcome { .. } | OutboxInput::SendAgain { .. }) => self.held.push(held),
             OutboxInput::Online(Online(on)) => { self.online = Some(on); self.physical = on; }
             OutboxInput::Access { physical, ordinary } => { self.online = Some(ordinary); self.physical = physical; }
             OutboxInput::EpochStarted(started) => {
