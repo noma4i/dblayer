@@ -184,6 +184,88 @@ async fn receipt_unknown_upload_survives_cleanup() {
     }
 }
 
+/// The number of the latest pair of `operation`.
+pub(super) fn last_sequence(stand: &Stand, operation: &str) -> i64 {
+    stand.script.operation_pairs(operation).into_iter().filter_map(|(_, sequence)| sequence).max().expect("the operation went out with a number")
+}
+
+/// The server cannot say whether the final write ran: the number after `sequence` is spent.
+pub(super) fn unknown_answer(sequence: i64) -> Answer {
+    Answer::Unconfirmed(format!(r#"{{"error":"SEQUENCE_CONFLICT","serverSequence":{},"receipt":"unknown"}}"#, sequence + 1))
+}
+
+async fn open_operations(database: &Database) -> Vec<OperationInfo> {
+    let stream = database.subscribe_values(database.session_epoch(), ReadRequest::Operations);
+    let items = match bound(stream.pull_next()).await {
+        Some(ReadValue::Operations { items, .. }) => items,
+        other => panic!("the operation queue ended: {other:?}"),
+    };
+    bound(stream.cancel()).await;
+    items
+}
+
+/// The user consents to 1 repeat of the reopened unconfirmed write `action`; the server answers the repeat `done` and the queue empties.
+pub(super) async fn consent_reopened(stand: &Stand, database: &Database, action: &str, final_operation: &str, sequence: i64, ids: &[&str]) {
+    let epoch = database.session_epoch();
+    let items = open_operations(database).await;
+    let named: Vec<&OperationInfo> = items.iter().filter(|item| item.action == action).collect();
+    assert_eq!(named.len(), 1, "1 entry of {action}: {items:?}");
+    let item = named[0];
+    assert_eq!(item.status, OperationQueueStatus::Unconfirmed, "{items:?}");
+    stand.script.data(final_operation, &json!({"receipt": "done", "serverSequence": sequence + 2, "receiptIds": ids}).to_string());
+
+    let accepted = bound(database.send_again(epoch, item.seq, item.key.clone())).await;
+    assert!(accepted.is_ok(), "send_again of {action} after reopen: {accepted:?}");
+
+    let stream = database.subscribe_values(epoch, ReadRequest::Operations);
+    bound(async {
+        loop {
+            match stream.pull_next().await {
+                Some(ReadValue::Operations { items, .. }) if items.is_empty() => break,
+                Some(ReadValue::Operations { .. }) => {}
+                other => panic!("the operation queue ended: {other:?}"),
+            }
+        }
+    })
+    .await;
+    bound(stream.cancel()).await;
+    bound(crate::ffi::settled(database)).await.unwrap();
+    let expected = [false, true].map(|repeat| json!({"id": item.key, "epoch": "server-a", "repeat": repeat}));
+    assert_eq!(stand.script.receipts(final_operation), expected);
+    let left = open_operations(database).await;
+    assert!(left.is_empty(), "done keeps no operation: {left:?}");
+}
+
+/// The consent of the user repeats the final write of a single upload after a restart, without sending its file again.
+#[tokio::test(flavor = "multi_thread")]
+async fn receipt_file_consent_single() {
+    let (stand, clock) = super::crash_image_support::timed_stand();
+    announce_receipts(clock.clone()).await;
+    let directory = tempfile::tempdir().unwrap();
+    let live = directory.path().join("live.sqlite");
+    let source = directory.path().join("photo.jpg");
+    std::fs::write(&source, b"image").unwrap();
+    let database = stand.open_with(Some(&live), &[CREATE_MOMENT], Some(clock.clone())).await;
+    let blob = stand.script.hold("CreateBlob", BLOB);
+
+    let sent = bound(database.send(clip("Moment", r#"{"text":"group"}"#, "upload_clip", &source, database.session_epoch()))).await.unwrap();
+    blob.entered().await;
+    let sequence = last_sequence(&stand, "CreateBlob");
+    stand.script.enqueue("CreateMoment", unknown_answer(sequence));
+    blob.release();
+    let outcome = bound(database.confirmed(sent, false)).await;
+    assert!(matches!(outcome, Err(DbError::Unconfirmed)), "{outcome:?}");
+    bound(crate::ffi::settled(&database)).await.unwrap();
+    bound(database.close_database()).await.unwrap();
+
+    let reopened = stand.open_ordered(Some(&live), &[CREATE_MOMENT], Some(clock), OpenOrder::RegisterFirst).await;
+    bound(crate::ffi::settled(&reopened)).await.unwrap();
+    consent_reopened(&stand, &reopened, "upload_clip", "CreateMoment", sequence, &["m77"]).await;
+
+    assert_eq!((stand.script.count("CreateBlob"), stand.puts.seen.lock().unwrap().len(), stand.script.count("CreateMoment")), (1, 1, 2), "{:?}", stand.script.names());
+    bound(reopened.close_database()).await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_waiting_upload_reports_the_copied_file_size() {
     let stand = Stand::new();

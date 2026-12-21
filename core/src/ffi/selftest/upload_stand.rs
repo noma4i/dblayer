@@ -191,7 +191,8 @@ impl FakeHttp for ScriptedHttp {
             let admission = contract.admit(&contract_request);
             let taken = if matches!(admission, Admission::Fresh) {
                 let taken = contract.take(&operation);
-                if let Some(known) = taken.as_ref().and_then(settled_of) { contract.settle(&contract_request, known); }
+                let occupies = |answer: &&Answer| matches!(answer, Answer::Unconfirmed(text) if serde_json::from_str::<Value>(text).is_ok_and(|body| body["error"] == "SEQUENCE_CONFLICT" && contract_request.sequence.is_some_and(|sequence| body["serverSequence"] == sequence)));
+                if let Some(known) = taken.as_ref().and_then(|answer| settled_of(answer).or_else(|| Some(answer).filter(occupies).cloned())) { contract.settle(&contract_request, known); }
                 taken
             } else { None };
             (admission, taken)
