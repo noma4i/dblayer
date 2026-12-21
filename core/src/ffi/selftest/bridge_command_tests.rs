@@ -357,12 +357,14 @@ async fn projected_entity_shares_a_pending_node_load_after_the_first_reader_leav
     }
 }
 
-struct ReceiptHttp {
-    world: Arc<super::rig_tests::World>,
+pub(super) struct ReceiptHttp {
+    pub(super) world: Arc<super::rig_tests::World>,
     creates: Mutex<Vec<serde_json::Value>>,
-    announced: Mutex<Vec<serde_json::Value>>,
+    pub(super) announced: Mutex<Vec<serde_json::Value>>,
     done_conflict: Option<&'static [&'static str]>,
     done_gate: Option<Arc<super::rig_tests::Gate>>,
+    /// Holds the answer of the next announce request only.
+    pub(super) announce_gate: Mutex<Option<Arc<super::rig_tests::Gate>>>,
 }
 
 #[async_trait::async_trait]
@@ -394,6 +396,8 @@ impl crate::ffi::EncryptedHttp for ReceiptHttp {
             let sequence = envelope["sequence"].as_i64().unwrap();
             let body = json!({"error": "SEQUENCE_CONFLICT", "serverSequence": sequence + 2, "receipt": "unknown"});
             let answer = crate::transport::encrypted::tests::fake_server_tests::seal_response(&envelope, None, body);
+            let gate = self.announce_gate.lock().unwrap().take();
+            if let Some(gate) = gate { gate.pass().await; }
             return crate::transport::RawOutcome::response(200, answer);
         }
         crate::ffi::EncryptedHttp::send(self.world.as_ref(), request).await
@@ -435,18 +439,18 @@ fn with_announce_operation(operations: String) -> String {
 }
 
 /// What one installation keeps between launches: the file, the credential store, the models and the declared operations.
-struct Launch {
+pub(super) struct Launch {
     path: String,
     models: String,
     operations: String,
     config: crate::ffi::EncryptedConfig,
     credentials: Arc<crate::ffi::tests::session_guards_tests::WatchedHeld>,
     http: Arc<ReceiptHttp>,
-    clock: Arc<crate::ffi::TestClock>,
+    pub(super) clock: Arc<crate::ffi::TestClock>,
 }
 
 impl Launch {
-    async fn open(&self) -> Arc<crate::ffi::Database> {
+    pub(super) async fn open(&self) -> Arc<crate::ffi::Database> {
         use crate::ffi::{Config, OpenDatabase, OpenOptions, OpenPorts};
         let transport = super::rig_tests::Switchable::new(Some(self.http.world.clone()), false);
         let ports = OpenPorts { partial_operations: true, transport: Some(transport), encrypted: Some(self.config.clone()), credentials: Some(self.credentials.clone()), http: Some(self.http.clone()), endpoint: Some(crate::ffi::FAKE_ENDPOINT.into()), ..Default::default() };
@@ -457,12 +461,12 @@ impl Launch {
     }
 }
 
-struct AnnouncedCreate {
-    launch: Launch,
-    _directory: tempfile::TempDir,
-    database: Arc<crate::ffi::Database>,
-    http: Arc<ReceiptHttp>,
-    accepted: crate::ffi::WireOperationReceipt,
+pub(super) struct AnnouncedCreate {
+    pub(super) launch: Launch,
+    pub(super) _directory: tempfile::TempDir,
+    pub(super) database: Arc<crate::ffi::Database>,
+    pub(super) http: Arc<ReceiptHttp>,
+    pub(super) accepted: crate::ffi::WireOperationReceipt,
     id: String,
     key: String,
     clock: Arc<crate::ffi::TestClock>,
@@ -472,6 +476,11 @@ struct AnnouncedCreate {
 /// Queues `Group.create` offline, then announces write receipts and returns online.
 /// With `node`, the `node` read of that model and server id is open and loaded before the network goes, and the `done` answer waits at its gate.
 async fn announced_offline_create(done_conflict: Option<&'static [&'static str]>, node: Option<(&'static str, &'static str)>) -> AnnouncedCreate {
+    announced_offline_create_declared(done_conflict, node, |_, _| {}).await
+}
+
+/// The same stand with `declare` applied to the models and the registered operations before the first open.
+pub(super) async fn announced_offline_create_declared(done_conflict: Option<&'static [&'static str]>, node: Option<(&'static str, &'static str)>, declare: impl FnOnce(&mut serde_json::Value, &mut Vec<serde_json::Value>)) -> AnnouncedCreate {
     use super::rig_models::{plain_models, plain_operations};
     use super::rig_tests::World;
     use crate::ffi::{EncryptedSessionOperation, FetchPorts, OnlineSink, PlatformObserver, TestClock};
@@ -484,7 +493,7 @@ async fn announced_offline_create(done_conflict: Option<&'static [&'static str]>
     let path = directory.path().join("receipts.sqlite").to_string_lossy().into_owned();
     let world = World::new("server", "A", true);
     let done_gate = node.map(|_| super::rig_tests::Gate::new());
-    let http = Arc::new(ReceiptHttp { world: world.clone(), creates: Default::default(), announced: Default::default(), done_conflict, done_gate });
+    let http = Arc::new(ReceiptHttp { world: world.clone(), creates: Default::default(), announced: Default::default(), done_conflict, done_gate, announce_gate: Default::default() });
     let mut models: serde_json::Value = serde_json::from_str(&plain_models()).unwrap();
     if node.is_some() { super::standalone_refetch_tests::with_group_node(&mut models); }
     with_group_announce(&mut models);
@@ -497,7 +506,9 @@ async fn announced_offline_create(done_conflict: Option<&'static [&'static str]>
     config.endpoints.session_operations.insert("login_link".into(), EncryptedSessionOperation { path: "/api/auth/login_link".into(), class: crate::transport::EncryptedOperationClass::Authenticated });
     let clock = TestClock::new(1_000_000);
     let operations = if node.is_some() { super::standalone_refetch_tests::group_node_operations() } else { plain_operations() };
-    let launch = Launch { path, models: models.to_string(), operations: with_announce_operation(operations), config: config.clone(), credentials: Default::default(), http: http.clone(), clock: clock.clone() };
+    let mut registered: Vec<serde_json::Value> = serde_json::from_str(&with_announce_operation(operations)).unwrap();
+    declare(&mut models, &mut registered);
+    let launch = Launch { path, models: models.to_string(), operations: serde_json::to_string(&registered).unwrap(), config: config.clone(), credentials: Default::default(), http: http.clone(), clock: clock.clone() };
     let database = launch.open().await;
     bound(database.session_call("login_link".into(), json!({"account": "A"}).to_string())).await.unwrap();
     let node = match node {

@@ -1,6 +1,7 @@
 mod app_tests;
 mod cases;
 mod receipt_conflict_tests;
+mod receipt_confirmation_tests;
 mod receipt_snapshot_tests;
 mod secret_read_tests;
 mod typed_outcome_tests;
