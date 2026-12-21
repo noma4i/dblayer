@@ -145,6 +145,8 @@ pub(crate) fn session_failure(error: crate::owners::session::SessionError) -> Db
         Failed::StateLost => DbError::Session { code: SessionCode::StateLost, detail: "the stored credential does not match the stored session state".into() },
         Failed::Revoked { body } => DbError::Session { code: SessionCode::SessionEnded, detail: body },
         Failed::SequenceConflict => DbError::Session { code: SessionCode::SequenceConflict, detail: "the sequence of the request conflicts with the server".into() },
+        Failed::Unconfirmed => DbError::Unconfirmed,
+        Failed::CompletedWithoutData { receipt_ids } => DbError::CompletedWithoutData { receipt_ids },
         Failed::Unauthorized => DbError::Unauthorized { detail: "the server refused the credential".into() },
         Failed::Security { code, detail } => DbError::Security { code, detail },
         Failed::Http { status } => DbError::Http { status, detail: "the request was refused".into() },

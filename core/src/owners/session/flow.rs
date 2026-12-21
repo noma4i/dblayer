@@ -249,7 +249,7 @@ impl SessionState {
         if request_id != pending.request_id || phase != AttemptPhase::InFlight(attempt_id) { return input; }
         let refused = match &input {
             SessionInput::HttpError { temporary, .. } => !temporary,
-            SessionInput::Response { sequence: None, refusal, kind, .. } => {
+            SessionInput::Response { sequence, refusal, kind, .. } if sequence.is_none_or(|sequence| sequence < 0) => {
                 let recovers = matches!(kind, crate::transport::AnswerKind::DocumentMissing) && pending.document.is_some();
                 *refusal != Some(crate::transport::SessionCode::SequenceConflict) && !matches!(kind, crate::transport::AnswerKind::Transient { .. }) && !recovers
             }
@@ -496,20 +496,58 @@ pub(crate) fn pair_bodies(body: String) -> (String, Option<String>) {
     }
 }
 
-/// The replacement of a pair that the server, by its write receipt, never ran: the same write at the number after the server cursor of the answer.
-pub(super) fn renumbered(pending: &PendingCall, answer: &str) -> Option<PendingCall> {
+/// What the write receipt in an answer says about a receipted pair.
+pub(super) enum Receipted {
+    /// The server never ran the write: the replacement pair to send.
+    Renumber(PendingCall),
+    /// The server settled the write at `sequence` and gives no result.
+    Settle { sequence: u64, error: SessionError },
+}
+
+/// Reads the receipt evidence of the answer to the attempt in flight; `None` leaves the answer to the ordinary rules.
+/// A conflict counts only without a sequence of its own, a spent answer only for a repeated pair at its own number.
+pub(super) fn receipted(pending: &PendingCall, returned: Option<i64>, refusal: Option<crate::transport::SessionCode>, answer: &str) -> Option<Receipted> {
+    if pending.class != OperationClass::Authenticated { return None; }
+    let (_, repeat) = held_receipt(&pending.body)?;
     let answer: serde_json::Value = serde_json::from_str(answer).ok()?;
-    let cursor = answer.get("serverSequence")?.as_u64()?;
-    if answer["receipt"] != "none" || cursor < pending.sequence || cursor >= i64::MAX as u64 || pending.renumberings >= 3 { return None; }
+    let cursor = answer.get("serverSequence");
+    let sequence = match (refusal, returned) {
+        (Some(crate::transport::SessionCode::SequenceConflict), None) => cursor?.as_u64().filter(|cursor| *cursor >= pending.sequence && *cursor < i64::MAX as u64)?,
+        (None, Some(returned)) if repeat && u64::try_from(returned) == Ok(pending.sequence) => {
+            if cursor.is_some_and(|cursor| cursor.as_u64() != Some(pending.sequence)) { return None; }
+            if ["data", "error", "errors"].iter().any(|key| answer.get(key).is_some_and(|value| !value.is_null())) { return None; }
+            pending.sequence
+        }
+        _ => return None,
+    };
+    let error = match answer["receipt"].as_str()? {
+        "none" if refusal.is_some() => return renumbered(pending, sequence).map(Receipted::Renumber),
+        "done" => SessionError::CompletedWithoutData { receipt_ids: answer["receiptIds"].as_array()?.iter().map(|id| id.as_str().map(str::to_string)).collect::<Option<_>>()? },
+        "unknown" => SessionError::Unconfirmed,
+        _ => return None,
+    };
+    Some(Receipted::Settle { sequence, error })
+}
+
+/// The same write at the number after the server cursor, at most 3 times in a row.
+fn renumbered(pending: &PendingCall, cursor: u64) -> Option<PendingCall> {
+    if pending.renumberings >= 3 { return None; }
     let document = match &pending.document { Some(document) => Some(repeated(document)?), None => None };
     Some(PendingCall { sequence: cursor + 1, body: repeated(&pending.body)?, document, renumberings: pending.renumberings + 1, ..pending.clone() })
 }
 
-fn repeated(body: &str) -> Option<String> {
-    let mut body: serde_json::Value = serde_json::from_str(body).ok()?;
-    let receipt = body.get_mut("receipt")?;
+/// A body with a complete write receipt, and its `repeat` flag.
+fn held_receipt(body: &str) -> Option<(serde_json::Value, bool)> {
+    let body: serde_json::Value = serde_json::from_str(body).ok()?;
+    let receipt = body.get("receipt")?;
     let named = |key: &str| receipt[key].as_str().is_some_and(|value| !value.is_empty());
-    if !named("id") || !named("epoch") || !receipt["repeat"].is_boolean() { return None; }
-    receipt["repeat"] = true.into();
+    if !named("id") || !named("epoch") { return None; }
+    let repeat = receipt["repeat"].as_bool()?;
+    Some((body, repeat))
+}
+
+fn repeated(body: &str) -> Option<String> {
+    let (mut body, _) = held_receipt(body)?;
+    body["receipt"]["repeat"] = true.into();
     Some(body.to_string())
 }

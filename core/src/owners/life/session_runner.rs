@@ -227,7 +227,7 @@ pub(super) fn session_input(request_id: RequestId, attempt_id: AttemptId, _logou
             if matches!(kind, AnswerKind::Revoked) {
                 return SessionInput::Revoked { request_id, attempt_id, body: answer.body.to_string(), author_ref: None, epoch: 0 };
             }
-            SessionInput::Response { request_id, attempt_id, body: answer.body.to_string(), sequence: answer.sequence.and_then(|sequence| u64::try_from(sequence).ok()), refusal, kind }
+            SessionInput::Response { request_id, attempt_id, body: answer.body.to_string(), sequence: answer.sequence, refusal, kind }
         }
         Err(TransportError::Security { code, detail }) => SessionInput::HttpError { request_id, attempt_id, temporary: false, auth: false, status: 0, too_large: None, security: Some((code, detail)), body: None },
         Err(TransportError::Http { status: 401, .. }) => SessionInput::HttpError { request_id, attempt_id, temporary: false, auth: true, status: 0, too_large: None, security: None, body: None },

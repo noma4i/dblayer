@@ -41,6 +41,10 @@ pub enum SessionError {
     Revoked { body: String },
     StateLost,
     SequenceConflict,
+    /// The server cannot say whether the receipted write ran; its number is spent.
+    Unconfirmed,
+    /// The receipted write ran and the server gives only the ids the caller may see.
+    CompletedWithoutData { receipt_ids: Vec<String> },
     Unauthorized,
     Security { code: crate::transport::SecurityCode, detail: String },
     Http { status: u16 },
@@ -70,6 +74,8 @@ pub fn stored_answer(answer: &SessionAnswer) -> Option<StoredAnswer> {
         Err(SessionError::Security { code, detail }) => Some(StoredAnswer::Security { code: *code, detail: detail.clone() }),
         Err(SessionError::Revoked { body }) => Some(StoredAnswer::Revoked { body: body.clone() }),
         Err(SessionError::Session { code, body }) => Some(StoredAnswer::Session { code: *code, body: body.clone() }),
+        Err(SessionError::Unconfirmed) => Some(StoredAnswer::Unconfirmed),
+        Err(SessionError::CompletedWithoutData { receipt_ids }) => Some(StoredAnswer::CompletedWithoutData { receipt_ids: receipt_ids.clone() }),
         Err(_) => None,
     }
 }
@@ -84,6 +90,8 @@ pub fn session_answer(stored: StoredAnswer) -> SessionAnswer {
         StoredAnswer::Security { code, detail } => Err(SessionError::Security { code, detail }),
         StoredAnswer::Revoked { body } => Err(SessionError::Revoked { body }),
         StoredAnswer::Session { code, body } => Err(SessionError::Session { code, body }),
+        StoredAnswer::Unconfirmed => Err(SessionError::Unconfirmed),
+        StoredAnswer::CompletedWithoutData { receipt_ids } => Err(SessionError::CompletedWithoutData { receipt_ids }),
     }
 }
 
@@ -286,7 +294,7 @@ pub enum SessionInput {
     RestoreFailed { epoch: Epoch, error: String },
     /// The snapshot of `ReadIntents`: Session classifies `pending`; `answers` go to the authors, `pending_lost` is the dropped `encrypted_pending` (also `Open.dropped_pending`).
     Restored { epoch: Epoch, pending: Option<PendingCall>, answers: std::collections::BTreeMap<RequestId, StoredAnswer>, pending_lost: bool, resume_answer: Option<SessionAnswer> },
-    Response { request_id: RequestId, attempt_id: AttemptId, body: String, sequence: Option<u64>, refusal: Option<crate::transport::SessionCode>, kind: crate::transport::AnswerKind },
+    Response { request_id: RequestId, attempt_id: AttemptId, body: String, sequence: Option<i64>, refusal: Option<crate::transport::SessionCode>, kind: crate::transport::AnswerKind },
     Revoked { request_id: RequestId, attempt_id: AttemptId, body: String, author_ref: Option<ReplyId>, epoch: Epoch },
     HttpError { request_id: RequestId, attempt_id: AttemptId, temporary: bool, auth: bool, status: u16, too_large: Option<(u64, u64)>, security: Option<(crate::transport::SecurityCode, String)>, body: Option<String> },
     Dropped { request_id: RequestId, attempt_id: AttemptId },

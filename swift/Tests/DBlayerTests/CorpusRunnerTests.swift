@@ -97,6 +97,8 @@ private func kind(of error: DbError) -> String {
   case .Unauthorized: return "unauthorized"
   case .InFlight: return "in_flight"
   case .PreviousUploadRunning: return "previous_upload_running"
+  case .Unconfirmed: return "unconfirmed"
+  case .CompletedWithoutData: return "completed_without_data"
   case .Runtime: return "runtime"
   case .Internal: return "internal"
   case .Copy: return "copy"

@@ -56,6 +56,8 @@ pub(super) fn error_kind(error: &DbError) -> &'static str {
         DbError::Storage { .. } => "storage",
         DbError::Offline { .. } => "offline",
         DbError::Dropped { .. } => "dropped",
+        DbError::Unconfirmed => "unconfirmed",
+        DbError::CompletedWithoutData { .. } => "completed_without_data",
         DbError::Unauthorized { .. } => "unauthorized",
         DbError::InFlight { .. } => "in_flight",
         DbError::PreviousUploadRunning { .. } => "previous_upload_running",

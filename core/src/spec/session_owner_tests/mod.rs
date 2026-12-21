@@ -64,6 +64,7 @@ fn fail_of(error: &SessionError) -> Fail {
         SessionError::Revoked { .. } => Fail::Revoked,
         SessionError::StateLost => Fail::StateLost,
         SessionError::SequenceConflict => Fail::SequenceConflict,
+        SessionError::Unconfirmed | SessionError::CompletedWithoutData { .. } => panic!("the reference table has no write receipts"),
         SessionError::Unauthorized => Fail::Unauthorized,
         SessionError::ResponseTooLarge { limit } => Fail::ResponseTooLarge { limit: *limit },
         SessionError::Security { code, detail } => Fail::Security { code: *code, detail: detail.clone() },
@@ -231,7 +232,7 @@ impl Twin {
             Input::RestoreReady { epoch } => SessionInput::RestoreReady { epoch },
             Input::RestoreFailed { epoch, error } => SessionInput::RestoreFailed { epoch, error },
             Input::Restored { epoch, pending } => SessionInput::Restored { epoch, pending: pending.map(owner_pending), answers: Default::default(), pending_lost: false, resume_answer: None },
-            Input::Response { request_id, attempt_id, body, sequence, refusal } => { let kind = kind_of(&self.history, request_id, &body, sequence); SessionInput::Response { request_id, attempt_id, body, sequence, refusal, kind } }
+            Input::Response { request_id, attempt_id, body, sequence, refusal } => { let kind = kind_of(&self.history, request_id, &body, sequence); SessionInput::Response { request_id, attempt_id, body, sequence: sequence.and_then(|value| i64::try_from(value).ok()), refusal, kind } }
             Input::Revoked { request_id, attempt_id, body, author_ref } => SessionInput::Revoked { request_id, attempt_id, body, author_ref, epoch: EPOCH },
             Input::HttpError { request_id, attempt_id, temporary, auth, security, body } => SessionInput::HttpError { request_id, attempt_id, temporary, auth, status: 0, too_large: None, security, body },
             Input::AnswerTooLarge { request_id, attempt_id, limit } => SessionInput::AnswerTooLarge { request_id, attempt_id, limit },

@@ -32,6 +32,8 @@ pub(super) fn error_kind(error: &crate::ffi::DbError) -> &'static str {
         E::Storage { .. } => "Storage",
         E::Offline { .. } => "Offline",
         E::Dropped { .. } => "Dropped",
+        E::Unconfirmed => "Unconfirmed",
+        E::CompletedWithoutData { .. } => "CompletedWithoutData",
         E::Unauthorized { .. } => "Unauthorized",
         E::InFlight { .. } => "InFlight",
         E::Runtime { .. } => "Runtime",

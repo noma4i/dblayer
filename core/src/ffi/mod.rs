@@ -114,6 +114,12 @@ pub enum DbError {
     Offline { detail: String },
     #[error("dropped: {detail}")]
     Dropped { detail: String },
+    /// The server cannot confirm that the receipted write ran. It does not permit a new write.
+    #[error("unconfirmed: the server cannot confirm the write")]
+    Unconfirmed,
+    /// The write ran and the server gives no result: `receipt_ids` are the rows the caller may see, possibly none.
+    #[error("completed without data")]
+    CompletedWithoutData { receipt_ids: Vec<String> },
     #[error("unauthorized: {detail}")]
     Unauthorized { detail: String },
     #[error("in flight: {detail}")]

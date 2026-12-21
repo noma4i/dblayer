@@ -33,6 +33,8 @@ pub enum StoredAnswer {
     Security { code: crate::transport::SecurityCode, detail: String },
     Revoked { body: String },
     Session { code: crate::transport::SessionCode, body: String },
+    Unconfirmed,
+    CompletedWithoutData { receipt_ids: Vec<String> },
 }
 
 pub fn session(connection: &Connection) -> rusqlite::Result<Option<Session>> {
@@ -130,6 +132,8 @@ fn encode_stored(answer: &StoredAnswer) -> (&'static str, Option<String>) {
         StoredAnswer::Security { code, detail } => ("security", Some(format!("{}:{detail}", match code { crate::transport::SecurityCode::ServerKeyMismatch => "server_key_mismatch", crate::transport::SecurityCode::ResponseAuthentication => "response_authentication", crate::transport::SecurityCode::TlsTrust => "tls_trust" }))),
         StoredAnswer::Revoked { body } => ("revoked", Some(body.clone())),
         StoredAnswer::Session { code, body } => ("session", Some(format!("{}:{body}", code.name()))),
+        StoredAnswer::Unconfirmed => ("unconfirmed", None),
+        StoredAnswer::CompletedWithoutData { receipt_ids } => ("completed_without_data", Some(serde_json::json!(receipt_ids).to_string())),
     }
 }
 
@@ -216,6 +220,8 @@ fn decode_stored(outcome: &str, detail: Option<String>) -> rusqlite::Result<Stor
                 let (name, body) = detail.split_once(':').unwrap_or((&detail, &detail));
                 StoredAnswer::Session { code: crate::transport::SessionCode::from_wire(name).ok_or_else(|| invalid("an unknown session code"))?, body: body.to_string() }
             },
+            ("unconfirmed", None) => StoredAnswer::Unconfirmed,
+            ("completed_without_data", Some(detail)) => StoredAnswer::CompletedWithoutData { receipt_ids: serde_json::from_str(&detail).map_err(|_| invalid("invalid receipt ids"))? },
             _ => return Err(invalid("an outcome that does not match its detail")),
         };
         Ok(answer)
@@ -235,6 +241,8 @@ fn encode_resume(answer: &crate::owners::session::SessionAnswer) -> rusqlite::Re
         Err(SessionError::Security { code, detail }) => encode_stored(&StoredAnswer::Security { code: *code, detail: detail.clone() }),
         Err(SessionError::Revoked { body }) => encode_stored(&StoredAnswer::Revoked { body: body.clone() }),
         Err(SessionError::Session { code, body }) => encode_stored(&StoredAnswer::Session { code: *code, body: body.clone() }),
+        Err(SessionError::Unconfirmed) => encode_stored(&StoredAnswer::Unconfirmed),
+        Err(SessionError::CompletedWithoutData { receipt_ids }) => encode_stored(&StoredAnswer::CompletedWithoutData { receipt_ids: receipt_ids.clone() }),
         Err(SessionError::Graphql { code, body }) => ("graphql", Some(serde_json::to_string(&(code, body)).map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?)),
         Err(SessionError::Rejected(RejectReason::Storage(detail))) => ("rejected_storage", Some(detail.clone())),
         Err(SessionError::Rejected(RejectReason::NoSession)) => ("rejected_no_session", None),
@@ -259,8 +267,8 @@ fn decode_resume(outcome: &str, detail: String) -> rusqlite::Result<crate::owner
     use crate::owners::contract::RejectReason;
     use crate::owners::session::{session_answer, SessionError};
     let error = match outcome {
-        "ok" | "http" | "too_large" | "security" | "revoked" | "session" => return Ok(session_answer(decode_stored(outcome, Some(detail))?)),
-        "unauthorized" => return Ok(session_answer(decode_stored(outcome, None)?)),
+        "ok" | "http" | "too_large" | "security" | "revoked" | "session" | "completed_without_data" => return Ok(session_answer(decode_stored(outcome, Some(detail))?)),
+        "unauthorized" | "unconfirmed" => return Ok(session_answer(decode_stored(outcome, None)?)),
         "graphql" => { let (code, body) = serde_json::from_str(&detail).map_err(|_| invalid_answer("invalid graphql answer"))?; SessionError::Graphql { code, body } },
         "rejected_storage" => SessionError::Rejected(RejectReason::Storage(detail)),
         "rejected_no_session" => SessionError::Rejected(RejectReason::NoSession),

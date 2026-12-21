@@ -824,7 +824,8 @@ impl SessionState {
             SessionInput::GateClosed { request_id, attempt_id } if mine(request_id, attempt_id) => {
                 self.phase = SessionPhase::Calling { pending, attempts, phase: AttemptPhase::WaitingNetwork };
             }
-            SessionInput::Response { request_id, attempt_id, body, sequence, refusal, kind } if mine(request_id, attempt_id) => {
+            SessionInput::Response { request_id, attempt_id, body, sequence: returned, refusal, kind } if mine(request_id, attempt_id) => {
+                let sequence = returned.and_then(|sequence| u64::try_from(sequence).ok());
                 if let crate::transport::AnswerKind::Transient { reason } = &kind {
                     if let Some(author) = pending.retry_author() {
                         fx.push(SessionEffect::Answer { author, req_id: pending.request_id, outcome: AuthorOutcome::Response { body, kind, pending_retained: false } });
@@ -839,12 +840,17 @@ impl SessionState {
                         return;
                     }
                 }
-                if pending.class == OperationClass::Authenticated && sequence.is_none() && refusal == Some(crate::transport::SessionCode::SequenceConflict) {
-                    if let Some(next) = super::flow::renumbered(&pending, &body) {
+                match super::flow::receipted(&pending, returned, refusal, &body) {
+                    Some(super::flow::Receipted::Renumber(next)) => {
                         self.unresolved = None;
                         self.persist(next, None, fx);
                         return;
                     }
+                    Some(super::flow::Receipted::Settle { sequence, error }) => {
+                        self.land(pending, Err(error), None, Some(sequence), false, fx);
+                        return;
+                    }
+                    None => {}
                 }
                 self.answer_kind = Some(kind);
                 let answer = if pending.author.is_none() {

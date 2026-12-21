@@ -56,7 +56,8 @@ impl EncryptedHttp for ConflictHttp {
             if self.receipt == "done" { body["receiptIds"] = json!([]); }
             seal_response(&envelope, self.outer, body)
         } else if let Some(&receipt) = self.spent.get().filter(|_| envelope["body"]["receipt"]["repeat"] == true) {
-            let body = if receipt == "done" { json!({"receipt": receipt, "receiptIds": ["row-1"]}) } else { json!({"receipt": receipt, "serverSequence": sequence}) };
+            let mut body = json!({"receipt": receipt, "serverSequence": sequence});
+            if receipt == "done" { body["receiptIds"] = json!(["row-1"]); }
             seal_response(&envelope, Some(sequence), body)
         } else {
             seal_response(&envelope, Some(sequence), json!({"data": {"unregisterDevice": {"ok": true}}}))
@@ -149,11 +150,20 @@ async fn the_fourth_conflict_in_a_row_stops_the_writes() {
     assert_eq!(sent(&http).len(), 4);
 }
 
+/// `done` reports the returned ids, `unknown` reports an unconfirmed write.
+fn assert_outcome(result: &Result<String, DbError>, receipt: &str, ids: &[&str]) {
+    match (receipt, result) {
+        ("done", Err(DbError::CompletedWithoutData { receipt_ids })) => assert_eq!(receipt_ids, ids),
+        ("unknown", Err(DbError::Unconfirmed)) => {}
+        _ => panic!("{receipt}: {result:?}"),
+    }
+}
+
 /// The settled write fails without data, and the next action starts after the server cursor of the conflict.
 async fn assert_settles(receipt: &'static str) {
     let (database, http) = answering(1, receipt, None).await;
     let settled = write(&database).await;
-    assert!(settled.is_err(), "{receipt}: {settled:?}");
+    assert_outcome(&settled, receipt, &[]);
 
     let next = write(&database).await;
     assert!(next.is_ok(), "{receipt}: {next:?}");
@@ -195,7 +205,7 @@ async fn assert_spent(receipt: &'static str) {
     let (database, http) = signed_in(1).await;
     http.spent.set(receipt).unwrap();
     let settled = write(&database).await;
-    assert!(settled.is_err(), "{receipt}: {settled:?}");
+    assert_outcome(&settled, receipt, &["row-1"]);
 
     let next = write(&database).await;
     assert!(next.is_ok(), "{receipt}: {next:?}");
