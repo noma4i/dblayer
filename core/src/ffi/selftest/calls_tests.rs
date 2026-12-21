@@ -71,6 +71,7 @@ struct ClockHttp {
     held: Arc<Gate>,
     server_time: std::sync::atomic::AtomicU64,
     receipts: std::sync::atomic::AtomicBool,
+    excluding: std::sync::atomic::AtomicBool,
     sent: std::sync::Mutex<Vec<(crate::transport::HttpRequest, serde_json::Value)>>,
 }
 
@@ -91,9 +92,11 @@ impl crate::ffi::EncryptedHttp for ClockHttp {
                 }
                 use crate::transport::encrypted::tests::bootstrap_tests::{reply_for_plain, reply_with};
                 let answer = if self.receipts.load(std::sync::atomic::Ordering::SeqCst) {
-                    reply_with(&envelope, |response| {
+                    let excluding = self.excluding.load(std::sync::atomic::Ordering::SeqCst);
+                    reply_with(&envelope, move |response| {
                         response["body"]["writeReceipts"] = json!(1);
                         response["body"]["epoch"] = json!("server-a");
+                        if excluding { response["body"]["writeReceiptExclusions"] = json!(["unregisterDevice"]); }
                     })
                 } else {
                     reply_for_plain(&envelope)
@@ -129,7 +132,7 @@ async fn bootstrap_time_is_reused_by_encrypted_calls_at_the_same_origin() {
         fn stop(&self) {}
     }
     let world = World::new("server", "A", true);
-    let http = Arc::new(ClockHttp { world: world.clone(), operation: "Unused", reply: ClockReply::LearnAtBootstrap, held: Gate::new(), server_time: 1_800_000_000.into(), receipts: Default::default(), sent: Default::default() });
+    let http = Arc::new(ClockHttp { world: world.clone(), operation: "Unused", reply: ClockReply::LearnAtBootstrap, held: Gate::new(), server_time: 1_800_000_000.into(), receipts: Default::default(), excluding: Default::default(), sent: Default::default() });
     let mut config = crate::transport::encrypted::tests::protocol_tests::config();
     config.endpoints.session_operations.insert("login_link".into(), EncryptedSessionOperation { path: "/api/auth/login_link".into(), class: crate::transport::EncryptedOperationClass::Authenticated });
     let clock = TestClock::new(1_000_000);
@@ -177,7 +180,7 @@ async fn receipt_bootstrap_selects_new_writes() {
         fn stop(&self) {}
     }
     let world = World::new("server", "A", true);
-    let http = Arc::new(ClockHttp { world: world.clone(), operation: "Unused", reply: ClockReply::LearnAtBootstrap, held: Gate::new(), server_time: 1_800_000_000.into(), receipts: true.into(), sent: Default::default() });
+    let http = Arc::new(ClockHttp { world: world.clone(), operation: "Unused", reply: ClockReply::LearnAtBootstrap, held: Gate::new(), server_time: 1_800_000_000.into(), receipts: true.into(), excluding: Default::default(), sent: Default::default() });
     let mut config = crate::transport::encrypted::tests::protocol_tests::config();
     config.endpoints.session_operations.insert("login_link".into(), EncryptedSessionOperation { path: "/api/auth/login_link".into(), class: crate::transport::EncryptedOperationClass::Authenticated });
     let clock = TestClock::new(1_000_000);
@@ -186,7 +189,10 @@ async fn receipt_bootstrap_selects_new_writes() {
     let ports = OpenPorts { partial_operations: true, transport: Some(Switchable::new(Some(world.clone()), false)), encrypted: Some(config.clone()), credentials: Some(Arc::new(crate::ffi::tests::session_guards_tests::WatchedHeld::default())), http: Some(http.clone()), endpoint: Some(crate::ffi::FAKE_ENDPOINT.into()), ..Default::default() };
     let opener = OpenDatabase::new();
     let database = bound(opener.open_with_clock(Config { path: None }, crate::ffi::specs(plain_models()), ports, clock.clone(), OpenOptions::default(), None)).await.unwrap();
-    bound(database.register_operations(plain_operations())).await.unwrap();
+    let mut operations: Vec<serde_json::Value> = serde_json::from_str(&plain_operations()).unwrap();
+    operations.push(json!({"name":"UnregisterAliased","document":"mutation UnregisterAliased { removed: unregisterDevice { ok } }"}));
+    world.answer_with("UnregisterAliased", json!({"data":{"removed":{"ok":true}}}));
+    bound(database.register_operations(json!(operations).to_string())).await.unwrap();
     bound(database.set_online(true)).await.unwrap();
     bound(database.session_call("login_link".into(), json!({"account": "A"}).to_string())).await.unwrap();
     for operation in ["MyProfile", "UnregisterDevice"] {
@@ -212,11 +218,22 @@ async fn receipt_bootstrap_selects_new_writes() {
     assert_eq!(uuid::Uuid::parse_str(id).map(|uuid| uuid.get_version_num()), Ok(4), "{id}");
     assert_eq!(receipt, &json!({"id": id, "epoch": "server-a", "repeat": false}));
     http.receipts.store(false, std::sync::atomic::Ordering::SeqCst);
-    bound(fetch(config, clock)).await.unwrap();
+    bound(fetch(config.clone(), clock.clone())).await.unwrap();
     bound(database.run(database.session_epoch(), "UnregisterDevice".into(), "{}".into())).await.unwrap();
     let sent = envelopes("UnregisterDevice");
     assert_eq!(sent.len(), 2);
     assert!(sent[1]["body"].get("receipt").is_none(), "{}", sent[1]["body"]);
+    http.receipts.store(true, std::sync::atomic::Ordering::SeqCst);
+    http.excluding.store(true, std::sync::atomic::Ordering::SeqCst);
+    bound(fetch(config, clock)).await.unwrap();
+    let mut answers = Vec::new();
+    for operation in ["UnregisterDevice", "UnregisterAliased"] {
+        answers.push(bound(database.run(database.session_epoch(), operation.into(), "{}".into())).await);
+    }
+    let excluded = [envelopes("UnregisterDevice")[2]["body"].clone(), envelopes("UnregisterAliased")[0]["body"].clone()];
+    let receipted: Vec<_> = excluded.iter().filter(|body| body.get("receipt").is_some()).collect();
+    assert!(receipted.is_empty(), "an excluded root carries a receipt: {receipted:?}");
+    for answer in answers { answer.unwrap(); }
     bound(database.close_database()).await.unwrap();
 }
 
@@ -228,7 +245,7 @@ async fn encrypted_clock_resend_keeps_identity_and_obeys_the_original_admission(
     for operation in ["UnregisterDevice", "MyProfile"] {
         for reply in [ClockReply::Marked, ClockReply::Unmarked, ClockReply::AfterReset] {
             let world = World::new("server", "A", true);
-            let http = Arc::new(ClockHttp { world: world.clone(), operation, reply, held: Gate::new(), server_time: 1_800_000_000.into(), receipts: Default::default(), sent: Default::default() });
+            let http = Arc::new(ClockHttp { world: world.clone(), operation, reply, held: Gate::new(), server_time: 1_800_000_000.into(), receipts: Default::default(), excluding: Default::default(), sent: Default::default() });
             let mut encrypted = crate::transport::encrypted::tests::protocol_tests::config();
             encrypted.endpoints.session_operations.insert("login_link".into(), EncryptedSessionOperation { path: "/api/auth/login_link".into(), class: crate::transport::EncryptedOperationClass::Authenticated });
             let opener = OpenDatabase::new();
