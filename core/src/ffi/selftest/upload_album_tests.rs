@@ -2,11 +2,13 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use super::crash_image_support::timed_stand;
 use super::rig_tests::bound;
-use super::upload_stand::{shows, watched, Stand};
+use super::upload_answer_tests::announce_receipts;
+use super::upload_stand::{shows, watched, Answer, Stand};
 use crate::ffi::upload_wire::{WireUploadBatch, WireUploadItem};
-use crate::ffi::wire::WireSyncState;
-use crate::ffi::{Database, DbError, WireBatchReceipt, WireOperationReceipt};
+use crate::ffi::wire::{WireSyncState, WireUploadStatus};
+use crate::ffi::{Database, DbError, OperationQueueStatus, ReadRequest, ReadValue, WireBatchReceipt, WireOperationReceipt};
 use crate::test_wait::settled_showing;
 use crate::transport::{NetworkPurpose, TransferStep};
 
@@ -253,6 +255,70 @@ async fn xfer_batch_progress_weighs_the_files_by_their_copies() {
     crate::test_wait::settled(&reopened, "the reopened base restored the small file on the server", || upload(&reopened, &ids[1]).is_some_and(|upload| upload.progress == 1.0)).await;
     assert_eq!(shares(&reopened), weighed, "the share of the batch after a restart");
     reopened.close_now();
+}
+
+/// The final mutation of a batch with an authenticated `unknown` or `done` receipt ends every member the same way and sends nothing again.
+#[tokio::test(flavor = "multi_thread")]
+async fn receipt_batch_terminal() {
+    const SERVER_IDS: [&str; 2] = ["a1", "a0"];
+    for done in [true, false] {
+        let (stand, clock) = timed_stand();
+        announce_receipts(clock.clone()).await;
+        let database = stand.open_with(None, &ALBUM_OPERATIONS, Some(clock)).await;
+        let directory = tempfile::tempdir().unwrap();
+        let files = album_files(directory.path(), &["0.jpg", "1.jpg"], "image");
+        for index in 0..2 { stand.script.data("CreateBlob", &blob(index)); }
+        let receipt_answer = if done { format!(r#""done","receiptIds":["{}","{}"]"#, SERVER_IDS[0], SERVER_IDS[1]) } else { r#""unknown""#.into() };
+        stand.script.enqueue("CreateAssets", Answer::Unconfirmed(format!(r#"{{"error":"SEQUENCE_CONFLICT","serverSequence":100,"receipt":{receipt_answer}}}"#)));
+
+        let receipt = upload_batch(&database, items(&[&files[0], &files[1]], &["key-0", "key-1"], 2)).await;
+
+        for item in &receipt.items {
+            let outcome = bound(database.confirmed(item.receipt.clone(), true)).await;
+            if done {
+                assert!(matches!(&outcome, Err(DbError::CompletedWithoutData { receipt_ids }) if receipt_ids == &SERVER_IDS), "{outcome:?}");
+            } else {
+                assert!(matches!(outcome, Err(DbError::Unconfirmed)), "{outcome:?}");
+            }
+        }
+        bound(crate::ffi::settled(&database)).await.unwrap();
+
+        let mut shown = Vec::new();
+        for item in &receipt.items {
+            let row = bound(database.read_row(database.session_epoch(), "Asset".into(), item.optimistic_value.id.clone())).await.unwrap();
+            if done {
+                assert!(row.iter().all(|row| row.uploads.is_empty()), "done keeps no upload: {row:?}");
+            } else {
+                let row = row.expect("the optimistic row stays");
+                let statuses: Vec<_> = row.uploads.iter().map(|entry| entry.upload.status).collect();
+                assert_eq!((row.sync.state, statuses), (WireSyncState::Unconfirmed, vec![WireUploadStatus::Unconfirmed]));
+                shown.push((item.optimistic_value.id.clone(), row.uploads[0].upload.clone()));
+            }
+        }
+        let stream = database.subscribe_values(database.session_epoch(), ReadRequest::Operations);
+        let queue = match bound(stream.pull_next()).await {
+            Some(ReadValue::Operations { items, .. }) => items,
+            other => panic!("the operation queue ended: {other:?}"),
+        };
+        bound(stream.cancel()).await;
+        if done {
+            assert!(queue.is_empty(), "done keeps no operation: {queue:?}");
+        } else {
+            let statuses: Vec<_> = queue.iter().map(|operation| operation.status).collect();
+            assert_eq!(statuses, [OperationQueueStatus::Unconfirmed; 3], "{queue:?}");
+            let (members, joint): (Vec<_>, Vec<_>) = queue.iter().partition(|operation| operation.action == "create_file");
+            assert_eq!(members.len(), 2, "{queue:?}");
+            for (row_id, upload) in &shown {
+                let own: Vec<_> = members.iter().filter(|operation| &operation.row_id == row_id).map(|operation| &operation.upload).collect();
+                assert_eq!(own, [&Some(upload.clone())], "{queue:?}");
+            }
+            assert_eq!(joint.len(), 1, "{queue:?}");
+            assert_eq!((joint[0].action.as_str(), &joint[0].upload), ("create_files", &None), "{queue:?}");
+            assert!(!joint[0].key.is_empty() && members.iter().all(|member| member.key != joint[0].key), "{queue:?}");
+        }
+        assert_eq!((stand.script.count("CreateBlob"), stand.script.count("CreateAssets"), stand.puts.seen.lock().unwrap().len()), (2, 1, 2), "done {done}: {:?}", stand.script.names());
+        database.close_now();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
