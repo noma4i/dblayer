@@ -4,9 +4,14 @@ use crate::identity::RowId;
 use crate::schema::ActionDeclaration;
 
 pub(crate) fn mutation_variables(declaration: &ActionDeclaration, input: &Value, temp: Option<&RowId>, is_id: &dyn Fn(&str) -> bool) -> Value {
-    let is_id = |name: &str| declaration.args.get(name).map_or_else(|| is_id(name), |kind| kind.starts_with("id") && !kind.starts_with("ids"));
+    let is_id = |name: &str| declaration.args.get(name).map_or_else(|| is_id(name), |kind| is_id_kind(kind));
     let variables = plain_variables(declaration, input, temp, &is_id);
     wrap_variables(declaration, variables)
+}
+
+/// A parameter kind that holds one id, the kind `wire` sends as a number.
+pub(crate) fn is_id_kind(kind: &str) -> bool {
+    kind.starts_with("id") && !kind.starts_with("ids")
 }
 
 fn wrap_variables(declaration: &ActionDeclaration, variables: Value) -> Value {

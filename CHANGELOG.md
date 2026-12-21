@@ -11,6 +11,7 @@
 - Send write receipts with queued mutations, using their stored operation keys.
 - Report settled receipted writes as `Unconfirmed` or `CompletedWithoutData` errors.
 - Expose the stored write key in OperationInfo.
+- Add `OperationInfo.arguments` with the parameters of an unconfirmed write.
 - Add the `unconfirmed` sync state and queue status.
 - Add the `unconfirmed` upload status.
 - End settled queued writes and uploads with `CompletedWithoutData`, without resending.

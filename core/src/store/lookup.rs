@@ -177,8 +177,49 @@ impl Store {
         Ok(pairs)
     }
 
-    /// The open operations and the active transfers in one snapshot not older than `floor`. A transfer is addressed by its key and linked to its operation by identity: its row may not exist.
-    pub(crate) fn read_queue(&self, floor: i64, from: (i64, u64), view: &crate::owners::read::deliveries::View) -> Result<(crate::owners::read::deliveries::ReadVersion, Vec<crate::owners::write::operation_status::Operation>, Vec<ActiveTransfer>), CoreError> {
+    /// The declared parameters in the stored request of each unconfirmed operation, by `seq`, read in one statement. The inverse of `mutation_variables`.
+    fn unconfirmed_arguments(&self, connection: &rusqlite::Connection, operations: &[crate::owners::write::operation_status::Operation]) -> Result<HashMap<i64, Map<String, Value>>, CoreError> {
+        use crate::owners::write::operation_status::{Operation, OperationStatus};
+        let unconfirmed: HashMap<i64, &crate::schema::ActionDeclaration> = operations
+            .iter()
+            .filter(|operation| operation.status == OperationStatus::Unconfirmed)
+            .filter_map(|operation| {
+                let (model, action) = Operation::split_action_key(&operation.action_key)?;
+                let declared = self.spec(&model).ok()?.actions.iter().find(|declared| declared.name == action)?;
+                (!declared.args.is_empty()).then_some((operation.id.0, declared))
+            })
+            .collect();
+        if unconfirmed.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let seqs = serde_json::json!(unconfirmed.keys().collect::<Vec<_>>()).to_string();
+        let inputs = super::nodes::read_trees(connection, "op_value", &["seq", "part"], "seq IN (SELECT value FROM json_each(?1)) AND part = 'input'", &[rusqlite::types::Value::Text(seqs)])?;
+        let mut found = HashMap::new();
+        for (owner, mut request) in inputs {
+            let Some(rusqlite::types::Value::Integer(seq)) = owner.first() else { continue };
+            let Some(declared) = unconfirmed.get(seq) else { continue };
+            let Some(Value::Object(mut variables)) = request.get_mut("variables").map(Value::take) else { continue };
+            if let Some(wrap) = &declared.wrap {
+                let Some(Value::Object(wrapped)) = variables.remove(wrap) else { continue };
+                variables = wrapped;
+            }
+            let mut arguments = Map::new();
+            for (name, kind) in declared.args.iter().filter(|(name, _)| !declared.local.contains(name)) {
+                let sent = if declared.variables.is_empty() { Some(name) } else { declared.variables.iter().find(|(_, parameter)| *parameter == name).map(|(sent, _)| sent) };
+                let Some(value) = sent.and_then(|sent| variables.remove(sent)) else { continue };
+                let value = match value {
+                    Value::Number(number) if crate::owners::write::plan_variables::is_id_kind(kind) =>Value::String(number.to_string()),
+                    other => other,
+                };
+                arguments.insert(name.clone(), value);
+            }
+            found.insert(*seq, arguments);
+        }
+        Ok(found)
+    }
+
+    /// The open operations, the active transfers and the parameters of the unconfirmed operations in one snapshot not older than `floor`. A transfer is addressed by its key and linked to its operation by identity: its row may not exist.
+    pub(crate) fn read_queue(&self, floor: i64, from: (i64, u64), view: &crate::owners::read::deliveries::View) -> Result<(crate::owners::read::deliveries::ReadVersion, Vec<crate::owners::write::operation_status::Operation>, Vec<ActiveTransfer>, HashMap<i64, Map<String, Value>>), CoreError> {
         let models: Vec<String> = self.read_models(&[], |reader| {
             let mut statement = reader.connection().prepare_cached("SELECT DISTINCT model FROM sync_upload WHERE transfer_id IS NOT NULL")?;
             let found = statement.query_map([], |row| row.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -202,7 +243,7 @@ impl Store {
             for (model, ids) in grouped {
                 for (id, sync) in self.exact_uploads(reader, &model, &ids)? { shown.insert((model.clone(), id), sync.uploads); }
             }
-            let operations = crate::store::operation::open_operations(connection)?;
+            let mut operations = crate::store::operation::open_operations(connection)?;
             let live: std::collections::HashSet<i64> = operations.iter().map(|operation| operation.id.0).collect();
             let mut transfers = Vec::new();
             for (model, row_id, action, transfer_id, reserved) in keys {
@@ -219,7 +260,14 @@ impl Store {
                     transfers.push(ActiveTransfer { model: model.into(), row_id: row_id.into(), action: action.into(), transfer_id, op_id, info: None, restore_error: Some(transfer.error.clone()) });
                 }
             }
-            Ok((version, operations, transfers))
+            // An operation whose upload is unconfirmed is unconfirmed itself.
+            let unconfirmed: std::collections::HashSet<i64> = transfers.iter().filter(|transfer| transfer.info.as_ref().is_some_and(|info| info.status == crate::owners::write::upload::UploadStatus::Unconfirmed)).filter_map(|transfer| transfer.op_id).collect();
+            for operation in operations.iter_mut().filter(|operation| unconfirmed.contains(&operation.id.0)) {
+                operation.status = crate::owners::write::operation_status::OperationStatus::Unconfirmed;
+                operation.error = None;
+            }
+            let arguments = self.unconfirmed_arguments(connection, &operations)?;
+            Ok((version, operations, transfers, arguments))
         })
     }
 

@@ -360,6 +360,7 @@ async fn projected_entity_shares_a_pending_node_load_after_the_first_reader_leav
 struct ReceiptHttp {
     world: Arc<super::rig_tests::World>,
     creates: Mutex<Vec<serde_json::Value>>,
+    announced: Mutex<Vec<serde_json::Value>>,
     done_conflict: Option<&'static [&'static str]>,
     done_gate: Option<Arc<super::rig_tests::Gate>>,
 }
@@ -388,7 +389,8 @@ impl crate::ffi::EncryptedHttp for ReceiptHttp {
                 return crate::transport::RawOutcome::response(200, answer);
             }
         }
-        if envelope["body"]["operationName"] == "AnnounceGroup" {
+        if envelope["body"]["operationName"].as_str().is_some_and(|name| name.starts_with("AnnounceGroup")) {
+            self.announced.lock().unwrap().push(envelope["body"]["variables"].clone());
             let sequence = envelope["sequence"].as_i64().unwrap();
             let body = json!({"error": "SEQUENCE_CONFLICT", "serverSequence": sequence + 2, "receipt": "unknown"});
             let answer = crate::transport::encrypted::tests::fake_server_tests::seal_response(&envelope, None, body);
@@ -398,7 +400,7 @@ impl crate::ffi::EncryptedHttp for ReceiptHttp {
     }
 }
 
-/// Declares `Group.announce`: a queued action without an optimistic value, with one required and one optional parameter.
+/// Declares queued actions without an optimistic value, each with an optional parameter. `announce` sends its parameters by name, `announce_to` renames them inside a wrapper and takes an id.
 fn with_group_announce(models: &mut serde_json::Value) {
     let mut announce = crate::schema::ActionDeclaration::new("announce", crate::schema::RootShape::Upsert);
     announce.mutation = Some("AnnounceGroup".into());
@@ -408,17 +410,55 @@ fn with_group_announce(models: &mut serde_json::Value) {
     announce.variables.insert("note".into(), "note".into());
     announce.variables.insert("tone".into(), "tone".into());
     announce.ignore_response = true;
+    let mut announce_to = crate::schema::ActionDeclaration::new("announce_to", crate::schema::RootShape::Upsert);
+    announce_to.mutation = Some("AnnounceGroupTo".into());
+    announce_to.args.insert("targetId".into(), "id".into());
+    announce_to.args.insert("note".into(), "string".into());
+    announce_to.args.insert("tone".into(), "string?".into());
+    announce_to.variables.insert("groupId".into(), "id".into());
+    announce_to.variables.insert("recipient".into(), "targetId".into());
+    announce_to.variables.insert("text".into(), "note".into());
+    announce_to.variables.insert("mood".into(), "tone".into());
+    announce_to.wrap = Some("input".into());
+    announce_to.ignore_response = true;
     let group = models.as_array_mut().unwrap().iter_mut().find(|model| model["key"] == "Group").unwrap();
-    group["actions"].as_array_mut().unwrap().push(serde_json::to_value(announce).unwrap());
+    for action in [announce, announce_to] {
+        group["actions"].as_array_mut().unwrap().push(serde_json::to_value(action).unwrap());
+    }
 }
 
 fn with_announce_operation(operations: String) -> String {
     let mut operations: Vec<serde_json::Value> = serde_json::from_str(&operations).unwrap();
     operations.push(json!({"name": "AnnounceGroup", "document": "mutation AnnounceGroup($groupId: ID!, $note: String!, $tone: String) { announceGroup(groupId: $groupId, note: $note, tone: $tone) { id name } }"}));
+    operations.push(json!({"name": "AnnounceGroupTo", "document": "mutation AnnounceGroupTo($input: AnnounceGroupToInput!) { announceGroupTo(input: $input) { id name } }"}));
     serde_json::to_string(&operations).unwrap()
 }
 
+/// What one installation keeps between launches: the file, the credential store, the models and the declared operations.
+struct Launch {
+    path: String,
+    models: String,
+    operations: String,
+    config: crate::ffi::EncryptedConfig,
+    credentials: Arc<crate::ffi::tests::session_guards_tests::WatchedHeld>,
+    http: Arc<ReceiptHttp>,
+    clock: Arc<crate::ffi::TestClock>,
+}
+
+impl Launch {
+    async fn open(&self) -> Arc<crate::ffi::Database> {
+        use crate::ffi::{Config, OpenDatabase, OpenOptions, OpenPorts};
+        let transport = super::rig_tests::Switchable::new(Some(self.http.world.clone()), false);
+        let ports = OpenPorts { partial_operations: true, transport: Some(transport), encrypted: Some(self.config.clone()), credentials: Some(self.credentials.clone()), http: Some(self.http.clone()), endpoint: Some(crate::ffi::FAKE_ENDPOINT.into()), ..Default::default() };
+        let database = bound(OpenDatabase::new().open_with_clock(Config { path: Some(self.path.clone()) }, crate::ffi::specs(self.models.clone()), ports, self.clock.clone(), OpenOptions::default(), None)).await.unwrap();
+        bound(database.register_operations(self.operations.clone())).await.unwrap();
+        bound(database.set_online(true)).await.unwrap();
+        database
+    }
+}
+
 struct AnnouncedCreate {
+    launch: Launch,
     _directory: tempfile::TempDir,
     database: Arc<crate::ffi::Database>,
     http: Arc<ReceiptHttp>,
@@ -433,8 +473,8 @@ struct AnnouncedCreate {
 /// With `node`, the `node` read of that model and server id is open and loaded before the network goes, and the `done` answer waits at its gate.
 async fn announced_offline_create(done_conflict: Option<&'static [&'static str]>, node: Option<(&'static str, &'static str)>) -> AnnouncedCreate {
     use super::rig_models::{plain_models, plain_operations};
-    use super::rig_tests::{Switchable, World};
-    use crate::ffi::{Config, EncryptedSessionOperation, FetchPorts, OnlineSink, OpenDatabase, OpenOptions, OpenPorts, PlatformObserver, TestClock};
+    use super::rig_tests::World;
+    use crate::ffi::{EncryptedSessionOperation, FetchPorts, OnlineSink, PlatformObserver, TestClock};
     struct Online;
     impl PlatformObserver for Online {
         fn start(&self, sink: Arc<OnlineSink>) { sink.set_online(true); }
@@ -444,7 +484,7 @@ async fn announced_offline_create(done_conflict: Option<&'static [&'static str]>
     let path = directory.path().join("receipts.sqlite").to_string_lossy().into_owned();
     let world = World::new("server", "A", true);
     let done_gate = node.map(|_| super::rig_tests::Gate::new());
-    let http = Arc::new(ReceiptHttp { world: world.clone(), creates: Default::default(), done_conflict, done_gate });
+    let http = Arc::new(ReceiptHttp { world: world.clone(), creates: Default::default(), announced: Default::default(), done_conflict, done_gate });
     let mut models: serde_json::Value = serde_json::from_str(&plain_models()).unwrap();
     if node.is_some() { super::standalone_refetch_tests::with_group_node(&mut models); }
     with_group_announce(&mut models);
@@ -456,12 +496,9 @@ async fn announced_offline_create(done_conflict: Option<&'static [&'static str]>
     let mut config = crate::transport::encrypted::tests::protocol_tests::config();
     config.endpoints.session_operations.insert("login_link".into(), EncryptedSessionOperation { path: "/api/auth/login_link".into(), class: crate::transport::EncryptedOperationClass::Authenticated });
     let clock = TestClock::new(1_000_000);
-    let ports = OpenPorts { partial_operations: true, transport: Some(Switchable::new(Some(world.clone()), false)), encrypted: Some(config.clone()), credentials: Some(Arc::new(crate::ffi::tests::session_guards_tests::WatchedHeld::default())), http: Some(http.clone()), endpoint: Some(crate::ffi::FAKE_ENDPOINT.into()), ..Default::default() };
-    let opener = OpenDatabase::new();
-    let database = bound(opener.open_with_clock(Config { path: Some(path) }, crate::ffi::specs(models.to_string()), ports, clock.clone(), OpenOptions::default(), None)).await.unwrap();
     let operations = if node.is_some() { super::standalone_refetch_tests::group_node_operations() } else { plain_operations() };
-    bound(database.register_operations(with_announce_operation(operations))).await.unwrap();
-    bound(database.set_online(true)).await.unwrap();
+    let launch = Launch { path, models: models.to_string(), operations: with_announce_operation(operations), config: config.clone(), credentials: Default::default(), http: http.clone(), clock: clock.clone() };
+    let database = launch.open().await;
     bound(database.session_call("login_link".into(), json!({"account": "A"}).to_string())).await.unwrap();
     let node = match node {
         Some((model, id)) => {
@@ -498,7 +535,7 @@ async fn announced_offline_create(done_conflict: Option<&'static [&'static str]>
     let fetch = crate::ffi::fetch_server_config_with_clock(config, crate::transport::AppPlatform::Ios, "3.8.0".into(), None, FetchPorts { http: http.clone(), retries: None, observers: Some(Arc::new(Online)) }, clock.clone());
     bound(fetch).await.unwrap();
     bound(database.set_online(true)).await.unwrap();
-    AnnouncedCreate { _directory: directory, database, http, accepted, id, key, clock, node }
+    AnnouncedCreate { launch, _directory: directory, database, http, accepted, id, key, clock, node }
 }
 
 /// A create queued before the server announced write receipts carries the receipt of the announcement when it is first sent.
@@ -533,38 +570,54 @@ async fn receipt_done_queued_create_is_not_rejected() {
     bound(database.close_database()).await.unwrap();
 }
 
-/// A queued action without a new row shows its declared parameters only once its result is unknown: the present ones by name, never the receiver id or a row value.
+/// The one entry of the queue.
+async fn only_queued(database: &crate::ffi::Database) -> crate::ffi::OperationInfo {
+    let stream = database.subscribe_values(database.session_epoch(), ReadRequest::Operations);
+    let mut items = match bound(stream.pull_next()).await {
+        Some(ReadValue::Operations { items, .. }) => items,
+        other => panic!("the operation queue ended: {other:?}"),
+    };
+    bound(stream.cancel()).await;
+    assert_eq!(items.len(), 1, "{items:?}");
+    items.remove(0)
+}
+
+/// A queued action without a new row shows its declared parameters only once its result is unknown: the present ones by name, never the receiver id or a row value. The entry stays the same over a restart, also when the caller asked to discard a failure.
 #[tokio::test(flavor = "multi_thread")]
 async fn receipt_queue_arguments_of_an_unconfirmed_action_without_a_new_row() {
-    let AnnouncedCreate { _directory, database, accepted, .. } = announced_offline_create(None, None).await;
-    let receiver = bound(database.confirmed(accepted, false)).await.unwrap().value.expect("the stored receiver").id;
-    bound(database.set_online(false)).await.unwrap();
-    bound(crate::ffi::settled(&database)).await.unwrap();
-    let queued_announce = || async {
-        let stream = database.subscribe_values(database.session_epoch(), ReadRequest::Operations);
-        let mut items = match bound(stream.pull_next()).await {
-            Some(ReadValue::Operations { items, .. }) => items,
-            other => panic!("the operation queue ended: {other:?}"),
-        };
-        bound(stream.cancel()).await;
-        assert_eq!(items.len(), 1, "{items:?}");
-        items.remove(0)
-    };
+    let text = |key: &str, value: &str| crate::ffi::CellEntry { key: key.into(), value: crate::ffi::Cell::Text { value: value.into() } };
+    let cases = [
+        ("announce", json!({"note": "hello"}), ("/note", json!("hello")), vec![text("note", "hello")]),
+        ("announce_to", json!({"targetId": "42", "note": "hello"}), ("/input/recipient", json!(42)), vec![text("note", "hello"), text("targetId", "42")]),
+    ];
+    for ((action, args, (sent_at, sent), expected), discard_on_failure) in cases.iter().flat_map(|case| [(case.clone(), false), (case.clone(), true)]) {
+        let AnnouncedCreate { launch, _directory, database, http, accepted, .. } = announced_offline_create(None, None).await;
+        let receiver = bound(database.confirmed(accepted, false)).await.unwrap().value.expect("the stored receiver").id;
+        bound(database.set_online(false)).await.unwrap();
+        bound(crate::ffi::settled(&database)).await.unwrap();
+        let acted = bound(database.act(database.session_epoch(), "Group".into(), receiver.clone(), action.into(), "{}".into(), args.to_string())).await.unwrap();
+        bound(crate::ffi::settled(&database)).await.unwrap();
+        let waiting = only_queued(&database).await;
+        assert_eq!((waiting.action.as_str(), waiting.row_id.as_str(), waiting.status), (action, receiver.as_str(), crate::ffi::OperationQueueStatus::Pending));
+        assert_eq!(waiting.arguments, Vec::<crate::ffi::CellEntry>::new(), "{action}: a waiting entry carries parameters");
 
-    let acted = bound(database.act(database.session_epoch(), "Group".into(), receiver.clone(), "announce".into(), "{}".into(), json!({"note": "hello"}).to_string())).await.unwrap();
-    bound(crate::ffi::settled(&database)).await.unwrap();
-    let waiting = queued_announce().await;
-    assert_eq!((waiting.action.as_str(), waiting.row_id.as_str(), waiting.status), ("announce", receiver.as_str(), crate::ffi::OperationQueueStatus::Pending));
-    assert_eq!(waiting.arguments, Vec::<crate::ffi::CellEntry>::new(), "a waiting entry carries parameters");
+        bound(database.set_online(true)).await.unwrap();
+        let outcome = bound(database.confirmed(acted, discard_on_failure)).await;
+        assert!(matches!(outcome, Err(DbError::Unconfirmed)), "{action} {discard_on_failure}: {outcome:?}");
+        bound(crate::ffi::settled(&database)).await.unwrap();
+        assert_eq!(http.announced.lock().unwrap()[0].pointer(sent_at), Some(&sent), "{action}: the sent variable");
+        let unknown = only_queued(&database).await;
+        assert_eq!((unknown.action.as_str(), unknown.row_id.as_str(), unknown.status), (action, receiver.as_str(), crate::ffi::OperationQueueStatus::Unconfirmed));
+        assert_eq!(unknown.arguments, expected, "{action}");
+        bound(database.close_database()).await.unwrap();
 
-    bound(database.set_online(true)).await.unwrap();
-    let outcome = bound(database.confirmed(acted, false)).await;
-    assert!(matches!(outcome, Err(DbError::Unconfirmed)), "{outcome:?}");
-    bound(crate::ffi::settled(&database)).await.unwrap();
-    let unknown = queued_announce().await;
-    assert_eq!((unknown.action.as_str(), unknown.row_id.as_str(), unknown.status), ("announce", receiver.as_str(), crate::ffi::OperationQueueStatus::Unconfirmed));
-    assert_eq!(unknown.arguments, vec![crate::ffi::CellEntry { key: "note".into(), value: crate::ffi::Cell::Text { value: "hello".into() } }]);
-    bound(database.close_database()).await.unwrap();
+        let reopened = launch.open().await;
+        bound(crate::ffi::settled(&reopened)).await.unwrap();
+        let restored = only_queued(&reopened).await;
+        assert_eq!((&restored.key, &restored.row_id, restored.status, &restored.arguments), (&unknown.key, &unknown.row_id, unknown.status, &expected), "{action} {discard_on_failure}: after a restart");
+        assert_eq!(http.announced.lock().unwrap().len(), 1, "{action} {discard_on_failure}: the write was sent again");
+        bound(reopened.close_database()).await.unwrap();
+    }
 }
 
 /// The ids of a `done` receipt reach every read of the ticket in the server order, the saved outcome included.

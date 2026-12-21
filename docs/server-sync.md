@@ -342,6 +342,8 @@ The refresh requires a config that was previously accepted in this process.
 It asks when the network is available for ordinary requests and leaves saved requests unchanged.
 Later writes need not wait for the refresh.
 At most one such refresh is in flight, and closing the database cancels it.
+An unconfirmed entry of the queue lists in `OperationInfo.arguments` the parameters its action declares and the stored write holds.
+An omitted optional parameter is absent, and the receiver id is `rowId`, not a parameter. Other entries list none.
 An eligible queued mutation carries a receipt too. Its id is the key stored with the operation when you queued it.
 The config in effect when the request is first prepared decides the receipt, so an offline write can receive one.
 A request that is already saved is never changed. If the key cannot be read, the write fails with a storage error and nothing is sent.

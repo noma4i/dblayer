@@ -30,12 +30,7 @@ impl Snapshots for DbSnapshots {
     fn read(&self, view: &View, revision: i64, after: i64, mode: ReadMode) -> Result<(ReadVersion, ReadData), String> {
         let from = match mode { ReadMode::Snapshot { from_revision, from_position } | ReadMode::Changes { from_revision, from_position, .. } => (from_revision, from_position) };
         if view.kind == Kind::Operations {
-            let (version, mut operations, transfers) = self.db.read_queue(revision, from, view).map_err(|error| error.to_string())?;
-            let unconfirmed: std::collections::HashSet<i64> = transfers.iter().filter(|transfer| transfer.info.as_ref().is_some_and(|info| info.status == crate::owners::write::upload::UploadStatus::Unconfirmed)).filter_map(|transfer| transfer.op_id).collect();
-            for operation in operations.iter_mut().filter(|operation| unconfirmed.contains(&operation.id.0)) {
-                operation.status = crate::owners::write::operation_status::OperationStatus::Unconfirmed;
-                operation.error = None;
-            }
+            let (version, operations, transfers, mut arguments) = self.db.read_queue(revision, from, view).map_err(|error| error.to_string())?;
             let mut items: Vec<crate::ffi::OperationInfo> = crate::owners::write::operation_queue::queue_of(&operations)?.into_iter().map(Into::into).collect();
             let at: std::collections::HashMap<i64, usize> = items.iter().enumerate().map(|(index, item)| (item.seq, index)).collect();
             for transfer in transfers {
@@ -51,6 +46,13 @@ impl Snapshots for DbSnapshots {
                     Some(index) => items[*index].upload = Some(shown),
                     None => items.push(crate::ffi::OperationInfo::of_transfer(transfer, shown)),
                 }
+            }
+            // A transfer entry can share its number with an operation: `at` holds the operation entries only.
+            for (seq, index) in at {
+                let item = &mut items[index];
+                if item.status != crate::ffi::OperationQueueStatus::Unconfirmed { continue; }
+                let Some(fields) = arguments.remove(&seq) else { continue };
+                item.arguments = fields.iter().map(|(key, value)| crate::ffi::CellEntry { key: key.clone(), value: crate::ffi::wire::free_cell(value) }).collect();
             }
             items.sort_by_key(|item| item.seq);
             return Ok((version, ReadData::Operations(items)));

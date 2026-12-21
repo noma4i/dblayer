@@ -28,6 +28,8 @@ pub struct OperationInfo {
     pub upload: Option<super::wire::WireUpload>,
     /// The stored identity of the queued write, the same before and after reopen. An entry without an operation row has `transfer:<transfer id>`.
     pub key: String,
+    /// The declared action parameters of an unconfirmed entry that are present in its stored input. Empty for every other entry.
+    pub arguments: Vec<super::wire::CellEntry>,
 }
 
 fn transfer_key(transfer_id: i64) -> String {
@@ -37,7 +39,7 @@ fn transfer_key(transfer_id: i64) -> String {
 impl OperationInfo {
     pub(crate) fn of_failed_transfer(transfer: crate::store::ActiveTransfer) -> Self {
         let error = crate::value::sync::OperationFailure::new(crate::value::sync::FailureKind::Unrecognized, transfer.restore_error.unwrap_or_default());
-        Self { seq: transfer.transfer_id, model: transfer.model, row_id: transfer.row_id, action: transfer.action, status: OperationQueueStatus::Failed, attempts: 0, error: Some(failure(&error)), created_at: 0, blocked_by: None, upload: None, key: transfer_key(transfer.transfer_id) }
+        Self { seq: transfer.transfer_id, model: transfer.model, row_id: transfer.row_id, action: transfer.action, status: OperationQueueStatus::Failed, attempts: 0, error: Some(failure(&error)), created_at: 0, blocked_by: None, upload: None, key: transfer_key(transfer.transfer_id), arguments: Vec::new() }
     }
     /// The queue entry of a transfer that has no operation row yet: it shows the value of the transfer.
     pub(crate) fn of_transfer(transfer: crate::store::ActiveTransfer, shown: WireUpload) -> Self {
@@ -47,7 +49,7 @@ impl OperationInfo {
             WireUploadStatus::Waiting | WireUploadStatus::Preparing | WireUploadStatus::Queued => OperationQueueStatus::Pending,
             _ => OperationQueueStatus::Sending,
         };
-        Self { seq: transfer.transfer_id, model: transfer.model, row_id: transfer.row_id, action: transfer.action, status, attempts: shown.attempts, error: shown.error.clone(), created_at: 0, blocked_by: None, upload: Some(shown), key: transfer_key(transfer.transfer_id) }
+        Self { seq: transfer.transfer_id, model: transfer.model, row_id: transfer.row_id, action: transfer.action, status, attempts: shown.attempts, error: shown.error.clone(), created_at: 0, blocked_by: None, upload: Some(shown), key: transfer_key(transfer.transfer_id), arguments: Vec::new() }
     }
 }
 
@@ -59,6 +61,6 @@ impl From<QueuedOperation> for OperationInfo {
             QueueStatus::Failed => OperationQueueStatus::Failed,
             QueueStatus::Unconfirmed => OperationQueueStatus::Unconfirmed,
         };
-        Self { seq: queued.seq, model: queued.model, row_id: queued.row_id, action: queued.action, status, attempts: queued.attempts, error: queued.error.as_ref().map(failure), created_at: queued.created_at, blocked_by: queued.blocked_by, upload: None, key: queued.key }
+        Self { seq: queued.seq, model: queued.model, row_id: queued.row_id, action: queued.action, status, attempts: queued.attempts, error: queued.error.as_ref().map(failure), created_at: queued.created_at, blocked_by: queued.blocked_by, upload: None, key: queued.key, arguments: Vec::new() }
     }
 }
