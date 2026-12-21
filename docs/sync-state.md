@@ -135,7 +135,7 @@ The library never repeats an `unconfirmed` write by itself. Ask the user first, 
 
 `sendAgain` is that consent. The first repeat sends the same `key` and the saved input. Only if the server answers that repeat with another authenticated unknown, the library gives the same row 1 new `key` and sends it once more, without asking again. The server cannot match a new `key` to the earlier write. A lost network never creates a new `key`. If the server answers unknown again, the write stops as `unconfirmed` and needs a new confirmation.
 
-`sendAgain` returns once the write is queued again; `operations()` shows the outcome. It throws and queues nothing when the app is offline, the write is not `unconfirmed` any more, a repeat is already accepted, or `repeatRowIds` of the entry is empty.
+`sendAgain` returns a `RepeatReceipt` once the write is queued again. Call `confirmed()` on it to wait for the final outcome, including the rollback after an authorized key change. It returns without a value on final success. A refusal throws `Rejected` with the server failure. An unknown result throws `Unconfirmed`. Completion without a result throws `CompletedWithoutData`. An empty queue alone does not prove success. `operations()` shows the queue state meanwhile. `sendAgain` throws and queues nothing when the app is offline, the write is not `unconfirmed` any more, a repeat is already accepted, or `repeatRowIds` of the entry is empty.
 
 An entry takes consent only when its `repeatRowIds` is not empty:
 
@@ -157,7 +157,8 @@ func repeatConfirmed(_ selected: OperationInfo, in scope: AccountScope) async th
   for await item in scope.operations() {
     guard case let .queue(_, queue) = item else { return }
     if let current = queue.first(where: { $0.seq == selected.seq && $0.key == selected.key && $0.status == .unconfirmed && !$0.repeatRowIds.isEmpty }) {
-      try await scope.sendAgain(current)
+      let receipt = try await scope.sendAgain(current)
+      try await receipt.confirmed()
     }
     return
   }
@@ -170,7 +171,8 @@ suspend fun repeatConfirmed(selected: OperationInfo, scope: AccountScope) {
   val current = item.items.find {
     it.seq == selected.seq && it.key == selected.key && it.status == OperationQueueStatus.UNCONFIRMED && it.repeatRowIds.isNotEmpty()
   } ?: return
-  scope.sendAgain(current)
+  val receipt = scope.sendAgain(current)
+  receipt.confirmed()
 }
 ```
 

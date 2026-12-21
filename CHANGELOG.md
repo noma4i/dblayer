@@ -18,6 +18,7 @@
 - Add `sendAgain` to repeat an unconfirmed write on user consent.
 - Read string and ID arguments of unconfirmed writes through generated models.
 - Add `OperationInfo.repeatRowIds` with the rows of one unconfirmed write.
+- Return a `RepeatReceipt` from `sendAgain` whose `confirmed()` reports the final outcome.
 
 ### Changed
 
