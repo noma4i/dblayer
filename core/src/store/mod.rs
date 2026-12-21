@@ -114,11 +114,13 @@ pub(crate) struct ModelInfo {
     pub layout: Layout,
     pub search: Vec<SearchPath>,
     pub spec: ModelSpec,
+    /// The `(action key, rule)` pairs whose independent confirmation lands on this model.
+    pub confirmations: Vec<(String, crate::schema::WriteConfirmation)>,
 }
 
 impl ModelInfo {
     pub(crate) fn new(spec: &ModelSpec) -> Self {
-        Self { table: table_name(spec.key.as_str()), layout: layout(spec), search: spec.search_paths(), spec: spec.clone() }
+        Self { table: table_name(spec.key.as_str()), layout: layout(spec), search: spec.search_paths(), spec: spec.clone(), confirmations: Vec::new() }
     }
 }
 

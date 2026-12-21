@@ -26,7 +26,14 @@ impl Store {
         let mut reading_models = self.models.write().unwrap_or_else(|error| error.into_inner());
         let mut inner = self.lock();
         inner.ready = false;
-        inner.models = std::sync::Arc::new(models.iter().map(|spec| (spec.key.as_str().to_string(), ModelInfo::new(spec))).collect());
+        let mut infos: std::collections::BTreeMap<String, ModelInfo> = models.iter().map(|spec| (spec.key.as_str().to_string(), ModelInfo::new(spec))).collect();
+        for spec in models {
+            for action in &spec.actions {
+                let Some(rule) = &action.confirmation else { continue };
+                if let Some(landing) = infos.get_mut(&rule.model) { landing.confirmations.push((crate::owners::write::operation_status::Operation::action_key(spec.key.as_str(), &action.name), rule.clone())); }
+            }
+        }
+        inner.models = std::sync::Arc::new(infos);
         *reading_models = inner.models.clone();
         let mut migrated_reset = None;
         let mut recreated = None;

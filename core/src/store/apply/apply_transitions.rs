@@ -46,6 +46,11 @@ pub(super) fn apply_transitions(
                     continue;
                 }
                 if failure.is_none() { connection.execute(include_str!("../sql/batch_common/op_cause.sql"), params![seq, None::<String>, None::<i64>])?; }
+                if failure.is_none() && crate::store::operation::read_value(connection, *seq, "confirmed")?.is_some() {
+                    super::confirmation::remove_confirmed(connection, *seq, result)?;
+                    wrote = true;
+                    continue;
+                }
                 result.operations.insert(*seq);
                 wrote = true;
             }
@@ -88,6 +93,7 @@ pub(super) fn apply_transitions(
                 synced.extend(op_keys_of(connection, *seq)?);
                 let written = connection.execute(&format!(include_str!("../sql/apply_transitions/replace_consented_operation.sql"), operation_guard(OperationEvent::ReplaceConsented)?), params![seq, cycle_id, now_ms])?;
                 if written != 1 { return Err(refused()); }
+                if super::confirmation::declares(connection, models, *seq)? { write_value(connection, *seq, &format!("receipt_key:{cycle_id}"), Some(&Value::String(key)))?; }
                 write_value(connection, *seq, "receipt", None)?;
                 result.operations.insert(*seq);
                 wrote = true;

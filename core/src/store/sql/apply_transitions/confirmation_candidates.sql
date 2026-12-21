@@ -1,0 +1,1 @@
+SELECT DISTINCT op.seq, op.status FROM op_value AS value JOIN op ON op.seq = value.seq WHERE value.text = ?1 AND op.action_key = ?2 AND op.origin_kind = 'api' AND op.status IN ('pending', 'sending', 'unconfirmed') AND ((value.part = 'receipt' AND op.client_mutation_id = ?1) OR value.part LIKE 'receipt\_key:%' ESCAPE '\')

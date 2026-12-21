@@ -311,3 +311,4 @@ mod apply_envelope;
 pub(in crate::store) use apply_envelope::*;
 mod apply_transitions;
 pub(crate) use apply_transitions::*;
+mod confirmation;
