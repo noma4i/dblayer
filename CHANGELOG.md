@@ -24,6 +24,9 @@
 
 - Keep a write with an unknown receipt instead of rolling it back.
 - Keep an active unconfirmed upload outcome past the seven-day cleanup.
+- Count sent bytes of an unconfirmed upload from confirmed parts.
+- Keep each batch member's own operation in the queue.
+- Reread visible rows named by a done receipt across declared models.
 - Cancel a single upload with an unsent final mutation, also during rate limits.
 - Keep new batch positions when a member leaves during another file's copy.
 - Withdraw direct session calls cancelled while a rate limit delays them.

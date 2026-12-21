@@ -129,16 +129,34 @@ scope.operations().collect { item ->
 
 ### Repeating an unconfirmed write
 
-The library never repeats an `unconfirmed` write by itself. `sendAgain` is the consent of the user to 1 repeat of the same write. It returns once the write is queued again; `operations()` shows the outcome. It throws and queues nothing when the app is offline, the write is not `unconfirmed` any more, a repeat is already accepted, or the write is a file transfer.
+The library never repeats an `unconfirmed` write by itself. Ask the user first, and warn them before any request: the server may already have run this write, so repeating it can deliver it twice, for example as a second message.
+
+`sendAgain` is that consent. The first repeat sends the same `key` and the saved input. Only if the server answers that repeat with another authenticated unknown, the library gives the same row 1 new `key` and sends it once more, without asking again. The server cannot match a new `key` to the earlier write. A lost network never creates a new `key`. If the server answers unknown again, the write stops as `unconfirmed` and needs a new confirmation.
+
+`sendAgain` returns once the write is queued again; `operations()` shows the outcome. It throws and queues nothing when the app is offline, the write is not `unconfirmed` any more, a repeat is already accepted, or the write is a file transfer.
+
+Call this from the confirm button of your warning, with the entry the user selected:
 
 ```swift
-if let unknown = queue.first(where: { $0.status == .unconfirmed }) {
-  try await scope.sendAgain(unknown)
+func repeatConfirmed(_ selected: OperationInfo, in scope: AccountScope) async throws {
+  for await item in scope.operations() {
+    guard case let .queue(_, queue) = item else { return }
+    if let current = queue.first(where: { $0.seq == selected.seq && $0.key == selected.key && $0.status == .unconfirmed && $0.upload == nil }) {
+      try await scope.sendAgain(current)
+    }
+    return
+  }
 }
 ```
 
 ```kotlin
-queue.firstOrNull { it.status == OperationQueueStatus.UNCONFIRMED }?.let { scope.sendAgain(it) }
+suspend fun repeatConfirmed(selected: OperationInfo, scope: AccountScope) {
+  val item = scope.operations().first() as? OperationQueueItem.Queue ?: return
+  val current = item.items.find {
+    it.seq == selected.seq && it.key == selected.key && it.status == OperationQueueStatus.UNCONFIRMED && it.upload == null
+  } ?: return
+  scope.sendAgain(current)
+}
 ```
 
 A saved write or upload whose operation the app does not declare any more (an app update with an older generated set) ends `failed` with a `refused` error once the registration of the app is complete. The text is "the operation <model>.<action> is not declared", and "the upload operation <model>.<action> is not declared" for an upload. `retry` throws `Invalid` with the same text until a registration declares the operation, then it sends the write again.
