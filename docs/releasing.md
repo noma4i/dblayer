@@ -16,6 +16,15 @@ The root `Package.swift` on `master` is always the manifest of the last publishe
 
 `scripts/build_swift_binary.sh` compiles the Swift sources and the generated binding with the Rust libraries into a static `DBlayer.xcframework`. The stage records the hashes of those inputs in `APPLE_INPUTS`.
 
+The binary exposes Swift only. The generated binding imports `dblayerFFI` internally, so no public or private interface depends on that C module. The archive ships no headers or module maps. The generated `FfiConverter` lift and lower functions with `RustBuffer` signatures are internal. `DBlayerTesting` stays a source target that depends on `DBlayer`.
+
+Verify each release binary with a clean module cache.
+
+- A client that imports only `DBlayer` compiles a use of `DB`.
+- The same client fails to compile a use of `RustBuffer`.
+- Each architecture has a public interface and the Testing SPI, and `DBlayerTesting` compiles against the binary.
+- The app and its tests build against the binary alone, with both Apple libraries linked.
+
 Android coordinates are `com.noma4i:dblayer:X.Y.Z`. The Maven branch contains `com/noma4i/dblayer/X.Y.Z/` at its root. Consumers use the raw branch URL and dependency shown in [Getting started](getting-started.md#use-a-release). Publication uses a local staging directory and does not need credentials.
 
 The stage keeps checked Maven files under `maven/com/noma4i/dblayer/X.Y.Z/` for app checks before publication. The test fixtures must contain `DBlayerTestingApi` and `MockTransport`. Use these staged files instead of running another Gradle publication in the same checkout.

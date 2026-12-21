@@ -17,6 +17,8 @@
 ### Removed
 
 - Remove the generated Swift binding from release tags and downloads.
+- Remove the public C module import from the Apple binary.
+- Remove public Swift converter functions that take or return RustBuffer.
 
 ## 6.60.0 - 2026-12-21
 
