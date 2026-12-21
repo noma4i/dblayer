@@ -82,7 +82,7 @@ async fn receipt_upload_steps() {
 }
 
 /// The entry of the operation in the public queue.
-async fn queue_item(database: &Database, operation: Option<i64>, phase: &str) -> OperationInfo {
+pub(super) async fn queue_item(database: &Database, operation: Option<i64>, phase: &str) -> OperationInfo {
     let stream = database.subscribe_values(database.session_epoch(), ReadRequest::Operations);
     let items = match bound(stream.pull_next()).await {
         Some(ReadValue::Operations { items, .. }) => items,
@@ -144,6 +144,7 @@ async fn assert_upload_unconfirmed(stand: &Stand, database: &Database, operation
     let queued = queue_item(database, operation, phase).await.upload;
     assert_eq!((row.sync.state, upload.status, queued.as_ref().map(|upload| upload.status)), (WireSyncState::Unconfirmed, WireUploadStatus::Unconfirmed, Some(WireUploadStatus::Unconfirmed)), "{phase}: row state, row upload, queue upload");
     assert_eq!((&row.sync.error, &upload.error), (&None, &None), "{phase}");
+    assert_eq!((Some((upload.sent_bytes, upload.total_bytes)), queued.as_ref().map(|upload| (upload.sent_bytes, upload.total_bytes))), (Some((5, 5)), Some((5, 5))), "{phase}: row bytes, queue bytes");
     assert_eq!((stand.script.count("CreateBlob"), stand.script.count("CreateMoment")), (1, 1), "{phase}");
 }
 

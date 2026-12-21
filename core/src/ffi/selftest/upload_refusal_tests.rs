@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use super::crash_image_support::advancing_by;
 use super::rig_tests::bound;
-use super::upload_stand::{clip, shows, watched, Answer, Stand, BLOB, CREATE_MOMENT};
-use crate::ffi::wire::{WireRow, WireSyncState};
+use super::upload_stand::{clip, shows, watched, Answer, OpenOrder, Stand, BLOB, CREATE_MOMENT};
+use crate::ffi::wire::{WireRow, WireSyncState, WireUpload, WireUploadStatus};
 use crate::ffi::tape::{Reader, Rows, StreamDelivery};
 use crate::ffi::{Database, DbError};
 use crate::owners::write::upload::MEBIBYTE;
@@ -238,26 +238,52 @@ async fn an_offline_discard_routes_its_reopened_abort_as_a_transfer() {
 async fn receipt_unknown_blob_step() {
     let (stand, clock) = super::crash_image_support::timed_stand();
     super::upload_answer_tests::announce_receipts(clock.clone()).await;
-    let database = stand.open_with(None, &[CREATE_MOMENT], Some(clock.clone())).await;
     let directory = tempfile::tempdir().unwrap();
+    let live = directory.path().join("live.sqlite");
     let source = directory.path().join("photo.jpg");
     std::fs::write(&source, b"image").unwrap();
+    let database = stand.open_with(Some(&live), &[CREATE_MOMENT], Some(clock.clone())).await;
     stand.script.enqueue("CreateBlob", Answer::Unconfirmed(r#"{"error":"SEQUENCE_CONFLICT","serverSequence":100,"receipt":"unknown"}"#.into()));
     let counts = || (stand.script.count("CreateBlob"), stand.puts.bodies.lock().unwrap().len(), stand.script.count("CreateMoment"));
 
     let sent = bound(database.send(clip("Moment", r#"{"text":"group"}"#, "upload_clip", &source, database.session_epoch()))).await.unwrap();
+    let row_id = sent.optimistic_value.as_ref().unwrap().id.clone();
+    let operation = sent.operation;
     let outcome = bound(database.confirmed(sent, true)).await;
     assert!(matches!(outcome, Err(DbError::Unconfirmed)), "outcome {outcome:?}, (CreateBlob, PUT, CreateMoment) {:?}", counts());
     clock.advance(60_000);
     bound(crate::ffi::settled(&database)).await.unwrap();
     assert_eq!(counts(), (1, 0, 0), "(CreateBlob, PUT, CreateMoment)");
+    let settled_upload = shown_upload(&database, operation, &row_id, "after settled").await;
+    let settled_counts = counts();
 
     stand.script.data("CreateMoment", ROW);
     let unrelated = bound(database.send(super::upload_stand::plain("Moment", r#"{"text":"unrelated"}"#, database.session_epoch()))).await.unwrap();
     let outcome = bound(database.confirmed(unrelated, false)).await;
     assert!(outcome.is_ok(), "unrelated write {outcome:?}, (CreateBlob, PUT, CreateMoment) {:?}", counts());
     assert_eq!(counts(), (1, 0, 1), "(CreateBlob, PUT, CreateMoment)");
-    database.close_now();
+    bound(database.close_database()).await.unwrap();
+
+    let reopened = stand.open_ordered(Some(&live), &[CREATE_MOMENT], Some(clock.clone()), OpenOrder::RegisterFirst).await;
+    bound(crate::ffi::settled(&reopened)).await.unwrap();
+    let reopened_upload = shown_upload(&reopened, operation, &row_id, "after reopen").await;
+    let unsent = Some((WireUploadStatus::Unconfirmed, 0, 5));
+    assert_eq!(
+        [(settled_upload, settled_counts), (reopened_upload, counts())],
+        [((unsent, unsent), (1, 0, 0)), ((unsent, unsent), (1, 0, 1))],
+        "[after settled, after reopen]: ((row, queue) as (status, sent bytes, total bytes), (CreateBlob, PUT, CreateMoment))"
+    );
+    bound(reopened.close_database()).await.unwrap();
+}
+
+type ShownUpload = Option<(WireUploadStatus, u64, u64)>;
+
+/// The upload that the row and its queue entry show: status, sent bytes, total bytes.
+async fn shown_upload(database: &Database, operation: Option<i64>, row_id: &str, phase: &str) -> (ShownUpload, ShownUpload) {
+    let shown = |upload: &WireUpload| (upload.status, upload.sent_bytes, upload.total_bytes);
+    let row = row(database, row_id).await.expect("the optimistic row stays");
+    let in_row = row.uploads.iter().find(|entry| entry.action == "upload_clip").map(|entry| shown(&entry.upload));
+    (in_row, super::upload_answer_tests::queue_item(database, operation, phase).await.upload.as_ref().map(shown))
 }
 
 #[tokio::test(flavor = "multi_thread")]
