@@ -530,7 +530,39 @@ pub(super) fn upsert(cx: &mut Cx, call: &Call) -> Option<UpsertDecl> {
         }
     };
     let from = line.opt(cx, "from").and_then(|pair| path(cx, &pair.value, "`from`"));
+    let key = line.opt(cx, "confirm_by");
+    let author = line.opt(cx, "author");
+    let account = line.opt(cx, "account");
+    let conditions = line.opt(cx, "where");
     line.finish(cx);
     let from = require(cx, &line, "from", from);
-    Some(UpsertDecl { pos: line.pos, model: model?, from: from? })
+    let confirm = confirmation(cx, &line, [key, author, account, conditions]);
+    Some(UpsertDecl { pos: line.pos, model: model?, from: from?, confirm })
+}
+
+/// The four options form one rule: a partial rule stops the generator.
+fn confirmation(cx: &mut Cx, line: &Line, given: [Option<&Pair>; 4]) -> Option<ConfirmDecl> {
+    let [key, author, account, conditions] = given;
+    if given.iter().all(Option::is_none) {
+        return None;
+    }
+    let (Some(key), Some(author), Some(account), Some(conditions)) = (key, author, account, conditions) else {
+        cx.fail(line.pos, "the confirmation of `upsert` needs `confirm_by:`, `author:`, `account:` and `where:` together");
+        return None;
+    };
+    let key = symbol(cx, &key.value, "`confirm_by`");
+    let author = symbol(cx, &author.value, "`author`");
+    let account = konst(cx, &account.value, "`account`");
+    let mut found = Vec::new();
+    for pair in hash_pairs(cx, &conditions.value, "`where`")? {
+        match &pair.value.item {
+            Value::Str(text) if !text.is_empty() => found.push((pair.key.clone(), text.clone())),
+            _ => cx.fail(pair_pos(pair), format!("the confirmation condition `{}` must be a nonempty string", pair.key)),
+        }
+    }
+    if found.is_empty() {
+        cx.fail(pair_pos(conditions), "the confirmation `where:` needs 1 or more conditions");
+        return None;
+    }
+    Some(ConfirmDecl { key: key?, author: author?, account: account?, conditions: found })
 }

@@ -437,6 +437,10 @@ pub fn validate_models(models: &[ModelSpec], reserved_members: &[&str]) -> Vec<M
                     let unknown = model.actions.iter().flat_map(|action| action.lands.iter().map(move |landing| (action, landing))).find(|(_, landing)| !by_key.contains_key(landing.model.as_str()));
                     unknown.map_or(Ok(()), |(action, landing)| Err(DeclarationError::UnknownLanding { action: action.name.clone(), model: landing.model.clone() }))
                 })
+                .and_then(|()| {
+                    let invalid = model.actions.iter().find(|action| action.confirmation.as_ref().is_some_and(|rule| !rule.is_declared(action, &by_key)));
+                    invalid.map_or(Ok(()), |action| Err(DeclarationError::InvalidConfirmation(action.name.clone())))
+                })
         });
         if let Err(error) = result {
             faults.push(ModelFault { model: model.key.clone(), error });

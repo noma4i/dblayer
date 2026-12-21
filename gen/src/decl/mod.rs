@@ -403,6 +403,16 @@ pub struct UpsertDecl {
     pub pos: Pos,
     pub model: String,
     pub from: Spanned<String>,
+    pub confirm: Option<ConfirmDecl>,
+}
+
+/// `confirm_by:`, `author:`, `account:` and `where:` of one `upsert`: the independent confirmation of a nonoptimistic write.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConfirmDecl {
+    pub key: String,
+    pub author: String,
+    pub account: String,
+    pub conditions: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -438,7 +438,13 @@ pub(crate) fn lower_calls(nodes: &[OperationNode], errors: &mut Vec<Found>) -> V
                     Some(_) => cx.fail(line.pos, "an operation without a model has `response shape: :list` only"),
                     None => {}
                 },
-                "upsert" => decl.upserts.extend(upsert(&mut cx, call)),
+                "upsert" => {
+                    let landing = upsert(&mut cx, call);
+                    if landing.as_ref().is_some_and(|found| found.confirm.is_some()) {
+                        cx.fail(line.pos, "`confirm_by` belongs to an `upsert` of a model operation: a standalone operation has no confirmation");
+                    }
+                    decl.upserts.extend(landing);
+                }
                 "refetch" => decl.refetch.extend(refetch(&mut cx, call)),
                 other => cx.fail(line.pos, format!("unknown line `{other}` in an operation, expected one of mutation, query, parameter, response, upsert, refetch")),
             }

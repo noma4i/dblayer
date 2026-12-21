@@ -79,6 +79,32 @@ pub struct ActionDeclaration {
     /// Closed effect: rows join or leave the member lists of a scope before the answer.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scope_effects: Vec<ScopeEffect>,
+    /// The landing row of the model that confirms the write independently of a temporary row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmation: Option<WriteConfirmation>,
+}
+
+/// A server row of `model` whose `key` equals a request key, whose `author` is the account singleton row and whose fields equal `conditions` confirms the write.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WriteConfirmation {
+    pub model: String,
+    pub key: String,
+    pub author: String,
+    pub account: String,
+    pub conditions: BTreeMap<String, String>,
+}
+
+impl WriteConfirmation {
+    /// The rule names a landing model of the action, a string key, an id author, a singleton account and nonempty string or enum conditions, all server fields.
+    pub(super) fn is_declared(&self, action: &ActionDeclaration, models: &BTreeMap<&str, &ModelSpec>) -> bool {
+        let Some(landing) = models.get(self.model.as_str()).filter(|_| action.lands.iter().any(|land| land.model == self.model)) else { return false };
+        let server = |name: &str| landing.field(name).filter(|field| !field.is_local());
+        server(&self.key).is_some_and(|field| matches!(field.kind, FieldKind::Scalar { kind: ScalarKind::Str }))
+            && server(&self.author).is_some_and(|field| matches!(field.kind, FieldKind::Scalar { kind: ScalarKind::Id }))
+            && models.get(self.account.as_str()).is_some_and(|account| account.singleton_relation().is_some())
+            && !self.conditions.is_empty()
+            && self.conditions.iter().all(|(name, value)| !value.is_empty() && server(name).is_some_and(|field| matches!(field.kind, FieldKind::Scalar { kind: ScalarKind::Str } | FieldKind::Enum { .. })))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -188,6 +214,7 @@ impl ActionDeclaration {
             removes_row: None,
             copies_receiver_to: None,
             scope_effects: Vec::new(),
+            confirmation: None,
         }
     }
 

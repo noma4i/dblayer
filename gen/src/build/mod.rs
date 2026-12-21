@@ -377,6 +377,10 @@ fn build_operation(operation: &OperationDecl, node: &ModelDecl) -> ActionDeclara
         _ => refetch.scope.clone(),
     }).collect();
     action.lands = operation.upserts.iter().map(|upsert| ActionLanding { model: upsert.model.clone(), root: upsert.from.item.clone() }).collect();
+    action.confirmation = operation.upserts.iter().find_map(|upsert| {
+        let rule = upsert.confirm.as_ref()?;
+        Some(dblayer::schema::WriteConfirmation { model: upsert.model.clone(), key: rule.key.clone(), author: rule.author.clone(), account: rule.account.clone(), conditions: rule.conditions.iter().cloned().collect() })
+    });
     action.returns = operation.answer.clone();
     if let (Some(batch), Some(length)) = (&operation.batch, &operation.length) {
         action.batch = Some(dblayer::schema::UploadBatchDeclaration {

@@ -12,6 +12,8 @@ pub enum SchemaError {
 pub enum DeclarationError {
     #[error("invalid related row removal: {0}")]
     InvalidRelatedRowRemoval(String),
+    #[error("invalid confirmation of action {0}")]
+    InvalidConfirmation(String),
     #[error("invalid upload batch declaration: {0}")]
     InvalidUploadBatch(String),
     #[error("model key is empty")]

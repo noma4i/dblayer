@@ -72,6 +72,34 @@ fn source_of(site: &Site<'_>, source: &SourceDecl, pos: Pos, report: Report<'_>)
     }
 }
 
+/// The independent confirmation of an `upsert`: one landing per operation, `optimistic false`, server fields of the landing model, a singleton account.
+pub(super) fn check_confirmation(all: &[ModelDecl], operation: &OperationDecl, report: Report<'_>) {
+    let mut rules = operation.upserts.iter().filter(|upsert| upsert.confirm.is_some());
+    let Some(upsert) = rules.next() else { return };
+    let Some(rule) = &upsert.confirm else { return };
+    if let Some(again) = rules.next() {
+        report(again.pos, format!("operation `{}` declares the confirmation `confirm_by` on more than one `upsert`", operation.name));
+    }
+    if !matches!(&operation.optimistic, Some((OptimisticDecl::Off, _))) {
+        report(upsert.pos, "the confirmation `confirm_by` needs `optimistic false` on its operation".into());
+    }
+    let Some(landing) = all.iter().find(|candidate| candidate.name == upsert.model) else { return };
+    let server = |name: &str| landing.attributes.iter().find(|attribute| attribute.name == name && !attribute.local);
+    let mut need = |name: &str, what: &str, fits: fn(&TypeRef) -> bool| {
+        if !server(name).is_some_and(|attribute| fits(&attribute.ty)) {
+            report(upsert.pos, format!("the confirmation names `{name}`, which must be a server {what} of `{}`", landing.name));
+        }
+    };
+    need(&rule.key, "string attribute (`confirm_by`)", |ty| *ty == TypeRef::Scalar(ScalarKind::Str));
+    need(&rule.author, "id attribute (`author`)", |ty| *ty == TypeRef::Scalar(ScalarKind::Id));
+    for (name, _) in &rule.conditions {
+        need(name, "string or enum attribute (`where`)", |ty| matches!(ty, TypeRef::Scalar(ScalarKind::Str) | TypeRef::Enum));
+    }
+    if !all.iter().find(|candidate| candidate.name == rule.account).is_some_and(is_singleton) {
+        report(upsert.pos, format!("the confirmation `account: {}` must name a singleton model", rule.account));
+    }
+}
+
 /// The closed set of effects of an operation (`removes_receiver`, `copies_receiver_to`, `joins_scope`, `leaves_scope`): one effect per operation, and every name it uses exists.
 pub(super) fn check_closed_effects(node: &ModelDecl, all: &[ModelDecl], operation: &OperationDecl, report: Report<'_>) {
     let existing = usize::from(operation.removes_receiver.is_some()) + usize::from(operation.copies_receiver_to.is_some()) + operation.scope_effects.len();

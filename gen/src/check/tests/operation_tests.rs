@@ -175,3 +175,77 @@ fn optimistic_include_and_at_least_follow_a_bool_parameter() {
         assert!(errors.iter().any(|error| error.message.contains(message)), "{lines}: {errors:?}");
     }
 }
+
+#[test]
+fn an_upsert_confirms_independently_with_one_complete_rule() {
+    let models = check_source(&confirmed_upsert(RULE)).unwrap_or_else(|errors| panic!("a complete confirmation rule is refused: {errors:?}"));
+    let action = &serde_json::to_value(&models[1]).unwrap()["actions"][0];
+    assert_eq!(action["confirmation"], serde_json::json!({"model": "Event", "key": "clientKey", "author": "ownerId", "account": "Viewer", "conditions": {"kind": "NOTICE"}}));
+    let plain = check_source(&confirming("    optimistic false\n    upsert Event, from: \"publish.event\"\n")).unwrap();
+    assert!(serde_json::to_value(&plain[1]).unwrap()["actions"][0].get("confirmation").is_none());
+    let twice = confirming(&format!("    optimistic false\n    upsert Event, from: \"publish.event\", {RULE}\n    upsert Event, from: \"publish.other\", {RULE}\n"));
+    let standalone = format!("operation :publish do\n  mutation \"Publish\"\n  upsert Event, from: \"publish.event\", {RULE}\nend\n");
+    let Err(errors) = crate::parse_all(&[&standalone]) else { panic!("standalone call: accepted") };
+    assert!(errors.iter().any(|(_, error)| error.message.contains("confirm")), "standalone call: {errors:?}");
+    for (name, source) in [
+        ("without where", confirmed_upsert("confirm_by: :clientKey, author: :ownerId, account: Viewer")),
+        ("without account", confirmed_upsert(r#"confirm_by: :clientKey, author: :ownerId, where: { kind: "NOTICE" }"#)),
+        ("without author", confirmed_upsert(r#"confirm_by: :clientKey, account: Viewer, where: { kind: "NOTICE" }"#)),
+        ("without key", confirmed_upsert(r#"author: :ownerId, account: Viewer, where: { kind: "NOTICE" }"#)),
+        ("empty where", confirmed_upsert("confirm_by: :clientKey, author: :ownerId, account: Viewer, where: {}")),
+        ("empty condition value", confirmed_upsert(r#"confirm_by: :clientKey, author: :ownerId, account: Viewer, where: { kind: "" }"#)),
+        ("number condition", confirmed_upsert("confirm_by: :clientKey, author: :ownerId, account: Viewer, where: { kind: 1 }")),
+        ("key is not a string", confirmed_upsert(&RULE.replace(":clientKey", ":count"))),
+        ("key is local", confirmed_upsert(&RULE.replace(":clientKey", ":note"))),
+        ("key is unknown", confirmed_upsert(&RULE.replace(":clientKey", ":ghost"))),
+        ("author is not an id", confirmed_upsert(&RULE.replace(":ownerId", ":kind"))),
+        ("condition names a number", confirmed_upsert(&RULE.replace("kind:", "count:"))),
+        ("condition names a local field", confirmed_upsert(&RULE.replace("kind:", "note:"))),
+        ("account is not a singleton", confirmed_upsert(&RULE.replace("account: Viewer", "account: Event"))),
+        ("account is unknown", confirmed_upsert(&RULE.replace("account: Viewer", "account: Ghost"))),
+        ("optimistic write", confirming(&format!("    upsert Event, from: \"publish.event\", {RULE}\n"))),
+        ("two landings", twice),
+    ] {
+        let Err(errors) = check_source(&source) else { panic!("{name}: accepted") };
+        let messages: Vec<String> = errors.into_iter().map(|error| error.message).collect();
+        assert!(messages.iter().any(|message| message.contains("confirm")), "{name}: {messages:?}");
+    }
+}
+
+const VIEWER: &str = r#"
+model Viewer do
+  attribute :id, :id
+  attribute :name, :string
+  scope :current do
+    query "ViewerQuery"
+  end
+end
+"#;
+
+const RULE: &str = r#"confirm_by: :clientKey, author: :ownerId, account: Viewer, where: { kind: "NOTICE" }"#;
+
+fn confirming(operation_lines: &str) -> String {
+    format!(
+        r#"{VIEWER}
+model Event do
+  attribute :id, :id
+  attribute :kind, :string
+  attribute :clientKey, :string, null: true
+  attribute :ownerId, :id
+  attribute :count, :int
+  attribute :note, :string, null: true, local: true
+  scope :feed do
+    query "Feed"
+    response shape: :list
+  end
+  operation :publish do
+    mutation "Publish"
+{operation_lines}  end
+end
+"#
+    )
+}
+
+fn confirmed_upsert(rule: &str) -> String {
+    confirming(&format!("    optimistic false\n    upsert Event, from: \"publish.event\", {rule}\n"))
+}

@@ -226,6 +226,7 @@ fn check_operation(node: &ModelDecl, all: &[ModelDecl], operation: &OperationDec
             report(operation.pos, format!("`local` names unknown attribute `{name}`"));
         }
     }
+    effects::check_confirmation(all, operation, report);
     effects::check_local_from(node, all, operation, report);
     effects::check_closed_effects(node, all, operation, report);
     let ignored = matches!(operation.response, Some(ResponseDecl::Ignore));
