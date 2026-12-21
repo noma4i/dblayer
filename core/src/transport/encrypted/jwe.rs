@@ -83,9 +83,13 @@ pub(super) fn seal_plain(key: &ServerKey, text: &[u8]) -> Result<String, JweErro
 
 pub fn open_response(token: &str, response_key: &str) -> Result<ResponsePlain, JweError> {
     let data = open_plain(token, response_key)?;
+    let sequence = match data.get("sequence") {
+        Some(Value::Null) => None,
+        value => Some(value.and_then(Value::as_i64).ok_or_else(|| invalid("the response sequence must be null or an integer"))?),
+    };
     Ok(ResponsePlain {
         request_id: data["requestId"].as_str().ok_or_else(|| invalid("the response has no requestId"))?.to_string(),
-        sequence: data["sequence"].as_i64(),
+        sequence,
         body: data["body"].clone(),
     })
 }
