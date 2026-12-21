@@ -304,7 +304,9 @@ async fn shown_upload(database: &Database, operation: Option<i64>, row_id: &str,
     let shown = |upload: &WireUpload| (upload.status, upload.sent_bytes, upload.total_bytes);
     let row = row(database, row_id).await.expect("the optimistic row stays");
     let in_row = row.uploads.iter().find(|entry| entry.action == "upload_clip").map(|entry| shown(&entry.upload));
-    (in_row, super::upload_answer_tests::queue_item(database, operation, phase).await.upload.as_ref().map(shown))
+    let item = super::upload_answer_tests::queue_item(database, operation, phase).await;
+    assert_eq!(item.repeat_row_ids, Vec::<String>::new(), "{phase}: a file step lists no repeat rows");
+    (in_row, item.upload.as_ref().map(shown))
 }
 
 #[tokio::test(flavor = "multi_thread")]

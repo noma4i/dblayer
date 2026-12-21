@@ -8,7 +8,7 @@ use super::upload_answer_tests::{announce_receipts, consent_reopened, last_seque
 use super::upload_stand::{shows, watched, Answer, OpenOrder, Stand};
 use crate::ffi::upload_wire::{WireUploadBatch, WireUploadItem};
 use crate::ffi::wire::{WireSyncState, WireUploadStatus};
-use crate::ffi::{Database, DbError, OperationQueueStatus, ReadRequest, ReadValue, WireBatchReceipt, WireOperationReceipt};
+use crate::ffi::{Database, DbError, OperationInfo, OperationQueueStatus, ReadRequest, ReadValue, WireBatchReceipt, WireOperationReceipt};
 use crate::test_wait::settled_showing;
 use crate::transport::{NetworkPurpose, TransferStep};
 
@@ -309,16 +309,25 @@ async fn receipt_batch_terminal() {
             let (members, joint): (Vec<_>, Vec<_>) = queue.iter().partition(|operation| operation.action == "create_file");
             assert_eq!(members.len(), 2, "{queue:?}");
             for (row_id, upload) in &shown {
-                let own: Vec<_> = members.iter().filter(|operation| &operation.row_id == row_id).map(|operation| &operation.upload).collect();
-                assert_eq!(own, [&Some(upload.clone())], "{queue:?}");
+                let own: Vec<_> = members.iter().filter(|operation| &operation.row_id == row_id).map(|operation| (&operation.upload, operation.repeat_row_ids.len())).collect();
+                assert_eq!(own, [(&Some(upload.clone()), 0)], "{queue:?}");
             }
             assert_eq!(joint.len(), 1, "{queue:?}");
-            assert_eq!((joint[0].action.as_str(), &joint[0].upload), ("create_files", &None), "{queue:?}");
+            assert_eq!((joint[0].action.as_str(), &joint[0].upload, &joint[0].repeat_row_ids), ("create_files", &None, &shown.iter().map(|(row_id, _)| row_id.clone()).collect::<Vec<_>>()), "{queue:?}");
             assert!(!joint[0].key.is_empty() && members.iter().all(|member| member.key != joint[0].key), "{queue:?}");
         }
         assert_eq!((stand.script.count("CreateBlob"), stand.script.count("CreateAssets"), stand.puts.seen.lock().unwrap().len()), (2, 1, 2), "done {done}: {:?}", stand.script.names());
         database.close_now();
     }
+}
+
+/// The member entries of the queue: the shared entry lists the rows of both members in their order, a member entry lists none.
+async fn member_entries(database: &Database, receipt: &WireBatchReceipt) -> Vec<OperationInfo> {
+    let (joint, members): (Vec<_>, Vec<_>) = open_operations(database).await.into_iter().partition(|item| item.action == "create_files");
+    let rows: Vec<String> = receipt.items.iter().map(|item| item.optimistic_value.id.clone()).collect();
+    assert_eq!(joint.iter().map(|item| &item.repeat_row_ids).collect::<Vec<_>>(), [&rows], "{joint:?}");
+    assert!(members.len() == 2 && members.iter().all(|item| item.action == "create_file" && item.repeat_row_ids.is_empty()), "{members:?}");
+    members
 }
 
 /// The consent of the user repeats the joint final write of an album after a restart, without sending its files again.
@@ -344,13 +353,12 @@ async fn receipt_file_consent_album() {
             assert!(matches!(outcome, Err(DbError::Unconfirmed)), "{outcome:?}");
         }
         bound(crate::ffi::settled(&database)).await.unwrap();
+        member_entries(&database, &receipt).await;
         bound(database.close_database()).await.unwrap();
 
         let reopened = stand.open_ordered(Some(&live), &ALBUM_OPERATIONS, Some(clock), OpenOrder::RegisterFirst).await;
         bound(crate::ffi::settled(&reopened)).await.unwrap();
-        let members: Vec<_> = open_operations(&reopened).await.into_iter().filter(|item| item.action == "create_file").collect();
-        assert_eq!(members.len(), 2, "{members:?}");
-        for member in members {
+        for member in member_entries(&reopened, &receipt).await {
             let refused = bound(reopened.send_again(reopened.session_epoch(), member.seq, member.key.clone())).await;
             assert!(refused.is_err(), "a member takes no consent: {member:?}");
         }

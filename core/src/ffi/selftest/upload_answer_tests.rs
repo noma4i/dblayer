@@ -141,7 +141,8 @@ async fn assert_upload_unconfirmed(stand: &Stand, database: &Database, operation
     assert_unconfirmed(database, operation, key, row_id, phase).await;
     let row = bound(database.read_row(database.session_epoch(), "Moment".into(), row_id.into())).await.unwrap().expect("the optimistic row stays");
     let upload = &row.uploads.iter().find(|entry| entry.action == "upload_clip").expect("the row shows the upload").upload;
-    let queued = queue_item(database, operation, phase).await.upload;
+    let OperationInfo { upload: queued, repeat_row_ids, .. } = queue_item(database, operation, phase).await;
+    assert_eq!(repeat_row_ids, [row_id], "{phase}: repeat rows");
     assert_eq!((row.sync.state, upload.status, queued.as_ref().map(|upload| upload.status)), (WireSyncState::Unconfirmed, WireUploadStatus::Unconfirmed, Some(WireUploadStatus::Unconfirmed)), "{phase}: row state, row upload, queue upload");
     assert_eq!((&row.sync.error, &upload.error), (&None, &None), "{phase}");
     assert_eq!((Some((upload.sent_bytes, upload.total_bytes)), queued.as_ref().map(|upload| (upload.sent_bytes, upload.total_bytes))), (Some((5, 5)), Some((5, 5))), "{phase}: row bytes, queue bytes");
