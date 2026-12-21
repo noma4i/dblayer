@@ -322,6 +322,8 @@ A server announces write receipts in its encrypted config with `writeReceipts: 1
 After your app fetches such a config, a direct GraphQL mutation carries `body.receipt` with a new UUID, that epoch and `repeat: false`.
 The receipt is saved with the request, so a repeat after a lost answer sends the same value.
 A later config without the announcement stops receipts for new mutations.
+The config can list mutation root fields in `writeReceiptExclusions`. A mutation that selects a listed field carries no receipt.
+The list holds actual root field names, so an alias does not change the result. A new config replaces the exclusions.
 A server can answer `SEQUENCE_CONFLICT` with `receipt: "none"` and its `serverSequence`: it never ran the mutation.
 The mutation is then sent again as the number after `serverSequence`, with the same id and `repeat: true`.
 After 3 such conflicts in a row the next one stops writes, as any sequence conflict does.

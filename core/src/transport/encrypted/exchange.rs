@@ -1,5 +1,7 @@
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use graphql_parser::query::{self, Definition, OperationDefinition, Selection};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -110,6 +112,41 @@ pub(crate) fn digest_of(credential: &str) -> String {
     Sha256::digest(credential.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// The root field names of the operation `body` runs, without aliases; `None` when any of them cannot be established.
+fn root_fields(body: &Value) -> Option<Vec<String>> {
+    let document = query::parse_query::<&str>(body["query"].as_str()?).ok()?;
+    let wanted = body["operationName"].as_str();
+    let mut fragments = HashMap::new();
+    let mut operations = Vec::new();
+    for definition in &document.definitions {
+        let (name, selection) = match definition {
+            Definition::Fragment(fragment) => {
+                fragments.insert(fragment.name, &fragment.selection_set);
+                continue;
+            }
+            Definition::Operation(OperationDefinition::SelectionSet(selection)) => (None, selection),
+            Definition::Operation(OperationDefinition::Query(operation)) => (operation.name, &operation.selection_set),
+            Definition::Operation(OperationDefinition::Mutation(operation)) => (operation.name, &operation.selection_set),
+            Definition::Operation(OperationDefinition::Subscription(operation)) => (operation.name, &operation.selection_set),
+        };
+        if wanted.is_none() || name == wanted { operations.push(selection); }
+    }
+    let [operation] = operations[..] else { return None };
+    let (mut open, mut spread, mut fields) = (vec![operation], HashSet::new(), Vec::new());
+    while let Some(set) = open.pop() {
+        for selection in &set.items {
+            match selection {
+                Selection::Field(field) => fields.push(field.name.to_string()),
+                Selection::InlineFragment(fragment) => open.push(&fragment.selection_set),
+                Selection::FragmentSpread(fragment) => {
+                    if spread.insert(fragment.fragment_name) { open.push(*fragments.get(fragment.fragment_name)?); }
+                }
+            }
+        }
+    }
+    Some(fields)
+}
+
 pub(crate) fn checked_path(path: &str) -> Result<(), TransportError> {
     if !path.starts_with('/') || path.starts_with("//") || !path.is_ascii() || path.contains(['?', '#', '\\']) || path.bytes().any(|byte| byte <= 32 || byte == 127) {
         return Err(TransportError::Decode("encrypted endpoints require encoded absolute paths without query or fragment".into()));
@@ -202,10 +239,13 @@ impl Exchange {
 
     pub(crate) fn config(&self) -> &EncryptedConfig { &self.config }
 
-    /// The body of a new write with its receipt while the origin announces receipts; `id` runs only then.
+    /// The body of a new write with its receipt while the origin announces receipts for all its root fields; `id` runs only then.
     pub(crate) fn receipted(&self, mut body: Value, id: impl FnOnce() -> String) -> Value {
-        if let Some(epoch) = self.time.receipt_epoch() {
-            body["receipt"] = serde_json::json!({ "id": id(), "epoch": epoch, "repeat": false });
+        if let Some(terms) = self.time.receipt_terms() {
+            let eligible = terms.excluded.is_empty() || root_fields(&body).is_some_and(|fields| !fields.iter().any(|field| terms.excluded.contains(field)));
+            if eligible {
+                body["receipt"] = serde_json::json!({ "id": id(), "epoch": terms.epoch, "repeat": false });
+            }
         }
         body
     }

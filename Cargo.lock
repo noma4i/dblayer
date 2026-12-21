@@ -419,6 +419,7 @@ dependencies = [
  "arc-swap",
  "async-trait",
  "base64",
+ "graphql-parser",
  "hkdf",
  "im",
  "loom",

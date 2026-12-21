@@ -1,7 +1,9 @@
 use std::sync::Arc;
+use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use crate::runtime::Clock;
+use super::origin_time::ReceiptTerms;
 use super::{AppPlatform, ConfigCode, EncryptedConfig, HttpExchange, SecurityCode, ServerConfig, TransportError};
 use super::jwe::{open_plain, random_token, seal_plain};
 use super::key::ServerKey;
@@ -47,8 +49,18 @@ pub(super) fn accept(token: &str, response_key: &str, request_id: &str, digest: 
     accept_announced(token, response_key, request_id, digest).map(|(config, _)| config)
 }
 
-/// The accepted config and the epoch of write receipts, when its body announces them.
-fn accept_announced(token: &str, response_key: &str, request_id: &str, digest: &str) -> Result<(ServerConfig, Option<String>), TransportError> {
+/// The terms of write receipts in a config body: a malformed exclusion list announces none.
+fn receipt_terms(body: &Value) -> Option<ReceiptTerms> {
+    let epoch = body["epoch"].as_str().filter(|epoch| body["writeReceipts"].as_u64() == Some(1) && !epoch.is_empty())?;
+    let excluded = match body.get("writeReceiptExclusions") {
+        Some(list) => Vec::<String>::deserialize(list).ok().filter(|fields| fields.iter().all(|field| !field.is_empty()))?,
+        None => Vec::new(),
+    };
+    Some(ReceiptTerms { epoch: epoch.to_string(), excluded: excluded.into() })
+}
+
+/// The accepted config and the terms of write receipts, when its body announces them.
+fn accept_announced(token: &str, response_key: &str, request_id: &str, digest: &str) -> Result<(ServerConfig, Option<ReceiptTerms>), TransportError> {
     let response = open_plain(token, response_key).map_err(authentication)?;
     if response["requestId"].as_str() != Some(request_id) || response["requestDigest"].as_str() != Some(digest) || response.get("sequence") != Some(&Value::Null) {
         return Err(authentication("the response does not match the bootstrap request"));
@@ -60,8 +72,7 @@ fn accept_announced(token: &str, response_key: &str, request_id: &str, digest: &
     if config.config_version != 1 {
         return Err(TransportError::Config { code: ConfigCode::UnsupportedVersion, detail: "unsupported configVersion".into() });
     }
-    let epoch = body["epoch"].as_str().filter(|epoch| body["writeReceipts"].as_u64() == Some(1) && !epoch.is_empty());
-    Ok((config, epoch.map(str::to_string)))
+    Ok((config, receipt_terms(body)))
 }
 
 pub(crate) struct AppRelease<'a> {
@@ -105,8 +116,8 @@ pub(crate) async fn fetch(config: &EncryptedConfig, release: &AppRelease<'_>, ht
             Err(error) => Err(error),
         };
         match result {
-            Ok((config, epoch)) => {
-                time.publish_receipts(stamp, epoch);
+            Ok((config, terms)) => {
+                time.publish_receipts(stamp, terms);
                 return Ok(config);
             }
             Err(error) => retry.failed(error).await?,

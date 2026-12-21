@@ -11,11 +11,19 @@ pub(crate) struct OriginTime {
     receipts: Mutex<Receipts>,
 }
 
+/// What one accepted config announces about write receipts.
+#[derive(Clone)]
+pub(crate) struct ReceiptTerms {
+    pub(crate) epoch: String,
+    /// The mutation root fields that never carry a receipt.
+    pub(crate) excluded: Arc<[String]>,
+}
+
 #[derive(Default)]
 struct Receipts {
     started: u64,
     published: u64,
-    epoch: Option<String>,
+    terms: Option<ReceiptTerms>,
 }
 
 impl OriginTime {
@@ -27,17 +35,17 @@ impl OriginTime {
     }
 
     /// The answer of an accepted config fetch: it replaces the capability unless a later started fetch already did.
-    pub(crate) fn publish_receipts(&self, stamp: u64, epoch: Option<String>) {
+    pub(crate) fn publish_receipts(&self, stamp: u64, terms: Option<ReceiptTerms>) {
         let mut held = crate::lock::acquire(&self.receipts);
         if stamp > held.published {
             held.published = stamp;
-            held.epoch = epoch;
+            held.terms = terms;
         }
     }
 
-    /// The epoch of write receipts while the origin announces them.
-    pub(crate) fn receipt_epoch(&self) -> Option<String> {
-        crate::lock::acquire(&self.receipts).epoch.clone()
+    /// The terms of write receipts while the origin announces them.
+    pub(crate) fn receipt_terms(&self) -> Option<ReceiptTerms> {
+        crate::lock::acquire(&self.receipts).terms.clone()
     }
 
 
