@@ -13,6 +13,11 @@ pub(crate) const QUEUE_TABLE: &str = "op";
 pub(crate) const OPEN_STATUSES: &str = "('pending', 'sending', 'failed')";
 const OPERATION_COLUMNS: &str = "seq, action_key, status, temp_id, base_revision, created_at, dedupe_key, attempts, error_kind, error_message, since, client_mutation_id";
 
+/// The key Store allocated for the operation `seq`.
+pub(crate) fn client_mutation_id(connection: &Connection, seq: i64) -> rusqlite::Result<String> {
+    connection.query_row(include_str!("../sql/operation/append_operation_select_op.sql"), [seq], |row| row.get(0))
+}
+
 #[cfg(test)]
 pub fn append_operation(connection: &Connection, operation: &mut Operation, input: &Value) -> rusqlite::Result<i64> {
     connection.execute(
@@ -27,7 +32,7 @@ pub fn append_operation(connection: &Connection, operation: &mut Operation, inpu
         ],
     )?;
     let seq = connection.last_insert_rowid();
-    operation.client_mutation_id = connection.query_row(include_str!("../sql/operation/append_operation_select_op.sql"), [seq], |row| row.get(0))?;
+    operation.client_mutation_id = client_mutation_id(connection, seq)?;
     write_rows(connection, seq, &operation.row_ids)?;
     write_value(connection, seq, "input", Some(input))?;
     Ok(seq)

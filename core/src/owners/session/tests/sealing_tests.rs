@@ -35,7 +35,7 @@ fn sess_sealing_queue() {
     let mut state = setup();
     let id = begin(&mut state, false);
     assert!(step(&mut state, SessionInput::SessionCall { operation: "read".into(), body: "{}".into(), reply: 10 }).is_empty());
-    let effects = step(&mut state, SessionInput::Sealed { seal_id: id, size: 262145 });
+    let effects = step(&mut state, SessionInput::Sealed { seal_id: id, size: 262145, bodies: None });
     assert!(matches!(effects.as_slice(), [SessionEffect::Reply { id: 9, .. }, SessionEffect::SealProbe { .. }]));
 }
 
@@ -47,7 +47,7 @@ fn sess_sealing_epoch_ended() {
         let effects = step(&mut state, SessionInput::EpochEnded(EpochEnded { epoch: 3, cause: Cause::SessionReset }));
         if author { assert!(matches!(effects.as_slice(), [SessionEffect::Answer { outcome: AuthorOutcome::Error { error: SessionError::NoSession, .. }, .. }])); }
         else { assert!(matches!(effects.as_slice(), [SessionEffect::Reply { id: 9, answer: Err(SessionError::NoSession) }]), "D-279: the author call in flight ends with the session: {effects:?}"); }
-        assert!(step(&mut state, SessionInput::Sealed { seal_id: id, size: 1 }).is_empty());
+        assert!(step(&mut state, SessionInput::Sealed { seal_id: id, size: 1, bodies: None }).is_empty());
     }
 }
 
@@ -71,7 +71,7 @@ fn withdraw(state: &mut SessionState, op_id: u64) -> Vec<SessionEffect> {
 }
 
 fn pending_batch(state: &mut SessionState, seal_id: u64) -> BatchId {
-    let effects = step(state, SessionInput::Sealed { seal_id, size: 1 });
+    let effects = step(state, SessionInput::Sealed { seal_id, size: 1, bodies: None });
     let [SessionEffect::CommitPending { batch, .. }] = effects.as_slice() else { panic!("{effects:?}") };
     *batch
 }
@@ -120,9 +120,9 @@ fn sess_sealing_withdrawal_stops_only_before_the_first_request() {
         } else {
             assert!(matches!(effects.as_slice(), [SessionEffect::Withdrawn { withdrawn: true, .. }]), "{effects:?}");
             if let Some(seal_id) = seal {
-                assert!(step(&mut state, SessionInput::Sealed { seal_id, size: 1 }).is_empty());
+                assert!(step(&mut state, SessionInput::Sealed { seal_id, size: 1, bodies: None }).is_empty());
             } else if let Some(seal_id) = blocking_seal {
-                let effects = step(&mut state, SessionInput::Sealed { seal_id, size: 262145 });
+                let effects = step(&mut state, SessionInput::Sealed { seal_id, size: 262145, bodies: None });
                 assert!(matches!(effects.as_slice(), [SessionEffect::Reply { id: 9, .. }]));
             }
         }

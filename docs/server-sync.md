@@ -327,7 +327,10 @@ The list holds actual root field names, so an alias does not change the result. 
 A server can answer `SEQUENCE_CONFLICT` with `receipt: "none"` and its `serverSequence`: it never ran the mutation.
 The mutation is then sent again as the number after `serverSequence`, with the same id and `repeat: true`.
 After 3 such conflicts in a row the next one stops writes, as any sequence conflict does.
-Queries, sign-in, logout, queued mutations and upload steps send no receipt.
+An eligible queued mutation carries a receipt too. Its id is the key stored with the operation when you queued it.
+The config in effect when the request is first prepared decides the receipt, so an offline write can receive one.
+A request that is already saved is never changed. If the key cannot be read, the write fails with a storage error and nothing is sent.
+Queries, sign-in, logout and upload steps send no receipt.
 
 ```swift
 do {

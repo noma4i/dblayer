@@ -12,7 +12,7 @@ use super::{LifeReply, Wiring};
 use crate::owners::contract::{BatchAuthor, RejectReason, Rejected, ReplyId, RequestId};
 use crate::owners::lifecycle::{LifecycleInput, Peer};
 use crate::owners::network::NetworkInput;
-use crate::owners::session::{secret_id, stored_answer, AttemptId, Credential, OperationClass, PendingCall, SecretState, SessionCalls, SessionEffect, SessionInput};
+use crate::owners::session::{secret_id, stored_answer, AttemptId, Credential, OperationClass, PendingCall, SecretState, SessionCalls, SessionEffect, SessionError, SessionInput};
 use crate::owners::store::{StoreBatch, StoreInput, StoreOp};
 use crate::runtime::{Back, EffectRunner, EpochStamp, OutcomeId};
 use crate::transport::encrypted::credential::{dropped_pending, stored_answers, stored_pending, stored_session, Secret};
@@ -197,6 +197,19 @@ impl SessionRunner {
 
 }
 
+/// The bodies of a new pair of an offline operation with its write receipt; `None` when the pair keeps its bytes.
+fn receipted_bodies(exchange: &Exchange, store: &Store, pending: &PendingCall) -> Result<Option<(String, Option<String>)>, SessionError> {
+    let Some(crate::transport::RequestOwner::Operation { seq }) = pending.owner else { return Ok(None) };
+    let failed = |detail: String| SessionError::Storage(detail);
+    let mut body: Value = serde_json::from_str(pending.document.as_ref().unwrap_or(&pending.body)).map_err(|error| failed(error.to_string()))?;
+    let inserted = exchange.receipted(&mut body, || {
+        let id = store.read_disk(|connection| Ok(crate::store::operation::client_mutation_id(connection, seq)?)).map_err(|error| failed(error.to_string()))?;
+        if id.is_empty() { return Err(failed(format!("the operation {seq} has no idempotency key"))); }
+        Ok(id)
+    })?;
+    Ok(inserted.then(|| crate::owners::session::pair_bodies(body.to_string())))
+}
+
 /// The secret the request is signed with: the stored one when its digest is the expected one. The read runs off the owner threads.
 fn secret_for(credentials: &dyn CredentialSlot, expected: Option<&str>) -> Result<Option<String>, SecretFailure> {
     let Some(expected) = expected else { return Ok(None) };
@@ -241,9 +254,17 @@ impl EffectRunner<SessionCalls> for SessionRunner {
         match effect {
             SessionEffect::SealProbe { seal_id, pending, credential } => {
                 let (seal, credentials) = (self.seal.clone(), self.secret.slot());
-                self.off_thread(back, crate::owners::session::seal_id(seal_id), move || match seal.probe(credentials.as_ref(), credential, &pending) {
-                    Ok(size) => SessionInput::Sealed { seal_id, size },
-                    Err(error) => SessionInput::SealFailed { seal_id, error },
+                let (exchange, store) = (self.exchange.clone(), self.store.clone());
+                self.off_thread(back, crate::owners::session::seal_id(seal_id), move || {
+                    let sealed = receipted_bodies(&exchange, &store, &pending).and_then(|bodies| {
+                        let mut pending = pending;
+                        if let Some((body, document)) = &bodies { pending.body = body.clone(); pending.document = document.clone(); }
+                        seal.probe(credentials.as_ref(), credential, &pending).map(|size| (size, bodies))
+                    });
+                    match sealed {
+                        Ok((size, bodies)) => SessionInput::Sealed { seal_id, size, bodies },
+                        Err(error) => SessionInput::SealFailed { seal_id, error },
+                    }
                 });
             }
             SessionEffect::GenerateCredential { secret_op_id } => {

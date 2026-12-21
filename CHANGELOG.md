@@ -7,6 +7,7 @@
 - Send write receipts with direct mutations when the server config announces them.
 - Resend an unrun receipted mutation under a new number after a sequence conflict.
 - Omit receipts for mutation fields the server excludes.
+- Send write receipts with queued mutations, using their stored operation keys.
 
 ### Changed
 

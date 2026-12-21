@@ -259,7 +259,8 @@ pub enum SessionEffect {
 
 #[derive(Clone, Debug)]
 pub enum SessionInput {
-    Sealed { seal_id: u64, size: u64 },
+    /// `bodies` replaces the body and the document of the sealing pair; `None` keeps them byte for byte.
+    Sealed { seal_id: u64, size: u64, bodies: Option<(String, Option<String>)> },
     SealFailed { seal_id: u64, error: SessionError },
     Open { credential: Option<Credential>, pending: Option<PendingCall>, dropped_pending: bool, secret: SecretState },
     SessionCall { operation: String, body: String, reply: ReplyId },
@@ -548,6 +549,7 @@ impl SessionInput {
 }
 
 mod flow;
+pub(crate) use flow::pair_bodies;
 #[cfg(test)]
 mod tests;
 mod events;

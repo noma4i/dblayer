@@ -10,7 +10,7 @@ fn send(det: &mut DetScheduler, address: Address<SessionCalls>, log: &Log<Sessio
     det.run_until_quiet(100).unwrap();
     let effects = take(log);
     if let [SessionEffect::SealProbe { seal_id, .. }] = effects.as_slice() {
-        det.post(address, EpochStamp::Control, SessionInput::Sealed { seal_id: *seal_id, size: 1 });
+        det.post(address, EpochStamp::Control, SessionInput::Sealed { seal_id: *seal_id, size: 1, bodies: None });
         det.run_until_quiet(100).unwrap();
         return take(log);
     }

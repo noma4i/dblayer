@@ -489,7 +489,7 @@ impl SessionState {
 
 }
 
-pub(super) fn pair_bodies(body: String) -> (String, Option<String>) {
+pub(crate) fn pair_bodies(body: String) -> (String, Option<String>) {
     match crate::transport::encrypted::hash_only(&body) {
         Some(hash_only) => (hash_only, Some(body)),
         None => (body, None),

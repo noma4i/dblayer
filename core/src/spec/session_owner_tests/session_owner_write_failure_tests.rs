@@ -143,7 +143,7 @@ fn sess_release_sealing() {
     let seal_id = twin.seal.expect("the pair is sealing");
     let released = post(&mut twin, SessionInput::Release { req_id: 11 });
     assert!(matches!(released.as_slice(), [SessionEffect::Answer { author: 7, req_id: 11, outcome: AuthorOutcome::Error { class: ErrorClass::Permanent, error: SessionError::NotSent, pending_retained: false } }]), "no pair was created: {released:?}");
-    assert!(post(&mut twin, SessionInput::Sealed { seal_id, size: 1 }).is_empty(), "the late Sealed is foreign");
+    assert!(post(&mut twin, SessionInput::Sealed { seal_id, size: 1, bodies: None }).is_empty(), "the late Sealed is foreign");
 }
 
 #[test]

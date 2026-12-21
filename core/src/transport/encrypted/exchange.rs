@@ -239,15 +239,13 @@ impl Exchange {
 
     pub(crate) fn config(&self) -> &EncryptedConfig { &self.config }
 
-    /// The body of a new write with its receipt while the origin announces receipts for all its root fields; `id` runs only then.
-    pub(crate) fn receipted(&self, mut body: Value, id: impl FnOnce() -> String) -> Value {
-        if let Some(terms) = self.time.receipt_terms() {
-            let eligible = terms.excluded.is_empty() || root_fields(&body).is_some_and(|fields| !fields.iter().any(|field| terms.excluded.contains(field)));
-            if eligible {
-                body["receipt"] = serde_json::json!({ "id": id(), "epoch": terms.epoch, "repeat": false });
-            }
-        }
-        body
+    /// Adds its receipt to the body of a new write while the origin announces receipts for all its root fields; `id` runs only then. `false`: the body is unchanged.
+    pub(crate) fn receipted<E>(&self, body: &mut Value, id: impl FnOnce() -> Result<String, E>) -> Result<bool, E> {
+        let Some(terms) = self.time.receipt_terms() else { return Ok(false) };
+        let eligible = terms.excluded.is_empty() || root_fields(body).is_some_and(|fields| !fields.iter().any(|field| terms.excluded.contains(field)));
+        if !eligible { return Ok(false); }
+        body["receipt"] = serde_json::json!({ "id": id()?, "epoch": terms.epoch, "repeat": false });
+        Ok(true)
     }
 
     pub(crate) fn graphql_path(&self) -> &str { &self.config.endpoints.graphql }

@@ -535,9 +535,12 @@ impl SessionState {
 
     pub(super) fn by_phase(&mut self, phase: SessionPhase, input: SessionInput, fx: &mut Vec<SessionEffect>) {
         match (phase, input) {
-            (SessionPhase::Sealing { pending, seal_id }, SessionInput::Sealed { seal_id: id, size }) if id == seal_id => {
+            (SessionPhase::Sealing { mut pending, seal_id }, SessionInput::Sealed { seal_id: id, size, bodies }) if id == seal_id => {
                 if size > 262144 { finish(fx, &pending, Err(SessionError::TooLarge { size, limit: 262144 })); self.idle(fx); }
-                else { self.persist(pending, None, fx); }
+                else {
+                    if let Some((body, document)) = bodies { pending.body = body; pending.document = document; }
+                    self.persist(pending, None, fx);
+                }
             }
             (SessionPhase::Sealing { pending, seal_id }, SessionInput::SealFailed { seal_id: id, error }) if id == seal_id => {
                 finish(fx, &pending, Err(error));

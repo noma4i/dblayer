@@ -214,7 +214,7 @@ impl Twin {
             _ => {}
         }
         let owner_input = match input.clone() {
-            Input::Sealed { seal_id, size } => SessionInput::Sealed { seal_id, size },
+            Input::Sealed { seal_id, size } => SessionInput::Sealed { seal_id, size, bodies: None },
             Input::SealFailed { seal_id, error } => SessionInput::SealFailed { seal_id, error: match error { Fail::StateLost => SessionError::StateLost, _ => SessionError::Storage("seal failed".into()) } },
             Input::Open { credential, pending, dropped_pending, secret } => SessionInput::Open { credential: credential.map(|c| Credential { digest: c.digest, sequence: c.sequence }), pending: pending.map(owner_pending), dropped_pending, secret: secret_state(&secret) },
             Input::SessionCall { operation, body, reply } => SessionInput::SessionCall { operation, body, reply },

@@ -125,7 +125,8 @@ impl CallsRunner {
         let Some(client) = self.session.clone() else { return self.query(call, back) };
         let CallRequest { call_id, request_id, epoch, operation, variables, document, root, .. } = call;
         let variables: Value = serde_json::from_str(&variables).unwrap_or(Value::Null);
-        let body = client.receipted(crate::transport::encrypted::graphql_body(&GraphQLRequest::new(document, operation, variables), true), || uuid::Uuid::new_v4().to_string());
+        let mut body = crate::transport::encrypted::graphql_body(&GraphQLRequest::new(document, operation, variables), true);
+        let Ok(_) = client.receipted(&mut body, || Ok::<_, std::convert::Infallible>(uuid::Uuid::new_v4().to_string()));
         let waiter = self.wiring.calls_answers.register_as(request_id, epoch);
         let back = back.clone();
         let task = crate::task::spawn_on(&self.executor, crate::runtime::counted(None, async move {
