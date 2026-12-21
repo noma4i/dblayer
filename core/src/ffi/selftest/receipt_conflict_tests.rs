@@ -32,6 +32,7 @@ struct ConflictHttp {
     receipt: &'static str,
     outer: Option<i64>,
     spent: OnceLock<&'static str>,
+    rejected_third: OnceLock<&'static str>,
     sent: Mutex<Vec<Value>>,
     refreshed: OnceLock<&'static str>,
     configs: Mutex<Vec<Value>>,
@@ -70,8 +71,16 @@ impl EncryptedHttp for ConflictHttp {
         if request.operation != WRITE && envelope["body"]["operationName"] != "CreateGroup" {
             return EncryptedHttp::send(self.world.as_ref(), request).await;
         }
-        self.sent.lock().unwrap().push(envelope.clone());
+        let pair = {
+            let mut sent = self.sent.lock().unwrap();
+            sent.push(envelope.clone());
+            sent.len()
+        };
         let sequence = envelope["sequence"].as_i64().unwrap();
+        if let Some(marker) = self.rejected_third.get().filter(|_| pair == 3) {
+            let body = json!({"errors": [{"message": marker, "extensions": {"code": "FORBIDDEN"}}]});
+            return crate::transport::RawOutcome::response(200, seal_response(&envelope, Some(sequence), body));
+        }
         let conflict = self.conflicts.try_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1)).is_ok();
         let answer = if conflict {
             let mut body = json!({"error": "SEQUENCE_CONFLICT", "serverSequence": sequence + 2, "receipt": self.receipt});
@@ -98,7 +107,7 @@ async fn answering(conflicts: usize, receipt: &'static str, outer: Option<i64>) 
 
 async fn answering_on(path: Option<&Path>, conflicts: usize, receipt: &'static str, outer: Option<i64>) -> (Arc<Database>, Arc<ConflictHttp>) {
     let world = World::new("server", "A", true);
-    let http = Arc::new(ConflictHttp { world, conflicts: conflicts.into(), receipt, outer, spent: Default::default(), sent: Default::default(), refreshed: Default::default(), configs: Default::default(), fetched: Default::default(), held_refresh: Default::default(), credentials: Default::default() });
+    let http = Arc::new(ConflictHttp { world, conflicts: conflicts.into(), receipt, outer, spent: Default::default(), rejected_third: Default::default(), sent: Default::default(), refreshed: Default::default(), configs: Default::default(), fetched: Default::default(), held_refresh: Default::default(), credentials: Default::default() });
     let database = launch(&http, path).await;
     bound(database.session_call("login_link".into(), json!({"account": "A"}).to_string())).await.unwrap();
     (database, http)
@@ -266,7 +275,7 @@ async fn receipt_consent_repeats_the_original_key() {
     let epoch = database.session_epoch();
     let (values, args) = group("g");
     let accepted = bound(database.create(epoch, "Group".into(), values, args)).await.unwrap();
-    let unconfirmed = bound(database.confirmed(accepted, false)).await;
+    let unconfirmed = bound(database.confirmed(accepted.clone(), false)).await;
     assert!(matches!(unconfirmed, Err(DbError::Unconfirmed)), "{unconfirmed:?}");
     bound(signalled(&http.fetched, "the config refresh after unknown", || http.configs.lock().unwrap().len() == 2)).await;
     bound(crate::ffi::settled(&database)).await.unwrap();
@@ -278,19 +287,13 @@ async fn receipt_consent_repeats_the_original_key() {
 
     let (one, other) = bound(async { tokio::join!(database.send_again(epoch, item.seq, item.key.clone()), database.send_again(epoch, item.seq, item.key.clone())) }).await;
     assert_ne!(one.is_ok(), other.is_ok(), "exactly one consent is accepted: {one:?} {other:?}");
-
-    let stream = database.subscribe_values(epoch, ReadRequest::Operations);
-    bound(async {
-        loop {
-            match stream.pull_next().await {
-                Some(ReadValue::Operations { items, .. }) if items.is_empty() => break,
-                Some(ReadValue::Operations { .. }) => {}
-                other => panic!("the operation queue ended: {other:?}"),
-            }
-        }
-    })
-    .await;
-    bound(stream.cancel()).await;
+    let repeat = one.or(other).unwrap();
+    let done = bound(database.confirmed(repeat, false)).await;
+    assert!(matches!(&done, Err(DbError::CompletedWithoutData { receipt_ids }) if receipt_ids == &["row-1"]), "{done:?}");
+    let original = bound(database.confirmed(accepted, false)).await;
+    assert!(matches!(original, Err(DbError::Unconfirmed)), "the receipt of the first cycle keeps its outcome: {original:?}");
+    bound(crate::ffi::settled(&database)).await.unwrap();
+    assert!(operations(&database).await.is_empty());
 
     let pairs = sent(&http);
     assert_eq!(pairs.len(), 2);
@@ -325,7 +328,7 @@ async fn assert_replaces_key_once(reopen: bool) {
     let mut epoch = database.session_epoch();
     let (values, args) = group("g");
     let accepted = bound(database.create(epoch, "Group".into(), values, args)).await.unwrap();
-    let unconfirmed = bound(database.confirmed(accepted, false)).await;
+    let unconfirmed = bound(database.confirmed(accepted.clone(), false)).await;
     assert!(matches!(unconfirmed, Err(DbError::Unconfirmed)), "{unconfirmed:?}");
     bound(signalled(&http.fetched, "the config refresh after unknown", || http.configs.lock().unwrap().len() == 2)).await;
     bound(crate::ffi::settled(&database)).await.unwrap();
@@ -340,20 +343,13 @@ async fn assert_replaces_key_once(reopen: bool) {
         assert_eq!((kept[0].seq, &kept[0].key, &kept[0].row_id, kept[0].status), (original.seq, &original.key, &original.row_id, OperationQueueStatus::Unconfirmed));
         assert_eq!(sent(&http).len(), 1, "the restart sends nothing");
     }
-    bound(database.send_again(epoch, original.seq, original.key.clone())).await.unwrap();
-
-    let stream = database.subscribe_values(epoch, ReadRequest::Operations);
-    bound(async {
-        loop {
-            match stream.pull_next().await {
-                Some(ReadValue::Operations { items, .. }) if items.iter().any(|item| item.status == OperationQueueStatus::Unconfirmed) => break,
-                Some(ReadValue::Operations { .. }) => {}
-                other => panic!("the operation queue ended: {other:?}"),
-            }
-        }
-    })
-    .await;
-    bound(stream.cancel()).await;
+    let repeat = bound(database.send_again(epoch, original.seq, original.key.clone())).await.unwrap();
+    let replacement = bound(database.confirmed(repeat, false)).await;
+    assert!(matches!(replacement, Err(DbError::Unconfirmed)), "the replacement ended unknown: {replacement:?}");
+    if !reopen {
+        let first = bound(database.confirmed(accepted, false)).await;
+        assert!(matches!(first, Err(DbError::Unconfirmed)), "the receipt of the first cycle keeps its outcome: {first:?}");
+    }
     bound(crate::ffi::settled(&database)).await.unwrap();
 
     let items = operations(&database).await;
@@ -372,6 +368,36 @@ async fn assert_replaces_key_once(reopen: bool) {
     bound(crate::ffi::settled(&database)).await.unwrap();
     bound(database.close_database()).await.unwrap();
     assert_eq!(sent(&http).len(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn receipt_consent_replacement_refusal() {
+    const MARKER: &str = "refused-marker-5c1e";
+    let (database, http) = answering(2, "unknown", None).await;
+    http.refreshed.set("server-b").unwrap();
+    http.rejected_third.set(MARKER).unwrap();
+    let epoch = database.session_epoch();
+    let (values, args) = group("g");
+    let accepted = bound(database.create(epoch, "Group".into(), values, args)).await.unwrap();
+    let unconfirmed = bound(database.confirmed(accepted, false)).await;
+    assert!(matches!(unconfirmed, Err(DbError::Unconfirmed)), "{unconfirmed:?}");
+    bound(signalled(&http.fetched, "the config refresh after unknown", || http.configs.lock().unwrap().len() == 2)).await;
+    bound(crate::ffi::settled(&database)).await.unwrap();
+    let original = operations(&database).await.remove(0);
+    assert_eq!(original.status, OperationQueueStatus::Unconfirmed);
+
+    let repeat = bound(database.send_again(epoch, original.seq, original.key.clone())).await.unwrap();
+    let outcome = bound(database.confirmed(repeat, false)).await;
+    assert!(matches!(&outcome, Err(DbError::Rejected { failure, kept: false }) if failure.kind == "rejected" && failure.message == MARKER), "{outcome:?}");
+    bound(crate::ffi::settled(&database)).await.unwrap();
+    assert!(operations(&database).await.is_empty());
+    let receipts: Vec<Value> = sent(&http).iter().map(|pair| pair["body"]["receipt"].clone()).collect();
+    let expected = [(&original.key, "server-a", false), (&original.key, "server-a", true)].map(|(id, epoch, repeat)| json!({"id": id, "epoch": epoch, "repeat": repeat}));
+    assert_eq!(receipts.len(), 3, "{receipts:?}");
+    assert_eq!(receipts[..2], expected, "{receipts:?}");
+    assert_eq!((receipts[2]["epoch"].as_str(), receipts[2]["repeat"].as_bool()), (Some("server-b"), Some(false)), "{receipts:?}");
+    assert_ne!(receipts[2]["id"], json!(original.key), "{receipts:?}");
+    bound(database.close_database()).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]

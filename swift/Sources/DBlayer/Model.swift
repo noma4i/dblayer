@@ -163,6 +163,26 @@ public struct MutationReceipt<Model: DBModel>: Sendable {
   }
 }
 
+/// The receipt of the repeat that `sendAgain` allowed.
+public struct RepeatReceipt: Sendable {
+  public let epoch: UInt64
+  public let operation: Int64?
+  let database: Database
+  let wire: WireOperationReceipt
+
+  init(database: Database, wire: WireOperationReceipt) {
+    self.database = database
+    self.wire = wire
+    self.epoch = wire.epoch
+    self.operation = wire.operation
+  }
+
+  /// Ends with the outcome of the repeat: the error of a refusal (`DbError.Rejected`), of an answer that stays unknown (`DbError.Unconfirmed`) or of the end of the wait.
+  @concurrent public func confirmed() async throws {
+    _ = try await database.confirmed(receipt: wire, discardOnFailure: false)
+  }
+}
+
 public struct ItemReceipt<Model: DBModel>: Sendable {
   public let item: ItemId
   public let optimisticValue: Model

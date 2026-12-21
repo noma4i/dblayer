@@ -474,7 +474,7 @@ impl OutboxState {
             CommitKind::Land => Some(operation.outcome.clone().unwrap_or_else(|| OutboxOutcome::Confirmed { revision: 0, result: operation.result.clone(), row_id: Some(operation.landed.clone().unwrap_or_else(|| operation.op.row_id.clone())) })),
             CommitKind::Rollback => Some(if operation.stage == Stage::RollingBack(Why::Discarded) { OutboxOutcome::Discarded } else { OutboxOutcome::Rejected { error: operation.reject_error.clone().unwrap_or_else(|| "refused".into()) } }),
             CommitKind::ErrorMark => Some(OutboxOutcome::Failed { error: operation.error.clone().unwrap_or_else(|| "refused".into()) }),
-            CommitKind::Unconfirmed if !operation.consented || operation.op.origin == OpSource::Api => Some(OutboxOutcome::Unconfirmed),
+            CommitKind::Unconfirmed if !operation.consented => Some(OutboxOutcome::Unconfirmed),
             _ => None,
         };
         if kind == CommitKind::Rollback && operation.stage == Stage::RollingBack(Why::Discarded) {
@@ -613,12 +613,16 @@ impl OutboxState {
         self.start_discard(op_id, fx);
     }
 
-    /// The records of the outcome of an operation: one per transfer the operation carries, and its own when a call of the app made it.
+    /// The record of the outcome of the cycle of the operation itself, whatever made the operation.
+    pub(super) fn own_outcome_record(operation: &QueuedOperation, outcome: &OutboxOutcome) -> StoreOp {
+        StoreOp::Outcome { owner: OutcomeOwner::Operation, id: operation.op_id, cycle_id: operation.cycle_id, model: operation.op.model.clone(), outcome: outcome.clone() }
+    }
+
+    /// The records of the outcome of an operation: one per transfer the operation carries, and its own.
     fn outcome_records(operation: &QueuedOperation, outcome: &OutboxOutcome, with_transfers: bool) -> Vec<StoreOp> {
         let model = &operation.op.model;
         let transfers = Self::transfer_outcomes(operation, outcome).into_iter().filter(|_| with_transfers).map(|(id, cycle_id, outcome)| StoreOp::Outcome { owner: OutcomeOwner::Transfer, id, cycle_id, model: model.clone(), outcome });
-        let own = (operation.op.origin == OpSource::Api).then(|| StoreOp::Outcome { owner: OutcomeOwner::Operation, id: operation.op_id, cycle_id: operation.cycle_id, model: model.clone(), outcome: outcome.clone() });
-        transfers.chain(own).collect()
+        transfers.chain(std::iter::once(Self::own_outcome_record(operation, outcome))).collect()
     }
 
     pub(super) fn receipt(&self, op_id: OpId, revision: i64) -> Receipt { Receipt { epoch: self.epoch, op_id, cycle_id: self.ops.get(&op_id).map_or(0, |operation| operation.cycle_id), revision, optimistic: self.ops.get(&op_id).and_then(|operation| operation.shown.clone()) } }

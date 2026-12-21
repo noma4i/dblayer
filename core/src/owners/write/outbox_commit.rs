@@ -53,7 +53,8 @@ impl OutboxState {
             return Self::reply(fx, reply, OutboxAnswer::Err(Fault::NotFound));
         }
         self.open_cycle(op_id, cycle_id, true);
-        Self::reply(fx, reply, OutboxAnswer::Ok);
+        let Some(model) = self.ops.get(&op_id).map(|operation| operation.op.model.clone()) else { return Self::reply(fx, reply, OutboxAnswer::Err(Fault::NotFound)) };
+        Self::reply(fx, reply, OutboxAnswer::Consented { model, receipt: self.receipt(op_id, revision) });
     }
 
     /// The operation waits in the queue as an unsent attempt of its new cycle, under a new request.
@@ -226,11 +227,13 @@ impl OutboxState {
                     operation.stage = Stage::Unconfirmed;
                     operation.failed_errors.remove(&operation.cycle_id);
                 }
-                // The cycle of the uploads stays live while the consented repeat takes its new key.
-                if !self.ops.get(&op_id).is_some_and(|operation| operation.consented) { self.tell_transfer(op_id, &OutboxOutcome::Unconfirmed, false, fx); }
-                self.give_outcome(op_id, &OutboxOutcome::Unconfirmed, fx);
-                // The batch of a consented repeat replaced the key: the next cycle starts without consent.
-                if let Some(cycle_id) = self.ops.get(&op_id).filter(|operation| operation.consented).map(|operation| operation.cycle_id + 1) { self.open_cycle(op_id, cycle_id, false); }
+                // The batch of a consented repeat replaced the key: the same cycle and its waiters stay, the replacement goes out without consent.
+                if let Some(cycle_id) = self.ops.get(&op_id).filter(|operation| operation.consented).map(|operation| operation.cycle_id) {
+                    self.open_cycle(op_id, cycle_id, false);
+                } else {
+                    self.tell_transfer(op_id, &OutboxOutcome::Unconfirmed, false, fx);
+                    self.give_outcome(op_id, &OutboxOutcome::Unconfirmed, fx);
+                }
             }
             (CommitKind::ClearMark, Stage::MarkingRetry) => {
                 let mut transfer_ids = Vec::new();

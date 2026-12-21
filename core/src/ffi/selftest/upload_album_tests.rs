@@ -367,7 +367,7 @@ async fn receipt_file_consent_album() {
         } else {
             vec![format!(r#"{{"receipt":"done","serverSequence":{},"receiptIds":["a0","a1"]}}"#, sequence + 2)]
         };
-        consent_reopened(&stand, &reopened, "create_files", "CreateAssets", &answers).await;
+        consent_reopened(&stand, &reopened, "create_files", "CreateAssets", &answers, (!second_unknown).then_some(&["a0", "a1"][..])).await;
 
         assert_eq!((stand.script.count("CreateBlob"), stand.puts.seen.lock().unwrap().len(), stand.script.count("CreateAssets"), stand.script.count("CreateAsset")), (2, 2, 1 + answers.len(), 0), "{:?}", stand.script.names());
         bound(reopened.close_database()).await.unwrap();

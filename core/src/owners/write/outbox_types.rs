@@ -216,6 +216,8 @@ pub enum OutboxAnswer {
     Receipt(Receipt),
     Outcome(OutboxOutcome),
     Ok,
+    /// The consent of the user is saved: the receipt of the cycle that carries the repeat, with the model of its operation.
+    Consented { model: String, receipt: Receipt },
     Resolved(String),
     /// A local write committed: the revision of its batch and the row the batch shows.
     Written { revision: i64, shown: Option<crate::store::Row>, files_removed: usize },

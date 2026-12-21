@@ -452,10 +452,11 @@ public struct AccountScope: Sendable {
     }
   }
 
-  /// Allows 1 repeat of an `unconfirmed` operation; `operations()` shows its outcome. Throws when the write was not queued again.
-  nonisolated(nonsending) public func sendAgain(_ operation: OperationInfo) async throws {
+  /// Allows 1 repeat of an `unconfirmed` operation and returns once the consent is saved. `confirmed()` of the result gives the outcome of the repeat. Throws when the write was not queued again.
+  @discardableResult
+  nonisolated(nonsending) public func sendAgain(_ operation: OperationInfo) async throws -> RepeatReceipt {
     try await DB.ordered(database, epoch: epoch) { root, database, epoch in
-      try await database.sendAgain(epoch: epoch, seq: operation.seq, key: operation.key)
+      RepeatReceipt(database: root, wire: try await database.sendAgain(epoch: epoch, seq: operation.seq, key: operation.key))
     }
   }
 

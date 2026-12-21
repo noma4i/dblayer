@@ -7,7 +7,7 @@ use crate::owners::contract::RequestId;
 
 use crate::owners::contract::{RejectReason, ReplyId};
 
-use crate::owners::store::{RowValue, StoreOp};
+use crate::owners::store::RowValue;
 use crate::owners::session::SessionInput;
 use crate::runtime::{Effect, Effects, Epoch, Outbound, ScheduleId};
 
@@ -300,8 +300,7 @@ impl OutboxState {
     /// An operation that ended with no terminal batch writes the record of its outcome; it leaves the memory when the batch commits.
     pub(super) fn record_outcome(&mut self, op_id: OpId, outcome: &OutboxOutcome, fx: &mut Effects<Outbox>) {
         let Some(operation) = self.ops.get(&op_id) else { return };
-        if operation.op.origin != OpSource::Api { return; }
-        let record = StoreOp::Outcome { owner: crate::owners::store::OutcomeOwner::Operation, id: op_id, cycle_id: operation.cycle_id, model: operation.op.model.clone(), outcome: outcome.clone() };
+        let record = Self::own_outcome_record(operation, outcome);
         let batch = self.next_batch;
         self.next_batch += 1;
         self.batches.insert(batch, Batch::Operation { op_id, kind: CommitKind::Record });

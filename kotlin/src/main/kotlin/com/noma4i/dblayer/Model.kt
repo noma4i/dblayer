@@ -155,6 +155,18 @@ class MutationReceipt<Model : DBModel>(private val database: Database, private v
     }
 }
 
+/** The receipt of the repeat that `sendAgain` allowed. */
+class RepeatReceipt(private val database: Database, private val wire: WireOperationReceipt) {
+    val epoch: ULong = wire.epoch
+    val operation: Long? = wire.operation
+
+    /** Ends with the outcome of the repeat: [DbException.Rejected], [DbException.Unconfirmed] when the answer stays unknown, or the exception of the end of the wait. */
+    suspend fun confirmed(): Unit = offCaller {
+        database.confirmed(wire, false)
+        Unit
+    }
+}
+
 /** [receipt] is the receipt of this item: its own operation, revision and outcome. */
 data class ItemReceipt<Model : DBModel>(val item: ItemId, val optimisticValue: Model, val receipt: MutationReceipt<Model>)
 

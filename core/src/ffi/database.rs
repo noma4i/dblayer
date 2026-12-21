@@ -478,11 +478,12 @@ impl Database {
             super::write::Retried::Transfer(selected) => this_db.retry_transfer(epoch, model, row_id, selected, None).await,
         }
     }).await? }
-    /// Allows 1 repeat of the unconfirmed write `seq` of the queue under its `key`: `Ok` once the write is queued again.
-    pub async fn send_again(&self, epoch: u64, seq: i64, key: String) -> Result<(), DbError> { let this_db = self.clone(); super::database::on_core(self.scope(), async move {
+    /// Allows 1 repeat of the unconfirmed write `seq` of the queue under its `key`: the receipt of the repeat once the consent is saved, its `confirmed` gives the final outcome.
+    pub async fn send_again(&self, epoch: u64, seq: i64, key: String) -> Result<WireOperationReceipt, DbError> { let this_db = self.clone(); super::database::on_core(self.scope(), async move {
         this_db.account_call(epoch)?;
         let Some(op_id) = u64::try_from(seq).ok().filter(|op_id| *op_id > 0) else { return Err(DbError::Invalid { detail: "seq names an operation of the queue".into() }) };
-        this_db.outbox_answer(this_db.life.send_again(epoch, op_id, key), "send_again").await.map(|_| ())
+        let crate::owners::write::outbox::OutboxAnswer::Consented { model, receipt } = this_db.outbox_answer(this_db.life.send_again(epoch, op_id, key), "send_again").await? else { return Err(super::database::foreign_reply()) };
+        Ok(super::receipt::receipt_of(epoch, model, Some(seq), receipt.revision, None, Some(receipt), this_db.life.clone()))
     }).await? }
     pub async fn set_online(&self, online: bool) -> Result<(), DbError> { let this_db = self.clone(); super::database::on_core(self.scope(), async move {
         this_db.not_closed()?;

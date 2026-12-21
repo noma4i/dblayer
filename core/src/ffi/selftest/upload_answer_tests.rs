@@ -205,15 +205,15 @@ pub(super) async fn open_operations(database: &Database) -> Vec<OperationInfo> {
     items
 }
 
-/// The user consents to 1 repeat of the reopened unconfirmed write `action`; returns its entry.
-async fn consented(database: &Database, action: &str) -> OperationInfo {
+/// The user consents to 1 repeat of the reopened unconfirmed write `action`; returns its entry and the receipt of the repeat.
+async fn consented(database: &Database, action: &str) -> (OperationInfo, crate::ffi::WireOperationReceipt) {
     let mut items = open_operations(database).await;
     items.retain(|item| item.action == action);
     assert!(items.len() == 1 && items[0].status == OperationQueueStatus::Unconfirmed, "1 unconfirmed entry of {action}: {items:?}");
     let item = items.remove(0);
     let accepted = bound(database.send_again(database.session_epoch(), item.seq, item.key.clone())).await;
-    assert!(accepted.is_ok(), "send_again of {action} after reopen: {accepted:?}");
-    item
+    let repeat = accepted.unwrap_or_else(|error| panic!("send_again of {action} after reopen: {error:?}"));
+    (item, repeat)
 }
 
 /// Waits until the queue is empty and the database is settled.
@@ -223,10 +223,16 @@ async fn drained(database: &Database) {
 }
 
 /// The consent on the reopened write `action`: the server gives `answers` to its next pairs and the queue empties.
-pub(super) async fn consent_reopened(stand: &Stand, database: &Database, action: &str, final_operation: &str, answers: &[String]) {
+/// The receipt of the repeat ends with `CompletedWithoutData` of the ids `done`, or `Ok` when `done` is `None`.
+pub(super) async fn consent_reopened(stand: &Stand, database: &Database, action: &str, final_operation: &str, answers: &[String], done: Option<&[&str]>) {
     for answer in answers { stand.script.data(final_operation, answer); }
-    let item = consented(database, action).await;
+    let (item, repeat) = consented(database, action).await;
     drained(database).await;
+    let outcome = bound(database.confirmed(repeat, false)).await;
+    match done {
+        Some(ids) => assert!(matches!(&outcome, Err(crate::ffi::DbError::CompletedWithoutData { receipt_ids }) if receipt_ids == ids), "{outcome:?}"),
+        None => assert!(outcome.is_ok(), "{outcome:?}"),
+    }
     let (receipts, key) = (stand.script.receipts(final_operation), json!(item.key));
     let pair = |id: &Value, repeat: bool| json!({"id": id, "epoch": "server-a", "repeat": repeat});
     let mut expected = vec![pair(&key, false), pair(&key, true)];
@@ -263,7 +269,7 @@ async fn receipt_file_consent_single() {
         let done = json!({"receipt": "done", "serverSequence": sequence + 2, "receiptIds": ["m77"]}).to_string();
         if lost {
             let held = stand.script.hold("CreateMoment", &done);
-            let item = consented(&reopened, "upload_clip").await;
+            let (item, _) = consented(&reopened, "upload_clip").await;
             held.entered().await;
             reopened.close_now();
             held.release();
@@ -274,7 +280,7 @@ async fn receipt_file_consent_single() {
             let expected = [false, true, true].map(|repeat| json!({"id": item.key, "epoch": "server-a", "repeat": repeat}));
             assert_eq!(stand.script.receipts("CreateMoment"), expected);
         } else {
-            consent_reopened(&stand, &reopened, "upload_clip", "CreateMoment", &[done]).await;
+            consent_reopened(&stand, &reopened, "upload_clip", "CreateMoment", &[done], Some(&["m77"])).await;
         }
 
         assert_eq!((stand.script.count("CreateBlob"), stand.puts.seen.lock().unwrap().len(), stand.script.count("CreateMoment")), (1, 1, 2 + usize::from(lost)), "{:?}", stand.script.names());

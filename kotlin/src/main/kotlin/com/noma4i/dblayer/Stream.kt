@@ -332,8 +332,8 @@ class AccountScope private constructor(val epoch: ULong, internal val database: 
         offCallerInOrder(database) { it.retry(epoch, model, id, action, null) }
     }
 
-    /** Allows 1 repeat of an `unconfirmed` operation; [operations] shows its outcome. Throws when the write was not queued again. */
-    suspend fun sendAgain(operation: OperationInfo) = offCallerInOrder(database) { it.sendAgain(epoch, operation.seq, operation.key) }
+    /** Allows 1 repeat of an `unconfirmed` operation and returns once the consent is saved; [RepeatReceipt.confirmed] gives the outcome of the repeat. Throws when the write was not queued again. */
+    suspend fun sendAgain(operation: OperationInfo): RepeatReceipt = offCallerInOrder(database) { RepeatReceipt(database, it.sendAgain(epoch, operation.seq, operation.key)) }
 
     /** Drops an operation that is not on its way, by the fields of its [OperationInfo]. */
     suspend fun discard(model: String, id: String, action: String?) = offCallerInOrder(database) { it.discard(epoch, model, id, action) }

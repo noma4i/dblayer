@@ -1,1 +1,1 @@
-UPDATE op SET status = 'pending', cycle_id = cycle_id + 1, client_mutation_id = lower(hex(randomblob(16))), attempts = 0, error_kind = NULL, error_message = NULL, cause_kind = NULL, cause_limit = NULL, since = ?3 WHERE seq = ?1 AND cycle_id = ?2 AND {}
+UPDATE op SET status = 'pending', client_mutation_id = lower(hex(randomblob(16))), attempts = 0, error_kind = NULL, error_message = NULL, cause_kind = NULL, cause_limit = NULL, since = ?3 WHERE seq = ?1 AND cycle_id = ?2 AND {}
