@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use super::{ClockSample, HttpReply};
+use super::bootstrap::AppRelease;
+use super::{AppPlatform, ClockSample, HttpReply};
 use crate::runtime::Clock;
 
 /// What one origin told this process: its server time (the newest marked refusal wins) and its write receipts. Nothing is persisted.
@@ -19,11 +20,20 @@ pub(crate) struct ReceiptTerms {
     pub(crate) excluded: Arc<[String]>,
 }
 
+/// The release of an accepted config fetch, kept to ask for the config again.
+#[derive(Clone)]
+pub(crate) struct AcceptedRelease {
+    pub(crate) platform: AppPlatform,
+    pub(crate) version: String,
+    pub(crate) build: Option<String>,
+}
+
 #[derive(Default)]
 struct Receipts {
     started: u64,
     published: u64,
     terms: Option<ReceiptTerms>,
+    release: Option<AcceptedRelease>,
 }
 
 impl OriginTime {
@@ -34,12 +44,21 @@ impl OriginTime {
         held.started
     }
 
-    /// The answer of an accepted config fetch: it replaces the capability unless a later started fetch already did.
-    pub(crate) fn publish_receipts(&self, stamp: u64, terms: Option<ReceiptTerms>) {
+    /// The stamp and the release of a repeated config fetch; `None` before any accepted one.
+    pub(crate) fn refresh_started(&self) -> Option<(u64, AcceptedRelease)> {
+        let mut held = crate::lock::acquire(&self.receipts);
+        let release = held.release.clone()?;
+        held.started += 1;
+        Some((held.started, release))
+    }
+
+    /// The answer of an accepted config fetch: it replaces the capability and the release unless a later started fetch already did.
+    pub(crate) fn publish_receipts(&self, stamp: u64, release: &AppRelease<'_>, terms: Option<ReceiptTerms>) {
         let mut held = crate::lock::acquire(&self.receipts);
         if stamp > held.published {
             held.published = stamp;
             held.terms = terms;
+            held.release = Some(AcceptedRelease { platform: release.platform, version: release.version.to_string(), build: release.build.map(str::to_string) });
         }
     }
 

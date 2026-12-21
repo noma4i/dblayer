@@ -250,6 +250,14 @@ impl Exchange {
         Ok(true)
     }
 
+    /// Asks for the config once more with the last accepted release; without one it does nothing and a failure changes nothing.
+    pub(crate) async fn refresh_config(&self) {
+        let Some((stamp, accepted)) = self.time.refresh_started() else { return };
+        let release = super::bootstrap::AppRelease { platform: accepted.platform, version: &accepted.version, build: accepted.build.as_deref() };
+        let answer = super::bootstrap::attempt(&self.config, &self.key, &release, self.http.as_ref(), (self.clock.as_ref(), &self.time), None).await;
+        if let Ok(Ok((_, terms))) = answer { self.time.publish_receipts(stamp, &release, terms); }
+    }
+
     pub(crate) fn graphql_path(&self) -> &str { &self.config.endpoints.graphql }
 
     pub(crate) fn logout_path(&self) -> &str { &self.config.endpoints.logout }

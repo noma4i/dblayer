@@ -50,6 +50,8 @@ pub(super) struct SessionRunner {
     seal: Arc<crate::owners::session_seal::SealConfig>,
     executor: tokio::runtime::Handle,
     running: HashMap<AttemptId, AbortHandle>,
+    /// The only config fetch in flight: a later request joins it, `Drained` cancels it.
+    refresh: Option<AbortHandle>,
     /// The identity of a credential to its full digest.
     digests: HashMap<u64, String>,
     /// The generated secrets that `StoreSecret` has not written yet, by identity.
@@ -92,7 +94,7 @@ impl SessionRunner {
         let digests = restored.digest.iter().cloned().collect();
         let (mint, minted) = std::sync::mpsc::channel();
         let operations = restored.pending.iter().filter_map(|pending| match pending.owner { Some(crate::transport::RequestOwner::Operation { seq }) => Some((pending.request_id, seq)), _ => None }).collect();
-        Self { wiring, exchange, secret, store, account_path, seal, executor, running: HashMap::new(), digests, generated: HashMap::new(), minted, mint, wires, operations, sent: Default::default(), requested: Default::default() }
+        Self { wiring, exchange, secret, store, account_path, seal, executor, running: HashMap::new(), refresh: None, digests, generated: HashMap::new(), minted, mint, wires, operations, sent: Default::default(), requested: Default::default() }
     }
 
     /// What `Open` of the owner takes: the rows and what `CredentialStore.get` found.
@@ -432,6 +434,12 @@ impl EffectRunner<SessionCalls> for SessionRunner {
                     crate::lock::effect(|| task.abort());
                 }
             }
+            SessionEffect::RefreshConfig => {
+                if self.refresh.as_ref().is_some_and(|task| !task.is_finished()) { return; }
+                let (exchange, launch) = (self.exchange.clone(), self.wiring.handle.launch());
+                let task = crate::task::spawn_on(&self.executor, crate::runtime::counted(Some(launch), async move { exchange.refresh_config().await }));
+                self.refresh = Some(task.abort_handle());
+            }
             SessionEffect::ScheduleTick { .. } => {}
             SessionEffect::CredentialCommitted(committed) => self.wiring.to_lifecycle(LifecycleInput::CredentialCommitted(committed)),
             SessionEffect::ServerEnded(ended) => self.wiring.to_lifecycle(LifecycleInput::ServerEnded(ended)),
@@ -450,7 +458,10 @@ impl EffectRunner<SessionCalls> for SessionRunner {
                 self.wiring.answer_author(author, req_id, outcome);
             }
             SessionEffect::Withdrawn { epoch, op_id, req_id, transfer, withdrawn } => self.wiring.to_outbox(crate::owners::write::outbox::OutboxInput::Withdrawn { epoch, op_id, req_id, transfer, withdrawn }),
-            SessionEffect::Drained(drained) => self.wiring.to_lifecycle(LifecycleInput::Drained(drained)),
+            SessionEffect::Drained(drained) => {
+                if let Some(task) = self.refresh.take() { crate::lock::effect(|| task.abort()); }
+                self.wiring.to_lifecycle(LifecycleInput::Drained(drained));
+            }
         }
     }
 }

@@ -155,6 +155,7 @@ fn effect_of(effect: &SessionEffect) -> Option<RefEffect> {
         SessionEffect::SnapshotRequest { epoch } => RefEffect::SnapshotRequest { epoch: *epoch },
         SessionEffect::Answer { author, req_id, outcome } => RefEffect::Answer { author: *author, req_id: *req_id, outcome: outcome_of(outcome) },
         SessionEffect::Drained(_) => RefEffect::Drained,
+        SessionEffect::RefreshConfig => panic!("the reference table has no write receipts"),
         SessionEffect::Reply { .. } | SessionEffect::ResumeReply { .. } | SessionEffect::ExecutorFailed | SessionEffect::Withdrawn { .. } => return None,
     })
 }

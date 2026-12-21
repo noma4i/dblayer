@@ -443,6 +443,7 @@ impl SessionState {
     pub(super) fn online_changed(&mut self, phase: SessionPhase, physical: bool, ordinary: bool, fx: &mut Vec<SessionEffect>) {
         self.online = Some(physical);
         self.ordinary = ordinary;
+        self.refresh_due_config(fx);
         match phase {
             SessionPhase::Calling { pending, attempts, phase: AttemptPhase::InFlight(attempt_id) } if !self.sendable(&pending) => {
                 fx.push(SessionEffect::HttpCancel { attempt_id });
@@ -734,6 +735,10 @@ impl SessionState {
             (SessionPhase::Calling { pending, attempts, phase }, input) => self.calling(pending, attempts, phase, input, fx),
             (SessionPhase::Landing { pending, batch, answer, identity, sequence, server_ended, authentication, .. }, SessionInput::Committed(Committed { batch: committed, .. })) if committed == batch => {
                 self.write_settled();
+                if matches!(answer, Err(SessionError::Unconfirmed)) {
+                    self.config_due = true;
+                    self.refresh_due_config(fx);
+                }
                 if matches!(self.direct, Withdrawal::OperationWithdrawing { req_id, .. } if req_id == pending.request_id) {
                     self.answer_withdrawal(true, fx);
                     self.idle(fx);

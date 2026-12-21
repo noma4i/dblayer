@@ -8,7 +8,7 @@ impl SessionState {
     }
 
     pub fn with_operations(operations: Vec<SessionOperation>, online: Option<bool>) -> Self {
-        Self { phase: SessionPhase::Idle, direct: Withdrawal::None, credential: None, answer_kind: None, queue: VecDeque::new(), online, ordinary: true, epoch: 0, published: PublishedState::Session, published_pending: false, after_publish: None, external_revoked: Default::default(), restored_direct: None, restored_detached: None, restored_transfer: None, released: BTreeSet::new(), restored: false, restored_active: None, restored_answer: None, resume_taking: None, resume_saving: None, resume_landing_saved: false, restore_error: None, resume_waiters: Vec::new(), resume_published: None, resume_clearing: None, failed_batch: None, write_failures: 0, write_session: None, detach_error: None, unresolved: None, operations, actions: Default::default(), rate_pause: None, next_batch: 1, next_attempt: 1, next_secret: 1, restore_ready: false, restore_floor: 0, adopt: false, held: None }
+        Self { phase: SessionPhase::Idle, direct: Withdrawal::None, credential: None, answer_kind: None, queue: VecDeque::new(), online, ordinary: true, epoch: 0, published: PublishedState::Session, published_pending: false, after_publish: None, external_revoked: Default::default(), restored_direct: None, restored_detached: None, restored_transfer: None, released: BTreeSet::new(), restored: false, restored_active: None, restored_answer: None, resume_taking: None, resume_saving: None, resume_landing_saved: false, restore_error: None, resume_waiters: Vec::new(), resume_published: None, resume_clearing: None, failed_batch: None, write_failures: 0, write_session: None, detach_error: None, unresolved: None, operations, actions: Default::default(), rate_pause: None, next_batch: 1, next_attempt: 1, next_secret: 1, restore_ready: false, restore_floor: 0, adopt: false, held: None, config_due: false }
     }
 
     pub fn with_actions(mut self, actions: std::collections::HashMap<String, AuthenticationAction>) -> Self {
@@ -413,6 +413,14 @@ impl SessionState {
         let login_body = (pending.class == OperationClass::Login && identity.is_some() && sequence.is_some() && !erase_session).then(|| answer.as_ref().ok().cloned()).flatten();
         fx.push(SessionEffect::CommitLanding { batch, request_id: pending.request_id, epoch: pending.epoch, digest: identity, sequence, answer: record, resume_answer, login_body, authentication, erase_session, end_journal: server_ended && pending.class != OperationClass::Login, retain });
         self.phase = SessionPhase::Landing { pending, batch, writing: true, answer, identity, sequence, server_ended, authentication };
+    }
+
+    /// Asks for the due config fetch while the network serves ordinary requests.
+    pub(super) fn refresh_due_config(&mut self, fx: &mut Vec<SessionEffect>) {
+        if self.config_due && self.online == Some(true) && self.ordinary {
+            self.config_due = false;
+            fx.push(SessionEffect::RefreshConfig);
+        }
     }
 
     /// The deferred answer of a taken back operation, once: whatever ends the wait takes it.

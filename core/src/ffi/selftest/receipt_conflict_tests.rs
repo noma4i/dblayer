@@ -89,7 +89,7 @@ async fn answering(conflicts: usize, receipt: &'static str, outer: Option<i64>) 
     config.endpoints.session_operations.insert("login_link".into(), EncryptedSessionOperation { path: "/api/auth/login_link".into(), class: crate::transport::EncryptedOperationClass::Authenticated });
     let clock = TestClock::new(1_000_000);
     let fetch = FetchPorts { http: http.clone(), retries: None, observers: Some(Arc::new(Online)) };
-    bound(crate::ffi::fetch_server_config_with_clock(config.clone(), crate::transport::AppPlatform::Ios, "3.8.0".into(), None, fetch, clock.clone())).await.unwrap();
+    bound(crate::ffi::fetch_server_config_with_clock(config.clone(), crate::transport::AppPlatform::Ios, "3.8.0".into(), Some("120".into()), fetch, clock.clone())).await.unwrap();
     let ports = OpenPorts { partial_operations: true, transport: Some(Switchable::new(Some(world), false)), encrypted: Some(config), credentials: Some(Arc::new(crate::ffi::tests::session_guards_tests::WatchedHeld::default())), http: Some(http.clone()), endpoint: Some(crate::ffi::FAKE_ENDPOINT.into()), ..Default::default() };
     let opener = OpenDatabase::new();
     let database = bound(opener.open_with_clock(Config { path: None }, crate::ffi::specs(plain_models()), ports, clock, OpenOptions::default(), None)).await.unwrap();
@@ -209,9 +209,9 @@ async fn receipt_unknown_refresh_gives_the_next_write_the_new_epoch() {
     bound(signalled(&http.fetched, "the config refresh after unknown", || http.configs.lock().unwrap().len() == 2)).await;
     bound(crate::ffi::settled(&database)).await.unwrap();
     let configs = http.configs.lock().unwrap().clone();
-    for field in ["platform", "version", "build"] {
-        assert_eq!(configs[1]["body"][field], configs[0]["body"][field], "{field}");
-    }
+    let release = json!({"platform": "ios", "version": "3.8.0", "build": "120"});
+    assert_eq!(configs[0]["body"], release);
+    assert_eq!(configs[1]["body"], release);
 
     let next = write(&database).await;
     assert!(next.is_ok(), "{next:?}");

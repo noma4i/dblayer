@@ -252,6 +252,8 @@ pub enum SessionEffect {
     ServerEnded(ServerEnded),
     /// Lifecycle `SessionReset{reply = None}`.
     SessionReset,
+    /// 1 config fetch of the origin after an unknown write receipt; no input answers it.
+    RefreshConfig,
     /// Lifecycle `RestoreClassified{Session, epoch}`.
     RestoreClassified { epoch: Epoch },
     /// Network `SnapshotRequest{Session, epoch}`.
@@ -395,6 +397,8 @@ pub struct SessionState {
     restore_floor: Epoch,
     adopt: bool,
     held: Option<SessionPhase>,
+    /// A committed unknown write receipt waits for the network to ask for the config.
+    config_due: bool,
 }
 
 fn is_ended(cause: Cause) -> bool { matches!(cause, Cause::SessionReset | Cause::ServerEnded) }
