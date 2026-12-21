@@ -1,1 +1,1 @@
-SELECT seq, cycle_id FROM op
+SELECT seq, cycle_id, EXISTS (SELECT 1 FROM op_value AS receipt JOIN op_value AS flag ON flag.seq = receipt.seq AND flag.part = receipt.part AND flag.parent = receipt.node WHERE receipt.seq = op.seq AND receipt.part = 'receipt' AND receipt.parent = 0 AND receipt.name = 'receipt' AND receipt.kind = 5 AND flag.name = 'repeat' AND flag.kind = 1 AND flag.whole = 1) FROM op

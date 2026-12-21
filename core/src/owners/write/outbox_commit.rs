@@ -41,18 +41,24 @@ impl OutboxState {
         }
     }
 
-    /// The operation waits in the queue as an unsent attempt of its new cycle, under a new request.
     fn consent_committed(&mut self, op_id: OpId, reply: crate::owners::contract::ReplyId, cycle_id: u64, fx: &mut Effects<Outbox>) {
-        let removed = self.removed.contains(&op_id);
-        let Some(operation) = self.ops.get_mut(&op_id).filter(|operation| !removed && operation.stage == Stage::Unconfirmed) else {
+        if self.removed.contains(&op_id) || self.stage_of(op_id) != Some(Stage::Unconfirmed) {
             return Self::reply(fx, reply, OutboxAnswer::Err(Fault::NotFound));
-        };
+        }
+        self.open_cycle(op_id, cycle_id, true);
+        Self::reply(fx, reply, OutboxAnswer::Ok);
+    }
+
+    /// The operation waits in the queue as an unsent attempt of its new cycle, under a new request.
+    fn open_cycle(&mut self, op_id: OpId, cycle_id: u64, consented: bool) {
+        let Some(operation) = self.ops.get_mut(&op_id) else { return };
+        operation.consented = consented;
         operation.stage = Stage::Queued;
         operation.cycle_id = cycle_id;
         operation.request_id = crate::owners::contract::next_request_id();
         operation.attempts = 1;
         operation.attempt_unsent = true;
-        // A consented write never expires in the queue, also after a restore reset the count.
+        // A write that went out before never expires in the queue.
         operation.sends = operation.sends.max(1);
         operation.sent = false;
         operation.pending_owned = false;
@@ -61,7 +67,6 @@ impl OutboxState {
         operation.waiting_retry = false;
         operation.cause = None;
         operation.cause_stored = None;
-        Self::reply(fx, reply, OutboxAnswer::Ok);
     }
 
     /// The outcome of an operation whose row the server removed: a write of the app is `Rejected` with `NOT_FOUND`, a `destroy` and a transfer are `Discarded`.
@@ -216,6 +221,8 @@ impl OutboxState {
                 }
                 self.tell_transfer(op_id, &OutboxOutcome::Unconfirmed, false, fx);
                 self.give_outcome(op_id, &OutboxOutcome::Unconfirmed, fx);
+                // The batch of a consented repeat replaced the key: the next cycle starts without consent.
+                if let Some(cycle_id) = self.ops.get(&op_id).filter(|operation| operation.consented).map(|operation| operation.cycle_id + 1) { self.open_cycle(op_id, cycle_id, false); }
             }
             (CommitKind::ClearMark, Stage::MarkingRetry) => {
                 let mut transfer_ids = Vec::new();

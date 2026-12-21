@@ -15,6 +15,7 @@ pub(crate) enum OperationEvent {
     Fail(OperationStatus),
     Retry,
     Consent,
+    ReplaceConsented,
     Close(OperationStatus),
 }
 
@@ -69,7 +70,7 @@ impl OperationFlow {
     fn sending(event: &OperationEvent) -> Outcome<State> {
         match event {
             OperationEvent::Attempt => Transition(State::sending()),
-            OperationEvent::Requeue => Transition(State::idle()),
+            OperationEvent::Requeue | OperationEvent::ReplaceConsented => Transition(State::idle()),
             _ => Super,
         }
     }

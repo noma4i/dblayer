@@ -78,6 +78,17 @@ pub(super) fn apply_transitions(
                 result.operations.insert(*seq);
                 wrote = true;
             }
+            OperationTransition::ReplaceConsented { seq, cycle_id } => {
+                let refused = || StoreError::Constraint(format!("the operation {seq} has no consented repeat to replace in this cycle"));
+                let key = crate::store::operation::client_mutation_id(connection, *seq)?;
+                crate::store::operation::read_value(connection, *seq, "receipt")?.filter(|frozen| frozen["receipt"]["repeat"] == true && frozen["receipt"]["id"] == key.as_str()).ok_or_else(refused)?;
+                synced.extend(op_keys_of(connection, *seq)?);
+                let written = connection.execute(&format!(include_str!("../sql/apply_transitions/replace_consented_operation.sql"), operation_guard(OperationEvent::ReplaceConsented)?), params![seq, cycle_id, now_ms])?;
+                if written != 1 { return Err(refused()); }
+                write_value(connection, *seq, "receipt", None)?;
+                result.operations.insert(*seq);
+                wrote = true;
+            }
             OperationTransition::Retry { seq } => {
                 synced.extend(op_keys_of(connection, *seq)?);
                 let retried = connection.execute(

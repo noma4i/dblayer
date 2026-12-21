@@ -129,6 +129,8 @@ pub struct StoredOp {
     /// The `(table, key)` of the element of `restore_failed` this operation stands for.
     pub restore_element: Option<(String, String)>,
     pub removed_rows: Vec<(String, String, u64)>,
+    /// The kept receipt says the user allowed the repeat of this cycle.
+    pub consented: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -452,6 +454,8 @@ pub struct QueuedOperation {
     pub rows_pending: bool,
     /// The temp ids of the body the operation waits for, read when it is queued and when a swap or the send rewrites the body.
     pub body_temps: Result<Vec<String>, String>,
+    /// The user allowed the repeat of the current cycle: it never expires, and `unknown` replaces the key.
+    pub consented: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

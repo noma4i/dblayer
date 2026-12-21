@@ -333,7 +333,7 @@ impl OutboxState {
 
     pub(super) fn expired(&self, now: u64, op_id: OpId) -> bool {
         let Some(operation) = self.ops.get(&op_id) else { return false };
-        operation.attempts <= 1 && operation.sends == 0 && !operation.pending_owned && operation.op.expires_after.is_some_and(|after| u128::from(now.saturating_sub(operation.created_at)) > after.as_millis())
+        !operation.consented && operation.attempts <= 1 && operation.sends == 0 && !operation.pending_owned && operation.op.expires_after.is_some_and(|after| u128::from(now.saturating_sub(operation.created_at)) > after.as_millis())
     }
 
     /// The Queued operations in `seq` order: each one goes out while a slot is free or ends `Rejected{Expired}`.
@@ -394,6 +394,7 @@ impl OutboxState {
                 restore_element: None,
                 rows_pending: false,
                 body_temps: Ok(Vec::new()),
+                consented: false,
             },
         );
         if let Some(operation) = self.ops.get_mut(&op_id) {
@@ -462,7 +463,7 @@ impl OutboxState {
                 .chain(((operation.pending_owned || operation.pair_in_flight) && operation.stage == Stage::RollingBack(Why::Discarded)).then_some(StoreOp::ReleasePendingOwner { request_id: operation.request_id }))
                 .collect(),
             CommitKind::ErrorMark => vec![StoreOp::MarkError { op_id, error: Some(operation.error.clone().unwrap_or_else(|| "refused".into())) }, StoreOp::RemoveAnswer { request_id: operation.request_id }],
-            CommitKind::Unconfirmed => vec![StoreOp::MarkUnconfirmed { op_id }, StoreOp::RemoveAnswer { request_id: operation.request_id }],
+            CommitKind::Unconfirmed => vec![if operation.consented { StoreOp::ReplaceConsented { op_id, cycle_id: operation.cycle_id } } else { StoreOp::MarkUnconfirmed { op_id } }, StoreOp::RemoveAnswer { request_id: operation.request_id }],
             CommitKind::ClearMark => std::iter::once(StoreOp::MarkError { op_id, error: None }).chain(std::iter::once(attempt)).chain(operation.retry_uploads.iter().cloned().map(|row| StoreOp::Upload { row, kind: crate::owners::store::UploadKind::Retrying })).collect(),
             CommitKind::Requeue => vec![StoreOp::Requeue { op_id }],
             CommitKind::Cause => vec![StoreOp::Cause { op_id, cause: operation.cause }],

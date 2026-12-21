@@ -225,6 +225,8 @@ pub enum StoreOp {
     MarkUnconfirmed { op_id: u64 },
     /// The user allows one repeat of an unconfirmed operation under its `key`: it opens the cycle `cycle_id`.
     Consent { op_id: u64, key: String, cycle_id: u64 },
+    /// The consented repeat of the cycle `cycle_id` ended unknown: the same operation takes a new key and the next cycle, without consent.
+    ReplaceConsented { op_id: u64, cycle_id: u64 },
     /// Rows of the server answer of `model`.
     Rows { model: String, rows: Vec<RowValue> },
     /// Rows of a local model (`set_local`, `set_ephemeral`, `attach`, `detach`).

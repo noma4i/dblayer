@@ -41,9 +41,10 @@ impl OutboxState {
             self.waiting.insert(op_id, (item, pending_lost));
             return;
         }
-        let StoredOp { answered, op, created_at, status, pending, attempts, cycle_id, cause, .. } = item;
+        let StoredOp { answered, op, created_at, status, pending, attempts, cycle_id, cause, consented, .. } = item;
         self.add_operation(op_id, op, Stage::Queued, created_at);
         if let Some(operation) = self.ops.get_mut(&op_id) {
+            operation.consented = consented;
             operation.attempts = attempts;
             operation.cause = cause;
             operation.cause_stored = cause;
