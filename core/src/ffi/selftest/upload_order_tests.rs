@@ -2,6 +2,8 @@ use super::rig_tests::bound;
 use super::upload_batch_shift_tests::{blob, items, ASSETS, OPERATIONS};
 use super::upload_stand::{clip, OpenOrder, Stand, CREATE_MOMENT};
 use crate::ffi::upload_wire::WireUploadBatch;
+use crate::ffi::{NetworkKind, NetworkPath};
+use crate::transport::NetworkPurpose;
 use crate::owners::write::upload::MEBIBYTE;
 use crate::test_wait::settled;
 
@@ -23,6 +25,13 @@ async fn a_saved_step_goes_out_once(order: OpenOrder) {
     stand.script.data("CreateAssets", ASSETS);
     let reopened = stand.open_ordered(Some(&path), &OPERATIONS, None, order).await;
     settled(&reopened, &format!("{order:?}: the batch reaches CreateAssets"), || stand.script.count("CreateAssets") == 1).await;
+    for operation in ["CreateBlob", "CreateAssets"] {
+        let purposes = stand.script.purposes(operation);
+        assert!(!purposes.is_empty() && purposes.iter().all(|purpose| *purpose == NetworkPurpose::Transfer), "{order:?}: {operation} goes out as Transfer, got {purposes:?}");
+    }
+    reopened.online_sink().unwrap().set_access_path(NetworkPath { online: true, kind: NetworkKind::Wifi, network: 1 }, true);
+    bound(crate::ffi::settled(&reopened)).await.unwrap();
+    assert_eq!(stand.script.count("CreateAssets"), 1, "{order:?}: the unblock sends no second CreateAssets");
 
     let pairs = stand.script.pairs("CreateBlob", "1.jpg");
     assert_eq!(pairs.len(), 2, "{order:?}: the saved step goes out once more, calls {:?}", stand.script.names());
@@ -56,6 +65,7 @@ async fn an_orphan_abort_goes_out_once(order: OpenOrder) {
     abort.entered().await;
     abort.release();
     bound(crate::ffi::settled(&reopened)).await.unwrap();
+    assert_eq!(stand.script.purposes("AbortMultipart"), vec![NetworkPurpose::Transfer], "{order:?}: the abort goes out as Transfer");
     assert_eq!(stand.script.count("AbortMultipart"), 1, "{order:?}: the abort goes out once, calls {:?}", stand.script.names());
     reopened.close_now();
 }

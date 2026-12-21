@@ -293,10 +293,11 @@ pub(super) enum OpenOrder {
     OnlineFirst,
     RegisterFirst,
     OnlineBetweenRegisterAndSession,
+    BlockedFirst,
 }
 
 impl OpenOrder {
-    pub(super) const ALL: [OpenOrder; 3] = [Self::OnlineFirst, Self::RegisterFirst, Self::OnlineBetweenRegisterAndSession];
+    pub(super) const ALL: [OpenOrder; 4] = [Self::OnlineFirst, Self::RegisterFirst, Self::OnlineBetweenRegisterAndSession, Self::BlockedFirst];
 }
 
 pub(super) struct Stand {
@@ -399,6 +400,12 @@ impl Stand {
             OpenOrder::OnlineFirst => { database.set_online(true).await.unwrap(); register().await.unwrap(); session().await; }
             OpenOrder::RegisterFirst => { register().await.unwrap(); session().await; database.set_online(true).await.unwrap(); }
             OpenOrder::OnlineBetweenRegisterAndSession => { register().await.unwrap(); database.set_online(true).await.unwrap(); session().await; }
+            OpenOrder::BlockedFirst => {
+                database.online_sink().unwrap().set_access_path(crate::ffi::NetworkPath { online: true, kind: crate::ffi::NetworkKind::Wifi, network: 1 }, false);
+                super::rig_tests::bound(crate::ffi::owners_drained(&database)).await.unwrap();
+                register().await.unwrap();
+                session().await;
+            }
         }
         database
     }
