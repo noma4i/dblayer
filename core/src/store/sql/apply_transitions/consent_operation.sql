@@ -1,0 +1,1 @@
+UPDATE op SET status = 'pending', cycle_id = ?3, attempts = 0, error_kind = NULL, error_message = NULL, cause_kind = NULL, cause_limit = NULL, since = ?4 WHERE seq = ?1 AND client_mutation_id = ?2 AND cycle_id = ?3 - 1 AND {}

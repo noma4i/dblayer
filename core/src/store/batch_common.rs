@@ -57,6 +57,11 @@ pub(super) fn apply_common(writer: &mut RowWrite<'_>, op: &StoreOp, index: usize
             let seq = i64::try_from(*op_id).map_err(|_| StoreError::Constraint("operation id is too large".into()))?;
             results.push(writer.transitions(vec![crate::store::OperationTransition::Unconfirmed { seq }])?);
         }
+        StoreOp::Consent { op_id, key, cycle_id } => {
+            let seq = i64::try_from(*op_id).map_err(|_| StoreError::Constraint("operation id is too large".into()))?;
+            let cycle_id = i64::try_from(*cycle_id).map_err(|_| StoreError::Constraint("cycle id is too large".into()))?;
+            results.push(writer.transitions(vec![crate::store::OperationTransition::Consent { seq, key: key.clone(), cycle_id }])?);
+        }
         StoreOp::Attempt { op_id, attempts, cycle_id, cause } => {
             let seq = i64::try_from(*op_id).map_err(|_| StoreError::Constraint("operation id is too large".into()))?;
             let cycle_id = i64::try_from(*cycle_id).map_err(|_| StoreError::Constraint("cycle id is too large".into()))?;

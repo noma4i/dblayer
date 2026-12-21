@@ -14,6 +14,7 @@ pub(crate) enum OperationEvent {
     Requeue,
     Fail(OperationStatus),
     Retry,
+    Consent,
     Close(OperationStatus),
 }
 
@@ -83,8 +84,11 @@ impl OperationFlow {
     }
 
     #[state(superstate = "open")]
-    fn unconfirmed() -> Outcome<State> {
-        Super
+    fn unconfirmed(event: &OperationEvent) -> Outcome<State> {
+        match event {
+            OperationEvent::Consent => Transition(State::idle()),
+            _ => Super,
+        }
     }
 
     #[state]

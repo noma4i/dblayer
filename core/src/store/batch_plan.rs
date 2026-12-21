@@ -112,6 +112,7 @@ pub enum OperationTransition {
     Fail { seq: i64, status: OperationStatus, failure: OperationFailure },
     Unconfirmed { seq: i64 },
     Retry { seq: i64 },
+    Consent { seq: i64, key: String, cycle_id: i64 },
     Attempt { seq: i64, attempts: i64, cycle_id: i64, cause: Option<crate::value::sync::FailureKind> },
     Sending { seq: i64 },
     Requeue { seq: i64 },
