@@ -1,4 +1,4 @@
-//! Write receipts: a conflict answered with `receipt: none` renumbers the same logical write, at most 3 times in a row.
+//! Write receipts: a conflict answered with `none` renumbers the same write, at most 3 times in a row; `done` and `unknown` settle it.
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -9,6 +9,7 @@ use super::rig_tests::{bound, Switchable, World};
 use crate::ffi::{Config, Database, DbError, EncryptedHttp, EncryptedSessionOperation, FetchPorts, OnlineSink, OpenDatabase, OpenOptions, OpenPorts, PlatformObserver, TestClock};
 use crate::transport::encrypted::tests::bootstrap_tests::reply_with;
 use crate::transport::encrypted::tests::fake_server_tests::{decrypt_request, seal_response};
+use crate::transport::SessionCode;
 
 const WRITE: &str = "UnregisterDevice";
 
@@ -19,9 +20,12 @@ impl PlatformObserver for Online {
 }
 
 /// Announces receipts at bootstrap and refuses the first `conflicts` pairs of the write with a cursor 2 ahead of the pair.
+/// The refusal carries `receipt` and the envelope sequence `outer`.
 struct ConflictHttp {
     world: Arc<World>,
     conflicts: AtomicUsize,
+    receipt: &'static str,
+    outer: Option<i64>,
     sent: Mutex<Vec<Value>>,
 }
 
@@ -46,7 +50,9 @@ impl EncryptedHttp for ConflictHttp {
         let sequence = envelope["sequence"].as_i64().unwrap();
         let conflict = self.conflicts.try_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1)).is_ok();
         let answer = if conflict {
-            seal_response(&envelope, None, json!({"error": "SEQUENCE_CONFLICT", "serverSequence": sequence + 2, "receipt": "none"}))
+            let mut body = json!({"error": "SEQUENCE_CONFLICT", "serverSequence": sequence + 2, "receipt": self.receipt});
+            if self.receipt == "done" { body["receiptIds"] = json!([]); }
+            seal_response(&envelope, self.outer, body)
         } else {
             seal_response(&envelope, Some(sequence), json!({"data": {"unregisterDevice": {"ok": true}}}))
         };
@@ -55,8 +61,12 @@ impl EncryptedHttp for ConflictHttp {
 }
 
 async fn signed_in(conflicts: usize) -> (Arc<Database>, Arc<ConflictHttp>) {
+    answering(conflicts, "none", None).await
+}
+
+async fn answering(conflicts: usize, receipt: &'static str, outer: Option<i64>) -> (Arc<Database>, Arc<ConflictHttp>) {
     let world = World::new("server", "A", true);
-    let http = Arc::new(ConflictHttp { world: world.clone(), conflicts: conflicts.into(), sent: Default::default() });
+    let http = Arc::new(ConflictHttp { world: world.clone(), conflicts: conflicts.into(), receipt, outer, sent: Default::default() });
     let mut config = crate::transport::encrypted::tests::protocol_tests::config();
     config.endpoints.session_operations.insert("login_link".into(), EncryptedSessionOperation { path: "/api/auth/login_link".into(), class: crate::transport::EncryptedOperationClass::Authenticated });
     let clock = TestClock::new(1_000_000);
@@ -132,4 +142,45 @@ async fn the_fourth_conflict_in_a_row_stops_the_writes() {
     assert_eq!(sent(&http).len(), 4);
     bound(database.close_database()).await.unwrap();
     assert_eq!(sent(&http).len(), 4);
+}
+
+/// The settled write fails without data, and the next action starts after the server cursor of the conflict.
+async fn assert_settles(receipt: &'static str) {
+    let (database, http) = answering(1, receipt, None).await;
+    let settled = write(&database).await;
+    assert!(settled.is_err(), "{receipt}: {settled:?}");
+
+    let next = write(&database).await;
+    assert!(next.is_ok(), "{receipt}: {next:?}");
+    let pairs = sent(&http);
+    assert_eq!(pairs.len(), 2, "{receipt}");
+    assert_eq!(pairs[1]["sequence"].as_i64(), pairs[0]["sequence"].as_i64().map(|sequence| sequence + 3), "{receipt}");
+    let next_id = receipt_id(&pairs[1]);
+    assert_ne!(next_id, receipt_id(&pairs[0]), "{receipt}");
+    assert_eq!(pairs[1]["body"]["receipt"], json!({"id": next_id, "epoch": "server-a", "repeat": false}), "{receipt}");
+    bound(database.close_database()).await.unwrap();
+    assert_eq!(sent(&http).len(), 2, "{receipt}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_done_receipt_on_a_conflict_settles_the_write() {
+    assert_settles("done").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unknown_receipt_on_a_conflict_settles_the_write() {
+    assert_settles("unknown").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_negative_sequence_on_a_conflict_is_not_an_unspent_receipt() {
+    let (database, http) = answering(1, "none", Some(-1)).await;
+    let refused = write(&database).await;
+    assert!(matches!(refused, Err(DbError::Session { code: SessionCode::SequenceConflict, .. })), "{refused:?}");
+    assert_eq!(sent(&http).len(), 1);
+
+    let next = write(&database).await;
+    assert!(matches!(next, Err(DbError::Session { code: SessionCode::SequenceConflict, .. })), "{next:?}");
+    bound(database.close_database()).await.unwrap();
+    assert_eq!(sent(&http).len(), 1);
 }
