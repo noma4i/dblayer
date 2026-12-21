@@ -518,3 +518,27 @@ fn sess_uid_transfer_passes_unsent_ordinary_call() {
     let admitted: Vec<RefEffect> = take(&twin.log).iter().filter_map(effect_of).collect();
     assert!(matches!(&admitted[..], [RefEffect::SealProbe { pending, .. }] if pending.reply == Some(2) && pending.purpose == 0 && pending.sequence == 3), "the ordinary call is admitted once and the transfer does not repeat: {admitted:?}");
 }
+
+#[test]
+fn sess_uid_transfer_waits_for_numbered_call() {
+    let mut twin = calling();
+    let (rid, aid, stale) = (twin.rid(), twin.aid(), twin.response(1));
+    twin.det.post(twin.addr, EpochStamp::Control, SessionInput::Reading { physical: true, ordinary: false });
+    let owner = crate::transport::RequestOwner::Operation { seq: 9 };
+    let cancelled = twin.feed(Input::Mutate { author: OUTBOX_AUTHOR, owner: Some(owner), req_id: 11, epoch: EPOCH, path: OTP.into(), body: "{}".into(), purpose: 1 });
+    assert_eq!(cancelled, vec![RefEffect::HttpCancel { attempt_id: aid }], "only the old attempt is cancelled: {cancelled:?}");
+    twin.det.post(twin.addr, EpochStamp::Control, SessionInput::Reading { physical: true, ordinary: true });
+    let resent = twin.feed(stale);
+    let [RefEffect::HttpRequest { pending, attempt_id }] = resent.as_slice() else { panic!("{resent:?}") };
+    assert!(pending.request_id == rid && pending.sequence == 1 && pending.purpose == 0 && *attempt_id != aid, "the original pair is sent again by a fresh attempt: {resent:?}");
+    let current = twin.response(1);
+    let landing = twin.feed(current);
+    assert!(matches!(&landing[..], [RefEffect::CommitLanding { sequence: Some(1), .. }]), "the current attempt lands: {landing:?}");
+    let probe = twin.feed(committed());
+    let [RefEffect::SealProbe { seal_id, pending, .. }] = probe.as_slice() else { panic!("{probe:?}") };
+    assert!(pending.request_id == 11 && pending.sequence == 2 && pending.purpose == 1, "the transfer is admitted after the commit: {pending:?}");
+    let sealed = twin.feed(Input::Sealed { seal_id: *seal_id, size: 1 });
+    assert!(matches!(&sealed[..], [RefEffect::CommitPending { pending, .. }] if pending.request_id == 11 && pending.sequence == 2), "{sealed:?}");
+    let sent = twin.feed(committed());
+    assert!(matches!(&sent[..], [RefEffect::HttpRequest { pending, .. }] if pending.request_id == 11 && pending.purpose == 1), "exactly one transfer request: {sent:?}");
+}
