@@ -1,7 +1,7 @@
 import Foundation
 
 /// One step from the rows a reader holds to the next rows. It carries its own row value. A `rewrite` that settles the swap of a temporary id carries that `temporary` id.
-public enum ListEdit<Model: Sendable>: Sendable {
+@frozen public enum ListEdit<Model: Sendable>: Sendable {
   case rewrite(Int, Model, temporary: String?)
   case insert(Int, Model)
   case remove(Int, String)

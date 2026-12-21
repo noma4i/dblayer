@@ -2,7 +2,7 @@
 # check_consumers.sh <stage> --version <x.y.z> --maven <dir> --package-swift <file> [--lane ios|android]...
 # Runs the consumer test commands against a local package built from the stage, in parallel, each in a fresh worktree of the
 # consumer repository. The commands live in the consumer repository, this script only prepares the package and the trees.
-#   <stage>           release stage directory (DBlayerFFI.xcframework.zip, dblayer.swift, dblayer-gen-macos-universal)
+#   <stage>           release stage directory (DBlayer.xcframework.zip, dblayer-gen-macos-universal, SHA256SUMS)
 #   --maven <dir>     staged Maven directory com/noma4i/dblayer/<version> with the AAR, POM and module file
 #   --package-swift   the generated release Package.swift (the binary target is rewritten to the unzipped local framework)
 # Environment (no machine value is built in; an unset required variable is a clear error):
@@ -47,7 +47,9 @@ stage="$(cd "$stage" && pwd -P)"
 [ -d "$maven" ] || fail "--maven directory missing: $maven"
 maven="$(cd "$maven" && pwd -P)"
 [ -s "$package_swift" ] || fail "--package-swift file missing: $package_swift"
-for file in DBlayerFFI.xcframework.zip dblayer.swift dblayer-gen-macos-universal; do [ -s "$stage/$file" ] || fail "stage lacks $file"; done
+for file in DBlayer.xcframework.zip dblayer-gen-macos-universal SHA256SUMS; do [ -s "$stage/$file" ] || fail "stage lacks $file"; done
+for file in DBlayer.xcframework.zip dblayer-gen-macos-universal; do grep -Fq "  $file" "$stage/SHA256SUMS" || fail "SHA256SUMS does not cover $file"; done
+(cd "$stage" && shasum -a 256 -c SHA256SUMS > /dev/null 2>&1) || fail 'staged files differ from SHA256SUMS'
 for file in "dblayer-$version.aar" "dblayer-$version.pom" "dblayer-$version.module"; do [ -s "$maven/$file" ] || fail "Maven directory lacks $file"; done
 
 # Every missing input is listed at once.
@@ -81,12 +83,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Local package: unzipped framework, generated bindings, tracked sources of the future release, local Package.swift.
+# Local package: unzipped binary target, tracked sources of the future release, local Package.swift.
 package="$work/dblayer"
-mkdir -p "$package/swift/Sources"
-unzip -q "$stage/DBlayerFFI.xcframework.zip" -d "$package" || fail 'cannot unzip the staged XCFramework'
-git -C "$root" archive HEAD core gen bindgen Cargo.toml Cargo.lock swift/Sources | tar -x -C "$package" || fail 'cannot export the release sources'
-cp "$stage/dblayer.swift" "$package/swift/Sources/DBlayer/dblayer.swift"
+mkdir -p "$package"
+unzip -q "$stage/DBlayer.xcframework.zip" -d "$package" || fail 'cannot unzip the staged XCFramework'
+git -C "$root" archive HEAD core gen bindgen Cargo.toml Cargo.lock swift/Sources/DBlayerTesting | tar -x -C "$package" || fail 'cannot export the release sources'
 target_name="$(python3 -I - "$package_swift" "$package/Package.swift" <<'PY'
 import re, sys
 text = open(sys.argv[1]).read()
@@ -98,7 +99,7 @@ open(sys.argv[2], "w").write(text)
 print(match.group(2))
 PY
 )" || fail 'cannot rewrite the binary target of Package.swift'
-mv "$package/DBlayerFFI.xcframework" "$package/.unzipped-xcframework" && mv "$package/.unzipped-xcframework" "$package/$target_name.xcframework" || fail 'cannot name the XCFramework after its binary target'
+[ -d "$package/$target_name.xcframework" ] || fail "the archive has no XCFramework named after the binary target $target_name"
 : > "$package/.fetched-$version"
 
 new_tree() {

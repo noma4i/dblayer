@@ -1,4 +1,4 @@
-public enum CableCloseItem: Sendable {
+@frozen public enum CableCloseItem: Sendable {
   case ready
   case close(position: UInt64, event: CableClose)
   case lost(first: UInt64, last: UInt64)

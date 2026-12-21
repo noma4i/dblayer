@@ -23,7 +23,26 @@ pub fn swift(source: &str) -> Result<String, String> {
     let source = source.replace("fatalError(\"Cancellation not supported yet\")", "throw CancellationError()");
     let source = cancellable_calls(&source)?;
     let source = foreign_future_gate(&source)?;
-    swift_interrupted(&source)
+    frozen_enums(&swift_interrupted(&source)?)
+}
+
+fn frozen_enums(source: &str) -> Result<String, String> {
+    let mut output = String::new();
+    let mut lines = source.split_inclusive('\n').peekable();
+    let mut db_error = false;
+    while let Some(line) = lines.next() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let next = lines.peek().copied().unwrap_or_default();
+        let split = words == ["public"] && next.starts_with("enum ");
+        if split || matches!(words.as_slice(), ["public", "enum", ..] | ["public", "indirect", "enum", ..]) {
+            db_error |= split && next.starts_with("enum DbError: ");
+            output.push_str("@frozen ");
+        } else if (words.contains(&"public") && words.contains(&"enum")) || (words == ["public"] && next.split_whitespace().any(|word| word == "enum")) {
+            return Err(format!("unexpected public enum shape `{}`: the UniFFI template changed", line.trim()));
+        }
+        output.push_str(line);
+    }
+    if db_error { Ok(output) } else { Err("missing public Swift DbError: the UniFFI template changed".into()) }
 }
 
 fn swift_interrupted(source: &str) -> Result<String, String> {

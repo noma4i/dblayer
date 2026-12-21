@@ -2,12 +2,20 @@
 
 ## Unreleased
 
+### Changed
+
+- Ship the `DBlayer` Swift module as a binary XCFramework that SwiftPM downloads.
+
 ### Fixed
 
 - Cancel a single upload with an unsent final mutation, also during rate limits.
 - Keep new batch positions when a member leaves during another file's copy.
 - Withdraw direct session calls cancelled while a rate limit delays them.
 - Keep each cloud send result when another record in the batch fails.
+
+### Removed
+
+- Remove the generated Swift binding from release tags and downloads.
 
 ## 6.60.0 - 2026-12-21
 

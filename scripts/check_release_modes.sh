@@ -4,6 +4,7 @@ set -euo pipefail
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 python3 - "$root" "$@" <<'PY'
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import io
 import json
 import os
@@ -11,6 +12,7 @@ import signal
 signal.signal(signal.SIGINT, signal.SIG_DFL)
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -20,7 +22,10 @@ import zipfile
 source = Path(sys.argv[1])
 release_script = source / "scripts/release.sh"
 version = "1.2.3"
-attachments = ["DBlayerFFI.xcframework.zip", "dblayer.swift", "dblayer-android.zip", "dblayer-gen-macos-universal"]
+attachments = ["DBlayer.xcframework.zip", "dblayer-android.zip", "dblayer-gen-macos-universal"]
+binding_path = "swift/Sources/DBlayer/dblayer.swift"
+slices = ("macos-arm64_x86_64", "ios-arm64_x86_64-simulator", "ios-arm64")
+macos_binary = "DBlayer.xcframework/macos-arm64_x86_64/DBlayer.framework/DBlayer"
 real_git = shutil.which("git")
 pool = ThreadPoolExecutor(max_workers=8)
 
@@ -94,6 +99,26 @@ printf binary > swift/DBlayerFFI.xcframework/ios-arm64/libdblayer.a
 mkdir -p kotlin/src/main/jniLibs/{arm64-v8a,armeabi-v7a,x86_64,x86} kotlin/src/main/kotlin/com/noma4i/dblayer
 for abi in arm64-v8a armeabi-v7a x86_64 x86; do printf so > "kotlin/src/main/jniLibs/$abi/libdblayer.so"; done
 printf bindings > kotlin/src/main/kotlin/com/noma4i/dblayer/dblayer.kt
+""")
+    (repo / "scripts/build_swift_binary.sh").write_text("""#!/bin/bash
+set -eu
+echo "build_swift_binary $*" >> "$TEST_EVENTS"
+[ -s "$1/DBlayerFFI.xcframework/Info.plist" ] && [ -s "$1/Sources/DBlayer/dblayer.swift" ]
+[ ! -e "$2" ]
+for slice in macos-arm64_x86_64 ios-arm64_x86_64-simulator ios-arm64; do
+  framework="$2/DBlayer.xcframework/$slice/DBlayer.framework"
+  mkdir -p "$framework"
+  case "$slice" in
+    macos-*)
+      mkdir -p "$framework/Versions/A"
+      printf binary > "$framework/Versions/A/DBlayer"
+      ln -s A "$framework/Versions/Current"
+      ln -s Versions/Current/DBlayer "$framework/DBlayer" ;;
+    *) printf binary > "$framework/DBlayer" ;;
+  esac
+done
+printf info > "$2/DBlayer.xcframework/Info.plist"
+[ -z "${STUB_RAW_SWIFT:-}" ] || printf source > "$2/DBlayer.xcframework/dblayer.swift"
 """)
     for path in (repo / "scripts/build_ios.sh", repo / "scripts/build_kotlin.sh"):
         path.chmod(0o755)
@@ -201,10 +226,10 @@ import os, pathlib, shutil, sys
 a=sys.argv[1:]; root=pathlib.Path(os.environ["TEST_ROOT"]); stage=root/"target/release-1.2.3"
 with open(os.environ["TEST_EVENTS"],"a") as f: f.write("gh " + " ".join(a) + "\\n")
 if a[:2] == ["release", "view"] and "--json" not in a: sys.exit(1)
-if a[:2] == ["release", "view"]: print("\\n".join(["DBlayerFFI.xcframework.zip","dblayer.swift","dblayer-android.zip","dblayer-gen-macos-universal"]))
+if a[:2] == ["release", "view"]: print("\\n".join(["DBlayer.xcframework.zip","dblayer-android.zip","dblayer-gen-macos-universal"]))
 if a[:2] == ["release", "download"]:
  d=pathlib.Path(a[a.index("--dir")+1]); d.mkdir(exist_ok=True)
- for n in ("DBlayerFFI.xcframework.zip","dblayer.swift","dblayer-android.zip","dblayer-gen-macos-universal"): shutil.copy2(stage/n,d/n)
+ for n in ("DBlayer.xcframework.zip","dblayer-android.zip","dblayer-gen-macos-universal"): shutil.copy2(stage/n,d/n)
 ''',
     }
     for name, text in stubs.items():
@@ -248,7 +273,11 @@ with tempfile.TemporaryDirectory(prefix="dblayer-release-modes-") as directory:
         repo, env = fixture(base)
         run(["bash", "scripts/release.sh", version], repo, env, contains="Package.swift to be written:")
         stage = repo / "target/release-1.2.3"
-        assert sorted(path.name for path in stage.iterdir()) == sorted(attachments + ["SHA256SUMS", "SOURCE", "NOTES.md", "RECEIPT.json", "sequences.tsv", "maven"])
+        assert sorted(path.name for path in stage.iterdir()) == sorted(attachments + ["SHA256SUMS", "SOURCE", "APPLE_INPUTS", "NOTES.md", "RECEIPT.json", "sequences.tsv", "maven"])
+        with zipfile.ZipFile(stage / "DBlayer.xcframework.zip") as archive:
+            assert all(f"DBlayer.xcframework/{name}/DBlayer.framework/DBlayer" in archive.namelist() for name in slices), archive.namelist()
+            assert stat.S_ISLNK(archive.getinfo(macos_binary).external_attr >> 16), "the macOS framework lost its symlinks"
+            assert not any(name.endswith(".swift") for name in archive.namelist()), archive.namelist()
         assert (stage / "maven/com/noma4i/dblayer/1.2.3/dblayer-1.2.3-test-fixtures.aar").is_file()
         receipt = json.loads((stage / "RECEIPT.json").read_text())
         assert receipt["sequences"] == {"core": {"listed": 3, "passed": 3, "rc": "0"}, "swift": {"listed": 2, "passed": 2, "rc": "0"}, "kotlin": {"listed": 2, "passed": 2, "rc": "0"}}, receipt
@@ -259,13 +288,12 @@ with tempfile.TemporaryDirectory(prefix="dblayer-release-modes-") as directory:
         assert subprocess.check_output([real_git, "-C", str(repo), "log", "-1", "--format=%s"], text=True).strip() == f"Release {version}"
         dry_events = (base / "events").read_text().splitlines()
         assert not any(line.startswith("gh ") or line.startswith("git push ") for line in dry_events), dry_events
-        print("ok dry run stages four release files without publishing")
+        print("ok dry run stages three release files without publishing")
         (repo / "swift/Sources/DBlayer/dblayer.swift").write_bytes(b"dirty binding")
         source_head = subprocess.check_output([real_git, "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
         source_manifest = (repo / "Package.swift").read_bytes()
         run(["bash", "scripts/release.sh", version, "--publish"], repo, dict(env, STUB_BINDING="fresh binding"))
-        staged_binding = (stage / "dblayer.swift").read_bytes()
-        assert subprocess.check_output([real_git, "-C", str(repo), "show", f"{version}:swift/Sources/DBlayer/dblayer.swift"]) == staged_binding
+        assert not subprocess.check_output([real_git, "-C", str(repo), "log", "--all", "--format=%H", "--", binding_path], text=True).strip(), "a commit or tag carries the generated binding"
         assert (repo / "swift/Sources/DBlayer/dblayer.swift").read_bytes() == b"fresh binding"
         assert (repo / "Package.swift").read_bytes() != source_manifest
         assert not subprocess.check_output([real_git, "-C", str(repo), "ls-files", "--", "swift/Sources/DBlayer/dblayer.swift"], text=True).strip()
@@ -279,12 +307,14 @@ with tempfile.TemporaryDirectory(prefix="dblayer-release-modes-") as directory:
         assert (repo / "Package.swift").read_bytes() == subprocess.check_output([real_git, "-C", str(repo), "show", f"{version}:Package.swift"])
         print("ok publish creates one manifest commit on master and leaves the binding untracked")
         assert subprocess.check_output([real_git, "-C", str(repo), "rev-parse", f"{version}^"], text=True).strip() == source_head
-        assert subprocess.check_output([real_git, "-C", str(repo), "diff-tree", "--no-commit-id", "--name-only", "-r", version], text=True).splitlines() == ["Package.swift", "swift/Sources/DBlayer/dblayer.swift"]
+        assert subprocess.check_output([real_git, "-C", str(repo), "diff-tree", "--no-commit-id", "--name-only", "-r", version], text=True).splitlines() == ["Package.swift"]
         sums = [line.split("  ", 1)[1] for line in (stage / "SHA256SUMS").read_text().splitlines()]
         assert sorted(sums) == sorted(attachments), sums
         assert (stage / "NOTES.md").read_text() == "\n### Fixed\n- Release selftest.\n\n"
         first_package = subprocess.check_output([real_git, "-C", str(repo), "show", f"{version}:Package.swift"])
-        assert b"https://github.com/noma4i/dblayer/releases/download/1.2.3/DBlayerFFI.xcframework.zip" in first_package
+        assert b"https://github.com/noma4i/dblayer/releases/download/1.2.3/DBlayer.xcframework.zip" in first_package
+        assert b'.binaryTarget(\n      name: "DBlayer",' in first_package and b'path: "swift/Sources/DBlayerTesting"' in first_package, first_package
+        assert b"dblayerFFI" not in first_package and b'path: "swift/Sources/DBlayer"' not in first_package, first_package
         package_head = subprocess.check_output([real_git, "-C", str(repo), "rev-parse", version + "^{commit}"], text=True).strip()
         run(["bash", "scripts/release.sh", version, "--publish"], repo, env)
         assert subprocess.check_output([real_git, "-C", str(repo), "show", f"{version}:Package.swift"]) == first_package
@@ -305,7 +335,8 @@ with tempfile.TemporaryDirectory(prefix="dblayer-release-modes-") as directory:
         assert any(line.startswith("git -C ") and line.endswith("push -u origin maven") for line in events), events
         assert any(line.startswith("gh release create 1.2.3 ") and all(name in line for name in attachments) for line in events), events
         assert any(line.startswith("gh release download 1.2.3 ") for line in events), events
-        print("ok publish uses four checksummed files and repeat reuses the tagged package commit")
+        assert sum(line.startswith("build_swift_binary ") for line in events) == 1, "a reused stage rebuilt the Swift binary"
+        print("ok publish uses three checksummed files and repeat reuses the tagged package commit")
         print("ok release tag is a lightweight tag")
         subprocess.run([real_git, "-C", str(repo), "tag", "-d", version], check=True, capture_output=True)
         run(["bash", "scripts/release.sh", version, "--publish"], repo, env)
@@ -383,7 +414,7 @@ with tempfile.TemporaryDirectory(prefix="dblayer-release-modes-") as directory:
         incomplete, incomplete_env = fixture(base / "incomplete")
         stage = incomplete / "target/release-1.2.3"
         stage.mkdir(parents=True)
-        (stage / "DBlayerFFI.xcframework.zip").write_text("partial")
+        (stage / "DBlayer.xcframework.zip").write_text("partial")
         (stage / "SHA256SUMS").write_text("partial")
         (stage / "SOURCE").write_text(subprocess.check_output([real_git, "-C", str(incomplete), "rev-parse", "HEAD"], text=True))
         run(["bash", "scripts/release.sh", version], incomplete, incomplete_env, expected=1, contains="incomplete existing output")
@@ -578,7 +609,7 @@ with tempfile.TemporaryDirectory(prefix="dblayer-release-modes-") as directory:
 
         def swift_lane(name, results):
             root = base / name
-            for script in ("check_sequences.sh", "check_bounded.sh", "check_steps.sh"):
+            for script in ("check_sequences.sh", "check_bounded.sh", "check_steps.sh", "check_artifact_provenance.sh"):
                 (root / "scripts").mkdir(parents=True, exist_ok=True)
                 shutil.copy2(release_script.parent / script, root / "scripts" / script)
             (root / "core/src/ffi/selftest").mkdir(parents=True)
@@ -592,13 +623,16 @@ with tempfile.TemporaryDirectory(prefix="dblayer-release-modes-") as directory:
                 (root / "kotlin" / path).write_text(text)
             stage = root / "stage"
             stage.mkdir()
-            (stage / "dblayer.swift").write_text("bindings")
-            with zipfile.ZipFile(stage / "DBlayerFFI.xcframework.zip", "w") as archive:
-                archive.writestr("DBlayerFFI.xcframework/Info.plist", "info")
+            with zipfile.ZipFile(stage / "DBlayer.xcframework.zip", "w") as archive:
+                for slice_name in slices:
+                    archive.writestr(f"DBlayer.xcframework/{slice_name}/DBlayer.framework/DBlayer", "binary")
             with zipfile.ZipFile(stage / "dblayer-android.zip", "w") as archive:
                 archive.writestr("src/main/kotlin/com/noma4i/dblayer/dblayer.kt", "kt")
                 for abi in ("arm64-v8a", "armeabi-v7a", "x86_64", "x86"):
                     archive.writestr(f"src/main/jniLibs/{abi}/libdblayer.so", abi)
+            (stage / "dblayer-gen-macos-universal").write_text("generator")
+            (stage / "SHA256SUMS").write_text("".join(f"{hashlib.sha256((stage / n).read_bytes()).hexdigest()}  {n}\n" for n in attachments))
+            (stage / "APPLE_INPUTS").write_text(run(["bash", "scripts/check_artifact_provenance.sh", "--apple-inputs"], root, dict(os.environ)).stdout)
             bin_dir = root / "bin"
             bin_dir.mkdir()
             failure = '<failure message="x"/>'
@@ -620,27 +654,71 @@ with tempfile.TemporaryDirectory(prefix="dblayer-release-modes-") as directory:
         root, stage, env = swift_lane("swift-red", [("a", True), ("b", False)])
         run(["bash", "scripts/check_sequences.sh", str(stage), "--lane", "swift"], root, env, expected=1, contains="1 of 2 listed tests passed")
         print("ok the Swift lane counts passed tests from the xunit report and fails a failed one")
+        root, stage, env = swift_lane("swift-tree-changed", [("a", True)])
+        (root / binding_path).write_text("changed bindings")
+        run(["bash", "scripts/check_sequences.sh", str(stage), "--lane", "swift"], root, env, expected=1, contains="staged Swift binary was built from another tree")
+        root, stage, env = swift_lane("swift-tampered", [("a", True)])
+        with zipfile.ZipFile(stage / "DBlayer.xcframework.zip", "a") as archive:
+            archive.writestr("DBlayer.xcframework/extra", "tampered")
+        run(["bash", "scripts/check_sequences.sh", str(stage), "--lane", "swift"], root, env, expected=1, contains="differ from SHA256SUMS")
+        print("ok the sequence lanes refuse a tampered asset and a binary of another tree")
 
     def block_21():
         root = base / "consumers"
         for name in ("stage", "maven", "repo"):
             (root / name).mkdir(parents=True)
-        with zipfile.ZipFile(root / "stage/DBlayerFFI.xcframework.zip", "w") as archive:
-            archive.writestr("DBlayerFFI.xcframework/Info.plist", "info")
-        for name in ("dblayer.swift", "dblayer-gen-macos-universal"):
+        with zipfile.ZipFile(root / "stage/DBlayer.xcframework.zip", "w") as archive:
+            archive.writestr("DBlayer.xcframework/Info.plist", "info")
+        for name in ("dblayer-android.zip", "dblayer-gen-macos-universal"):
             (root / "stage" / name).write_text("x")
+        (root / "stage/SHA256SUMS").write_text("".join(f"{hashlib.sha256((root / 'stage' / n).read_bytes()).hexdigest()}  {n}\n" for n in attachments))
         for suffix in ("aar", "pom", "module"):
             (root / f"maven/dblayer-{version}.{suffix}").write_text("x")
         manifest = root / "Package.swift"
-        manifest.write_text(f'.binaryTarget(\n  name: "dblayerFFI",\n  url: "https://example.test/{version}/DBlayerFFI.xcframework.zip",\n  checksum: "abc"\n),\n')
+        manifest.write_text(f'.binaryTarget(\n  name: "DBlayer",\n  url: "https://example.test/{version}/DBlayer.xcframework.zip",\n  checksum: "abc"\n),\n')
         git_env = dict(os.environ, GIT_AUTHOR_NAME="n", GIT_AUTHOR_EMAIL="n@n", GIT_COMMITTER_NAME="n", GIT_COMMITTER_EMAIL="n@n")
         run([real_git, "init", "-q", "-b", "master", str(root / "repo")], root, git_env)
         run([real_git, "-C", str(root / "repo"), "commit", "-q", "--allow-empty", "-m", "i"], root, git_env)
-        check = 'test -d "$DBLAYER_PACKAGE/dblayerFFI.xcframework" && grep -q \'path: "dblayerFFI.xcframework"\' "$DBLAYER_PACKAGE/Package.swift"'
+        check = 'test -d "$DBLAYER_PACKAGE/DBlayer.xcframework" && grep -q \'path: "DBlayer.xcframework"\' "$DBLAYER_PACKAGE/Package.swift"'
         check += ' && test -f "$DBLAYER_PACKAGE/bindgen/Cargo.toml"'
+        check += ' && test -d "$DBLAYER_PACKAGE/swift/Sources/DBlayerTesting" && test ! -e "$DBLAYER_PACKAGE/swift/Sources/DBlayer"'
         env = dict(os.environ, CONSUMER_REPO=str(root / "repo"), CONSUMER_IOS_COMMAND=check, CONSUMER_WORK_ROOT=str(root))
         run(["bash", str(source / "scripts/check_consumers.sh"), str(root / "stage"), "--version", version, "--maven", str(root / "maven"), "--package-swift", str(manifest), "--lane", "ios"], root, env, contains="lane ios green")
         print("ok the app lanes get an XCFramework named after the binary target")
+        (root / "stage/DBlayer.xcframework.zip").write_bytes(b"tampered")
+        run(["bash", str(source / "scripts/check_consumers.sh"), str(root / "stage"), "--version", version, "--maven", str(root / "maven"), "--package-swift", str(manifest), "--lane", "ios"], root, env, expected=1, contains="differ from SHA256SUMS")
+        print("ok the app lanes refuse a tampered asset")
+
+    def block_25():
+        def refused(repo, env, events_file, text):
+            run(["bash", "scripts/release.sh", version, "--publish"], repo, env, expected=1, contains=text)
+            events = events_file.read_text().splitlines()
+            assert not any(line.startswith("gh ") or line.startswith("git push ") for line in events), events
+
+        raw, raw_env = fixture(base / "raw-swift")
+        refused(raw, dict(raw_env, STUB_RAW_SWIFT="1"), base / "raw-swift/events", "raw Swift")
+        assert_no_release(raw, raw_env, base / "raw-swift/events")
+        tampered, tampered_env = fixture(base / "tampered-asset")
+        run(["bash", "scripts/release.sh", version], tampered, tampered_env)
+        stage = tampered / "target/release-1.2.3"
+        sums = (stage / "SHA256SUMS").read_text()
+        (stage / "SHA256SUMS").write_text("".join(sums.splitlines(True)[1:]))
+        refused(tampered, tampered_env, base / "tampered-asset/events", "SHA256SUMS does not cover")
+        (stage / "SHA256SUMS").write_text(sums)
+        with open(stage / "DBlayer.xcframework.zip", "ab") as handle:
+            handle.write(b"tampered")
+        refused(tampered, tampered_env, base / "tampered-asset/events", "FAILED")
+        assert_no_release(tampered, tampered_env, base / "tampered-asset/events")
+        old, old_env = fixture(base / "binding-tag")
+        def out(*args, **kwargs):
+            return subprocess.check_output([real_git, "-C", str(old), *args], text=True, **kwargs).strip()
+        index = dict(os.environ, GIT_INDEX_FILE=str(base / "binding-tag/index"))
+        out("read-tree", "HEAD", env=index)
+        out("update-index", "--add", "--cacheinfo", f"100644,{out('hash-object', '-w', binding_path)},{binding_path}", env=index)
+        package = out("commit-tree", out("write-tree", env=index), "-p", "HEAD", "-m", f"Package release {version}")
+        out("tag", version, package)
+        refused(old, old_env, base / "binding-tag/events", "carries the generated Swift binding")
+        print("ok raw Swift, a tampered stage and a tag with the binding refuse publication")
 
     def reuse_fixture(name):
         repo, env = fixture(base / name, touch=boundary)
@@ -684,7 +762,7 @@ with tempfile.TemporaryDirectory(prefix="dblayer-release-modes-") as directory:
         assert len(checks) == 1 and checks[0].startswith("check_consumers ") and "--lane ios" in checks[0] and "--lane android" not in checks[0], checks
         print("ok changed iOS inputs run only the iOS consumer check")
 
-    available = (block_1, block_2, block_3, block_4, block_5, block_6, block_7, block_8, block_9, block_10, block_11, block_12, block_13, block_14, block_15, block_16, block_17, block_18, block_19, block_20, block_21, block_22, block_23, block_24)
+    available = (block_1, block_2, block_3, block_4, block_5, block_6, block_7, block_8, block_9, block_10, block_11, block_12, block_13, block_14, block_15, block_16, block_17, block_18, block_19, block_20, block_21, block_22, block_23, block_24, block_25)
     selected = set(sys.argv[2:])
     assert selected <= {block.__name__ for block in available}, selected
     with ThreadPoolExecutor(max_workers=6) as blocks:

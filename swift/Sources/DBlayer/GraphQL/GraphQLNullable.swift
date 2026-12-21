@@ -1,4 +1,4 @@
-public enum GraphQLNullable<Wrapped: Encodable & Sendable & Equatable>: Sendable, Equatable {
+@frozen public enum GraphQLNullable<Wrapped: Encodable & Sendable & Equatable>: Sendable, Equatable {
   case omitted
   case null
   indirect case value(Wrapped)

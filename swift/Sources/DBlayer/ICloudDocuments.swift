@@ -2,7 +2,7 @@ import Foundation
 import Darwin
 
 public struct ICloudDocuments: Sendable {
-  public enum Error: Swift.Error {
+  @frozen public enum Error: Swift.Error {
     case unavailable
     case accountChanged
     case invalidName

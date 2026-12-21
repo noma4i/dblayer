@@ -191,7 +191,7 @@ public struct ModelEvent<Model: DBModel>: Sendable {
   public let after: Model?
 }
 
-public enum ModelEventItem<Model: DBModel>: Sendable {
+@frozen public enum ModelEventItem<Model: DBModel>: Sendable {
   /// The source of the events is open: every event after this item reaches the stream.
   case ready
   case event(ModelEvent<Model>)

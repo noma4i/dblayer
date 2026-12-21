@@ -4,7 +4,7 @@ const GATE_TEMPLATE: &str = "    let task = Task {\n    }\n    let handle = foo(
 
 fn swift_template() -> String {
     let calls = "    uniffi_dblayer_fn_method_database_session_call(\n        pollFunc: ffi_dblayer_rust_future_poll_rust_buffer,\n    uniffi_dblayer_fn_func_fetch_server_config(\n        pollFunc: ffi_dblayer_rust_future_poll_rust_buffer,\n";
-    format!("head\nfileprivate func uniffiRustCallAsync<F, T>(\n    old\n// Callback handlers for an async calls.\n{calls}fatalError(\"Cancellation not supported yet\")\n{GATE_TEMPLATE}{GATE_TEMPLATE}enum DbError: Error {{\n    case Interrupted(detail: String, discardReason: DiscardReason?\n    )\n        String(reflecting: self)\n}}\n#if compiler(>=6)\n")
+    format!("head\nfileprivate func uniffiRustCallAsync<F, T>(\n    old\n// Callback handlers for an async calls.\n{calls}fatalError(\"Cancellation not supported yet\")\n{GATE_TEMPLATE}{GATE_TEMPLATE}public enum Plain {{\n}}\npublic indirect enum Tree {{\n}}\nprivate enum Hidden {{\n}}\npublic \nenum DbError: Error {{\n    case Interrupted(detail: String, discardReason: DiscardReason?\n    )\n        String(reflecting: self)\n}}\n#if compiler(>=6)\n")
 }
 
 fn kotlin_template(methods: usize) -> String {
@@ -39,6 +39,15 @@ fn bridge_prop_generated_swift_gate_and_runtime_come_from_the_generator() {
     assert_eq!(count_lines(&patched, "final class RustFutureHandle: @unchecked Sendable {"), 1);
     assert_eq!(patched.matches("cancelFunc: ffi_dblayer_rust_future_cancel_rust_buffer").count(), 2);
     assert!(patched.contains("throw CancellationError()"));
+    assert_eq!(count_lines(&patched, "@frozen public enum Plain {"), 1);
+    assert_eq!(count_lines(&patched, "@frozen public indirect enum Tree {"), 1);
+    assert_eq!(count_lines(&patched, "private enum Hidden {"), 1);
+    assert_eq!(patched.matches("\n@frozen public \nenum DbError: Error {\n").count(), 1);
+    assert_eq!(patched.matches("@frozen").count(), 3);
+    for (shape, drifted) in [("public enum Plain", "public final enum Plain"), ("public \nenum DbError", "enum DbError"), ("public indirect enum Tree", "public \nindirect enum Tree")] {
+        let drifted = swift_template().replacen(shape, drifted, 1);
+        assert!(swift(&drifted).unwrap_err().contains("the UniFFI template changed"), "{shape}");
+    }
 }
 
 #[test]

@@ -1,6 +1,6 @@
 import Foundation
 
-public enum UnionTypenameKey: String, CodingKey { case typename = "__typename" }
+@frozen public enum UnionTypenameKey: String, CodingKey { case typename = "__typename" }
 
 extension JSONValue {
   public static func tagged<T: Encodable>(_ typename: String, _ value: T) throws -> JSONValue {

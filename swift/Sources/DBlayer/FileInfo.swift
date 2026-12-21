@@ -24,6 +24,6 @@ public struct FileInfo: Codable, Sendable, Hashable {
   }
 }
 
-public enum NoFiles: String, Sendable {
+@frozen public enum NoFiles: String, Sendable {
   case none
 }

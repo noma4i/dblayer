@@ -1,11 +1,11 @@
 import Foundation
 
 public struct ICloudDocument: Sendable, Equatable {
-  public enum DownloadStatus: Sendable, Equatable {
+  @frozen public enum DownloadStatus: Sendable, Equatable {
     case unknown, notDownloaded, downloading, downloaded, current, failed
   }
 
-  public enum UploadStatus: Sendable, Equatable {
+  @frozen public enum UploadStatus: Sendable, Equatable {
     case unknown, notUploaded, uploading, uploaded, failed
   }
 

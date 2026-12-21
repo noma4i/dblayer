@@ -60,7 +60,7 @@ extension Database {
 }
 
 /// One delivery of a stream of rows with its rows decoded: the platform value that `ListProjection` mirrors.
-public enum ListDelivery<Model: DBModel>: Sendable {
+@frozen public enum ListDelivery<Model: DBModel>: Sendable {
   case snapshot(revision: Int64, rows: [Model], edits: [ListEdit<Model>], state: ReadState)
   case delta(base: Int64, revision: Int64, edits: [ListEdit<Model>], state: ReadState)
   case state(revision: Int64, state: ReadState)
@@ -277,7 +277,7 @@ public struct EventStream<Model: DBModel>: AsyncSequence, Sendable {
   public func makeAsyncIterator() -> AsyncIterator { AsyncIterator(inner: stream.makeAsyncIterator()) }
 }
 
-public enum ChangeItem: Sendable, Equatable {
+@frozen public enum ChangeItem: Sendable, Equatable {
   case ready
   case changed(revision: Int64, rows: [ChangedRow])
   case ended(EndCause)
@@ -307,7 +307,7 @@ public struct ChangeStream: AsyncSequence, Sendable {
 }
 
 /// One item of the status of a transfer: a change, or the end of the stream with the cause of the core.
-public enum TransferItem: Sendable, Equatable {
+@frozen public enum TransferItem: Sendable, Equatable {
   case progress(revision: Int64, info: UploadInfo)
   case ended(EndCause)
 }
@@ -336,7 +336,7 @@ public struct UploadStatusStream: AsyncSequence, Sendable {
 }
 
 /// One item of the queue of operations: the whole queue, or the end of the stream with the cause of the core.
-public enum OperationQueueItem: Sendable {
+@frozen public enum OperationQueueItem: Sendable {
   case queue(revision: Int64, items: [OperationInfo])
   case ended(EndCause)
 }

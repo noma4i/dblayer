@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# C8: the generated bindings are changed only by the repository generator, no hand file owns ABI state next to them, and a committed dblayer.swift equals the generation of the current core (--bindings <fresh> <committed>).
+# C8: the generated bindings are changed only by the repository generator, no hand file owns ABI state next to them, and Git never tracks the generated dblayer.swift.
+# --apple-inputs lists the hashes of the built tree files that the release compiles into the Swift binary.
 set -uo pipefail
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 name="check_artifact_provenance.sh"
@@ -19,13 +20,14 @@ check() {
     fi
   done
   [ -f "$tree/bindgen/src/patch/mod.rs" ] || { echo "$name: bindgen/src/patch/mod.rs is missing" >&2; failed=1; }
+  local tracked
+  tracked="$(git -C "$tree" ls-files -- swift/Sources/DBlayer/dblayer.swift)" || { echo "$name: git cannot list tracked files" >&2; return 1; }
+  [ -z "$tracked" ] || { echo "$name: the generated dblayer.swift is tracked by Git" >&2; failed=1; }
   return "$failed"
 }
 
-same_bindings() {
-  local fresh="$1" committed="$2"
-  [ -f "$fresh" ] && [ -f "$committed" ] || { echo "$name: a bindings file is missing: $fresh $committed" >&2; return 1; }
-  [ "$(shasum -a 256 < "$fresh")" = "$(shasum -a 256 < "$committed")" ] || { echo "$name: the committed dblayer.swift differs from the generation of the current core" >&2; return 1; }
+apple_inputs() {
+  (cd "$root/swift" && find DBlayerFFI.xcframework Sources/DBlayer -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256)
 }
 
 selftest() {
@@ -34,6 +36,7 @@ selftest() {
   trap '[ -n "${dir:-}" ] && command rm -rf "$dir"' EXIT
   mkdir -p "$dir/scripts" "$dir/bindgen/src/patch"
   : > "$dir/bindgen/src/patch/mod.rs"
+  git -C "$dir" init -q || exit 1
   printf 'cargo build\n' > "$dir/scripts/build_ios.sh"
   printf 'bindgen generate\n' > "$dir/scripts/generate_kotlin_bindings.sh"
   check "$dir" 2> /dev/null || { echo "$name: selftest: a clean tree failed" >&2; exit 1; }
@@ -43,16 +46,17 @@ selftest() {
   mkdir -p "$dir/swift/Sources/DBlayer"
   : > "$dir/swift/Sources/DBlayer/RustFutureHandle.swift"
   check "$dir" 2> /dev/null && { echo "$name: selftest: a hand ABI file passed" >&2; exit 1; }
-  printf 'let a = 1\n' > "$dir/fresh.swift"
-  cp "$dir/fresh.swift" "$dir/committed.swift"
-  same_bindings "$dir/fresh.swift" "$dir/committed.swift" 2> /dev/null || { echo "$name: selftest: equal bindings failed" >&2; exit 1; }
-  printf 'let a = 2\n' > "$dir/committed.swift"
-  same_bindings "$dir/fresh.swift" "$dir/committed.swift" 2> /dev/null && { echo "$name: selftest: stale committed bindings passed" >&2; exit 1; }
+  command rm "$dir/swift/Sources/DBlayer/RustFutureHandle.swift"
+  : > "$dir/swift/Sources/DBlayer/dblayer.swift"
+  check "$dir" 2> /dev/null || { echo "$name: selftest: an untracked generated binding failed" >&2; exit 1; }
+  git -C "$dir" add swift/Sources/DBlayer/dblayer.swift || exit 1
+  check "$dir" 2> /dev/null && { echo "$name: selftest: a tracked generated binding passed" >&2; exit 1; }
   echo "$name: selftest ok"
 }
 
 case "${1:-}" in
   --selftest) selftest ;;
-  --bindings) same_bindings "${2:?--bindings needs the freshly generated dblayer.swift}" "${3:?--bindings needs the committed dblayer.swift}" ;;
-  *) check "$root" ;;
+  --apple-inputs) apple_inputs ;;
+  "") check "$root" ;;
+  *) echo "$name: unknown argument: $1" >&2; exit 2 ;;
 esac

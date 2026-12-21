@@ -6,7 +6,7 @@ Interrupted errors carry an optional `discardReason`. Update Swift pattern match
 
 ## 1. Update the build
 
-1. Take the generator and the binding files of the same release (`dblayer-gen`, `DBlayerFFI.xcframework.zip`, `dblayer.swift`, `dblayer-android.zip`). See [getting started](getting-started.md#use-a-release).
+1. Take the generator and the library of the same release. For Swift, update the SwiftPM package version. SwiftPM downloads `DBlayer.xcframework.zip`. Remove any hand-copied `dblayer.swift` or XCFramework. For Android, update the Maven version or use `dblayer-android.zip`. Run `dblayer-gen-macos-universal` as `dblayer-gen`. See [getting started](getting-started.md#use-a-release).
 2. Regenerate the Swift and Kotlin models. A generated `DBModel` has `rowRevision` (the revision of the store the row was read at) and `estimatedBytes` (the bytes the core estimates the row holds). Models from an older generator do not compile.
 3. On Android, pass `uploadNotification = UploadNotification(title, text, smallIcon)` to `DBlayer.open`. On Android below API 34 the manifest needs the `FOREGROUND_SERVICE_DATA_SYNC` permission, else `open` fails with `Config`. See [files](files.md#android-background-transfer).
 

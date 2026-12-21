@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # plan: per lane run|reuse from sha256 of the real lane inputs against earlier green receipts; write: RECEIPT.json from the ran rows and the reused records.
-import argparse, hashlib, json, os, re, subprocess, sys, tempfile, zipfile
+import argparse, hashlib, json, os, re, stat, subprocess, sys, tempfile, zipfile
 from pathlib import Path
 
 SEQ = ["core", "swift", "kotlin"]
@@ -8,7 +8,8 @@ APP = ["ios", "android"]
 NATIVE = ["core/src", "core/Cargo.toml", "core/uniffi.toml", "gen", "bindgen", "fixtures", "Cargo.toml", "Cargo.lock", ".cargo", "rust-toolchain.toml", "rust-toolchain", "scripts/native_source_hash.sh"]
 CHECKS = ["scripts/check_sequences.sh", "scripts/check_bounded.sh", "scripts/check_steps.sh"]
 KOTLIN_BUILD = ["scripts/build_kotlin.sh", "scripts/build_bindgen.sh", "scripts/generate_kotlin_bindings.sh", "scripts/gen_fixtures.sh"]
-ARTIFACTS = {"DBlayerFFI.xcframework.zip", "dblayer.swift", "dblayer-android.zip", "dblayer-gen-macos-universal"}
+ARTIFACTS = {"DBlayer.xcframework.zip", "dblayer-android.zip", "dblayer-gen-macos-universal"}
+SWIFT_BUILD = "scripts/build_swift_binary.sh"
 SCHEMA = 1
 SCANNED_STAGES = 3
 
@@ -41,7 +42,8 @@ def zip_sha(path):
         for info in archive.infolist():
             if not info.is_dir():
                 with archive.open(info) as handle:
-                    members[info.filename] = stream(handle)
+                    kind = "link" if stat.S_ISLNK(info.external_attr >> 16) else "file"
+                    members[info.filename] = [kind, stream(handle)]
     return sha(json.dumps(members, sort_keys=True))
 
 
@@ -95,19 +97,19 @@ def lane_parts(c, lane):
     if lane == "core":
         parts.update(objects(c.root, c.commit, NATIVE))
     elif lane == "swift":
-        parts.update(objects(c.root, c.commit, ["swift"]))
-        parts.update(xcframework=zipped("DBlayerFFI.xcframework.zip"), binding=single("dblayer.swift"))
+        parts.update(objects(c.root, c.commit, ["swift", SWIFT_BUILD]))
+        parts["xcframework"] = zipped("DBlayer.xcframework.zip")
     elif lane == "kotlin":
         parts.update(objects(c.root, c.commit, ["kotlin", *NATIVE, *KOTLIN_BUILD]))
         parts["android"] = zipped("dblayer-android.zip")
     else:
         key = lane.upper()
-        parts.update(objects(c.root, c.commit, ["scripts/check_consumers.sh", *(["swift/Sources"] if lane == "ios" else [])]))
+        parts.update(objects(c.root, c.commit, ["scripts/check_consumers.sh", *(["swift/Sources", SWIFT_BUILD] if lane == "ios" else [])]))
         parts["generator"] = single("dblayer-gen-macos-universal")
         if lane == "ios":
             package = c.package_swift and Path(c.package_swift)
             text = package.read_text() if package and package.is_file() else None
-            parts.update(xcframework=zipped("DBlayerFFI.xcframework.zip"), binding=single("dblayer.swift"))
+            parts["xcframework"] = zipped("DBlayer.xcframework.zip")
             parts["package"] = text and sha(re.sub(r'(url|checksum): "[^"]*"', r'\1: ""', text))
         else:
             parts["maven"] = c.maven and c.maven.is_dir() and sha(json.dumps(tree_sha(c.maven), sort_keys=True))

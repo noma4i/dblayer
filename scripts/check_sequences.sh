@@ -24,7 +24,7 @@ done
 [ -s "$manifest" ] || fail "sequence manifest missing: $manifest (the selftest sequences must be on this branch)"
 [ -d "$stage" ] || fail "stage missing: $stage"
 stage="$(cd "$stage" && pwd -P)"
-for file in DBlayerFFI.xcframework.zip dblayer.swift dblayer-android.zip; do [ -s "$stage/$file" ] || fail "stage lacks $file"; done
+for file in DBlayer.xcframework.zip dblayer-android.zip dblayer-gen-macos-universal SHA256SUMS APPLE_INPUTS; do [ -s "$stage/$file" ] || fail "stage lacks $file"; done
 head -1 "$manifest" | grep -Fxq $'version\t1' || fail 'manifest version line must be "version<TAB>1"'
 sed -n 2p "$manifest" | grep -Fxq $'id\taliases\tlane\ttest\tstate\ts1\tprovenance' || fail 'manifest header line is not the expected column list'
 
@@ -48,12 +48,21 @@ bounded() {
 }
 
 # The tests that ran must be built from the bytes in the stage, not from an older tree.
+# The Swift binary is compiled, so its build inputs are compared with the tree the source suite uses (@testable).
 verify_stage_bytes() {
+  local file slice
+  for file in DBlayer.xcframework.zip dblayer-android.zip dblayer-gen-macos-universal; do
+    grep -Fq "  $file" "$stage/SHA256SUMS" || fail "SHA256SUMS does not cover $file"
+  done
+  (cd "$stage" && shasum -a 256 -c SHA256SUMS > /dev/null 2>&1) || fail 'staged files differ from SHA256SUMS'
   mkdir -p "$tmp/ios" "$tmp/android"
-  unzip -q "$stage/DBlayerFFI.xcframework.zip" -d "$tmp/ios" || fail 'cannot unzip the staged XCFramework'
+  unzip -q "$stage/DBlayer.xcframework.zip" -d "$tmp/ios" || fail 'cannot unzip the staged XCFramework'
   unzip -q "$stage/dblayer-android.zip" -d "$tmp/android" || fail 'cannot unzip the staged Android archive'
-  cmp -s "$stage/dblayer.swift" "$root/swift/Sources/DBlayer/dblayer.swift" || fail 'staged dblayer.swift differs from swift/Sources/DBlayer/dblayer.swift'
-  diff -rq "$tmp/ios/DBlayerFFI.xcframework" "$root/swift/DBlayerFFI.xcframework" > /dev/null || fail 'staged XCFramework differs from swift/DBlayerFFI.xcframework'
+  for slice in macos-arm64_x86_64 ios-arm64_x86_64-simulator ios-arm64; do
+    [ -s "$tmp/ios/DBlayer.xcframework/$slice/DBlayer.framework/DBlayer" ] || fail "staged XCFramework lacks $slice"
+  done
+  bash "$root/scripts/check_artifact_provenance.sh" --apple-inputs > "$tmp/apple-inputs" || fail 'cannot read the Swift build inputs of the tree'
+  cmp -s "$stage/APPLE_INPUTS" "$tmp/apple-inputs" || fail 'staged Swift binary was built from another tree'
   cmp -s "$tmp/android/src/main/kotlin/com/noma4i/dblayer/dblayer.kt" "$root/kotlin/src/main/kotlin/com/noma4i/dblayer/dblayer.kt" || fail 'staged dblayer.kt differs from the Kotlin tree'
   local abi
   for abi in arm64-v8a armeabi-v7a x86_64 x86; do

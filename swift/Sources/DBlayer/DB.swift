@@ -8,7 +8,7 @@ extension DiscardReason {
   }
 }
 
-public enum DB {
+@frozen public enum DB {
   @_spi(Testing) public static let opener = OpenDatabase()
 
   static var database: Database {

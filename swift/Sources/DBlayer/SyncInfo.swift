@@ -1,6 +1,6 @@
 import Foundation
 
-public enum SyncState: String, Codable, Sendable { case synced, pending, sending, failed }
+@frozen public enum SyncState: String, Codable, Sendable { case synced, pending, sending, failed }
 
 public struct OperationFailure: Codable, Sendable, Equatable {
   public let kind: String
@@ -33,7 +33,7 @@ public struct SyncInfo: Codable, Sendable, Equatable {
   }
 }
 
-public enum UploadStatus: String, Codable, Sendable { case waiting, preparing, queued, uploading, sending, done, failed }
+@frozen public enum UploadStatus: String, Codable, Sendable { case waiting, preparing, queued, uploading, sending, done, failed }
 
 public struct UploadInfo: Codable, Sendable, Equatable {
   public let status: UploadStatus

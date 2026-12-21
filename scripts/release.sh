@@ -37,9 +37,11 @@ printf '%s %s\n' "$$" "$version" > "$lockdir/holder"
 check_package_commit() {
   local commit="$1" parent="$2"
   [ "$(git rev-list --parents -n 1 "$commit" 2>/dev/null)" = "$commit $parent" ] || fail "package commit $commit is not directly on source commit $parent"
-  local changed
-  changed="$(git diff-tree --no-commit-id --name-only -r "$commit" | LC_ALL=C sort)"
-  [ "$changed" = "$(printf 'Package.swift\nswift/Sources/DBlayer/dblayer.swift')" ] || fail "package commit $commit must change exactly Package.swift and dblayer.swift"
+  local tracked changed
+  tracked="$(git ls-tree -r --name-only "$commit" -- swift/Sources/DBlayer/dblayer.swift)" || fail "cannot read package commit $commit"
+  [ -z "$tracked" ] || fail "package commit $commit carries the generated Swift binding"
+  changed="$(git diff-tree --no-commit-id --name-only -r "$commit")"
+  [ "$changed" = Package.swift ] || fail "package commit $commit must change exactly Package.swift"
 }
 package_sha=""
 head_sha="$(git rev-parse HEAD)"
@@ -99,20 +101,23 @@ cargo build --release --manifest-path Cargo.toml -p dblayer-gen --target aarch64
 
 stage="$root/target/release-$version"
 tmp="$(mktemp -d)"
-attachments=(DBlayerFFI.xcframework.zip dblayer.swift dblayer-android.zip dblayer-gen-macos-universal)
-archives=(DBlayerFFI.xcframework.zip dblayer-android.zip)
+attachments=(DBlayer.xcframework.zip dblayer-android.zip dblayer-gen-macos-universal)
+archives=(DBlayer.xcframework.zip dblayer-android.zip)
 # An existing stage is reused only for the source commit that built it: another commit moves it aside and builds again.
 if [ -d "$stage" ] && [ "$(cat "$stage/SOURCE" 2> /dev/null)" != "$source_sha" ]; then
   mv "$stage" "$stage.stale-$(cat "$stage/SOURCE" 2> /dev/null || echo unknown)-$run_id" || fail "cannot move the stale stage aside: $stage"
 fi
 if [ -d "$stage" ]; then
-  for file in "${attachments[@]}" SHA256SUMS; do [ -s "$stage/$file" ] || fail "incomplete existing output: $stage/$file"; done
+  for file in "${attachments[@]}" SHA256SUMS APPLE_INPUTS; do [ -s "$stage/$file" ] || fail "incomplete existing output: $stage/$file"; done
+  [ "$(awk '{print $2}' "$stage/SHA256SUMS" | LC_ALL=C sort)" = "$(printf '%s\n' "${attachments[@]}" | LC_ALL=C sort)" ] || fail "SHA256SUMS does not cover exactly the release files: $stage"
   (cd "$stage" && shasum -a 256 -c SHA256SUMS)
 else
+  # The binary is built before the stage exists: a failed compile leaves no partial stage.
+  bash scripts/build_swift_binary.sh "$root/swift" "$tmp/binary" || fail 'the Swift binary build failed'
   mkdir -p "$stage"
   printf '%s\n' "$source_sha" > "$stage/SOURCE"
-  (cd swift && zip -qry "$stage/DBlayerFFI.xcframework.zip" DBlayerFFI.xcframework)
-  cp swift/Sources/DBlayer/dblayer.swift "$stage/dblayer.swift"
+  bash scripts/check_artifact_provenance.sh --apple-inputs > "$stage/APPLE_INPUTS" || fail 'cannot record the inputs of the Swift binary'
+  (cd "$tmp/binary" && zip -qry "$stage/DBlayer.xcframework.zip" DBlayer.xcframework)
   (cd kotlin && zip -q "$stage/dblayer-android.zip" src/main/jniLibs/{arm64-v8a,armeabi-v7a,x86_64,x86}/libdblayer.so src/main/kotlin/com/noma4i/dblayer/dblayer.kt)
   lipo -create target/{aarch64-apple-darwin,x86_64-apple-darwin}/release/dblayer-gen -output "$stage/dblayer-gen-macos-universal"
   chmod +x "$stage/dblayer-gen-macos-universal"
@@ -126,9 +131,13 @@ check_archs() {
   actual="$(lipo -archs "$file" | tr ' ' '\n' | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
   [ "$actual" = "$expected" ] || fail "unexpected architectures in $file: $actual"
 }
-check_archs "$tmp/DBlayerFFI.xcframework.zip/DBlayerFFI.xcframework/macos-arm64_x86_64/libdblayer.a" 'arm64 x86_64'
-check_archs "$tmp/DBlayerFFI.xcframework.zip/DBlayerFFI.xcframework/ios-arm64_x86_64-simulator/libdblayer.a" 'arm64 x86_64'
-check_archs "$tmp/DBlayerFFI.xcframework.zip/DBlayerFFI.xcframework/ios-arm64/libdblayer.a" 'arm64'
+binary="$tmp/DBlayer.xcframework.zip/DBlayer.xcframework"
+raw_swift="$(unzip -Z1 "$stage/DBlayer.xcframework.zip")" || fail 'cannot list the Swift binary archive'
+! grep -q '\.swift$' <<< "$raw_swift" || fail 'the Swift binary archive carries raw Swift sources'
+[ -L "$binary/macos-arm64_x86_64/DBlayer.framework/DBlayer" ] || fail 'the macOS framework lost its symlinks'
+check_archs "$binary/macos-arm64_x86_64/DBlayer.framework/DBlayer" 'arm64 x86_64'
+check_archs "$binary/ios-arm64_x86_64-simulator/DBlayer.framework/DBlayer" 'arm64 x86_64'
+check_archs "$binary/ios-arm64/DBlayer.framework/DBlayer" 'arm64'
 check_archs "$stage/dblayer-gen-macos-universal" 'arm64 x86_64'
 for archive in "${archives[@]}"; do unzip -l "$stage/$archive"; done
 for abi in arm64-v8a armeabi-v7a x86_64 x86; do [ -f "$tmp/dblayer-android.zip/src/main/jniLibs/$abi/libdblayer.so" ] || fail "missing Android ABI $abi"; done
@@ -159,7 +168,7 @@ for class in DBlayerTestingApi MockTransport; do [ -s "$tmp/fixtures-classes/com
 mkdir -p "$stage/maven/com/noma4i/dblayer"
 cp -R "$artifact_dir" "$stage/maven/com/noma4i/dblayer/$version" || fail 'cannot save the Maven staging copy'
 
-checksum="$(swift package compute-checksum "$stage/DBlayerFFI.xcframework.zip")"
+checksum="$(swift package compute-checksum "$stage/DBlayer.xcframework.zip")"
 write_package() {
   cat <<EOF
 // swift-tools-version: 6.0
@@ -175,15 +184,9 @@ let package = Package(
   ],
   targets: [
     .binaryTarget(
-      name: "dblayerFFI",
-      url: "https://github.com/noma4i/dblayer/releases/download/$version/DBlayerFFI.xcframework.zip",
-      checksum: "$checksum"
-    ),
-    .target(
       name: "DBlayer",
-      dependencies: ["dblayerFFI"],
-      path: "swift/Sources/DBlayer",
-      swiftSettings: [.swiftLanguageMode(.v5)]
+      url: "https://github.com/noma4i/dblayer/releases/download/$version/DBlayer.xcframework.zip",
+      checksum: "$checksum"
     ),
     .target(
       name: "DBlayerTesting",
@@ -225,25 +228,21 @@ if [ "$publish" = --publish ]; then
     package_index="$tmp/package-index"
     GIT_INDEX_FILE="$package_index" git read-tree "$source_sha"
     manifest_blob="$(git hash-object -w "$tmp/Package.swift")"
-    binding_blob="$(git hash-object -w "$stage/dblayer.swift")"
-    GIT_INDEX_FILE="$package_index" git update-index --add --cacheinfo "100644,$manifest_blob,Package.swift" --cacheinfo "100644,$binding_blob,swift/Sources/DBlayer/dblayer.swift"
+    GIT_INDEX_FILE="$package_index" git update-index --add --cacheinfo "100644,$manifest_blob,Package.swift"
     package_tree="$(GIT_INDEX_FILE="$package_index" git write-tree)"
     package_sha="$(printf 'Package release %s\n' "$version" | git commit-tree "$package_tree" -p "$source_sha")"
   fi
   check_package_commit "$package_sha" "$source_sha"
   [ "$(git log -1 --format=%s "$package_sha")" = "Package release $version" ] || fail 'package commit has an unexpected subject'
   git show "$package_sha":Package.swift > "$tmp/committed-Package.swift"
-  git show "$package_sha":swift/Sources/DBlayer/dblayer.swift > "$tmp/committed-dblayer.swift"
   cmp -s "$tmp/Package.swift" "$tmp/committed-Package.swift" || fail 'existing Package.swift differs from the release package'
-  bash scripts/check_artifact_provenance.sh --bindings "$stage/dblayer.swift" "$tmp/committed-dblayer.swift" || fail 'existing dblayer.swift differs from the release package'
   printf '%s\n' "$package_sha" > "$tmp/PACKAGE_COMMIT"
   mv "$tmp/PACKAGE_COMMIT" "$stage/PACKAGE_COMMIT"
   require_source
   git tag "$version" "$package_sha" 2>/dev/null || {
     [ "$(git rev-parse "$version^{commit}")" = "$package_sha" ] || fail "tag $version already points elsewhere"
   }
-  git show "$version":swift/Sources/DBlayer/dblayer.swift > "$tmp/tagged-dblayer.swift"
-  bash scripts/check_artifact_provenance.sh --bindings "$stage/dblayer.swift" "$tmp/tagged-dblayer.swift" || fail 'tagged dblayer.swift differs from the release package'
+  check_package_commit "$(git rev-parse "$version^{commit}")" "$source_sha"
   require_source
   if git rev-parse --verify -q "refs/tags/release-$version^{commit}" > "$tmp/marker-sha"; then
     [ "$(cat "$tmp/marker-sha")" = "$source_sha" ] || fail "tag release-$version already points elsewhere"
@@ -253,10 +252,8 @@ if [ "$publish" = --publish ]; then
 else
   printf '%s\n' 'Package.swift to be written:'
   cat "$tmp/Package.swift"
-  mkdir -p "$tmp/package/swift/Sources/DBlayer" "$tmp/package/swift/Sources/DBlayerTesting"
+  mkdir -p "$tmp/package/swift/Sources/DBlayerTesting"
   cp "$tmp/Package.swift" "$tmp/package/Package.swift"
-  cp swift/Sources/DBlayer/*.swift "$tmp/package/swift/Sources/DBlayer/"
-  cp "$stage/dblayer.swift" "$tmp/package/swift/Sources/DBlayer/dblayer.swift"
   cp swift/Sources/DBlayerTesting/*.swift "$tmp/package/swift/Sources/DBlayerTesting/"
   swift package --package-path "$tmp/package" dump-package > "$tmp/package.json"
 fi

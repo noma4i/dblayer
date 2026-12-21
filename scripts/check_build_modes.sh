@@ -56,6 +56,15 @@ with tempfile.TemporaryDirectory() as directory:
     (fixture / "gen/z.rs").write_text("changed\n")
     changed = subprocess.check_output(["bash", str(script)], text=True)
     assert changed != tracked, "SOURCE_HASH ignores a change of a tracked source"
+    (fixture / "bindgen/src/patch").mkdir(parents=True)
+    (fixture / "bindgen/src/patch/mod.rs").write_text("added\n")
+    untracked = subprocess.check_output(["bash", str(script)], text=True)
+    subprocess.run(["git", "-C", directory, "add", "bindgen/src/patch/mod.rs"], check=True)
+    tracked = subprocess.check_output(["bash", str(script)], text=True)
+    assert untracked == tracked, "SOURCE_HASH changes when the same bindgen file becomes tracked"
+    (fixture / "bindgen/src/patch/mod.rs").write_text("changed\n")
+    edited = subprocess.check_output(["bash", str(script)], text=True)
+    assert edited != tracked, "SOURCE_HASH ignores a bindgen edit"
 print("build modes: all target sets and invalid arguments passed")
 print("Android SOURCE_HASH includes the workspace release profile")
 PY

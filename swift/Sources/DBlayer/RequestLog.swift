@@ -1,4 +1,4 @@
-public enum RequestLogItem: Sendable {
+@frozen public enum RequestLogItem: Sendable {
   case ready
   case request(operation: String, variablesJson: String, reason: RequestReason)
   case lost(first: UInt64, last: UInt64)

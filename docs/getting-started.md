@@ -19,6 +19,8 @@ Add the selected release to SwiftPM:
 .package(url: "https://github.com/noma4i/dblayer.git", exact: "X.Y.Z")
 ```
 
+SwiftPM downloads the `DBlayer` product as a binary XCFramework and compiles `DBlayerTesting` from source. The app build needs no Rust toolchain.
+
 Add the Maven repository and dependency to the Android project:
 
 ```kotlin
@@ -35,7 +37,7 @@ Every release tag also has these compiled files on the [releases page](https://g
 
 | Platform | File | Install |
 | -------- | ---- | ------- |
-| Swift | `DBlayerFFI.xcframework.zip`, `dblayer.swift` | Unzip into `swift/`, copy `dblayer.swift` into `swift/Sources/DBlayer/` |
+| Swift | `DBlayer.xcframework.zip` | SwiftPM downloads it for the package above |
 | Kotlin | `dblayer-android.zip` | Unzip into `kotlin/` |
 | Models | `dblayer-gen-macos-universal` | Run as `dblayer-gen` |
 | JVM tests on macOS | `make build-jvm` | Build the local JVM library |
