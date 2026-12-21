@@ -360,6 +360,7 @@ async fn projected_entity_shares_a_pending_node_load_after_the_first_reader_leav
 struct ReceiptHttp {
     world: Arc<super::rig_tests::World>,
     creates: Mutex<Vec<serde_json::Value>>,
+    done_conflict: bool,
 }
 
 #[async_trait::async_trait]
@@ -378,14 +379,28 @@ impl crate::ffi::EncryptedHttp for ReceiptHttp {
         }
         if envelope["body"]["operationName"] == "CreateGroup" {
             self.creates.lock().unwrap().push(envelope["body"].clone());
+            if self.done_conflict {
+                let sequence = envelope["sequence"].as_i64().unwrap();
+                let body = json!({"error": "SEQUENCE_CONFLICT", "serverSequence": sequence + 2, "receipt": "done", "receiptIds": []});
+                let answer = crate::transport::encrypted::tests::fake_server_tests::seal_response(&envelope, None, body);
+                return crate::transport::RawOutcome::response(200, answer);
+            }
         }
         crate::ffi::EncryptedHttp::send(self.world.as_ref(), request).await
     }
 }
 
-/// A create queued before the server announced write receipts carries the receipt of the announcement when it is first sent.
-#[tokio::test(flavor = "multi_thread")]
-async fn receipt_for_offline_outbox_create_follows_the_config_announced_before_the_send() {
+struct AnnouncedCreate {
+    _directory: tempfile::TempDir,
+    database: Arc<crate::ffi::Database>,
+    http: Arc<ReceiptHttp>,
+    accepted: crate::ffi::WireOperationReceipt,
+    id: String,
+    key: String,
+}
+
+/// Queues `Group.create` offline, then announces write receipts and returns online.
+async fn announced_offline_create(done_conflict: bool) -> AnnouncedCreate {
     use super::rig_models::{plain_models, plain_operations};
     use super::rig_tests::{Switchable, World};
     use crate::ffi::{Config, EncryptedSessionOperation, FetchPorts, OnlineSink, OpenDatabase, OpenOptions, OpenPorts, PlatformObserver, TestClock};
@@ -397,7 +412,7 @@ async fn receipt_for_offline_outbox_create_follows_the_config_announced_before_t
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("receipts.sqlite").to_string_lossy().into_owned();
     let world = World::new("server", "A", true);
-    let http = Arc::new(ReceiptHttp { world: world.clone(), creates: Default::default() });
+    let http = Arc::new(ReceiptHttp { world: world.clone(), creates: Default::default(), done_conflict });
     let mut config = crate::transport::encrypted::tests::protocol_tests::config();
     config.endpoints.session_operations.insert("login_link".into(), EncryptedSessionOperation { path: "/api/auth/login_link".into(), class: crate::transport::EncryptedOperationClass::Authenticated });
     let clock = TestClock::new(1_000_000);
@@ -431,11 +446,37 @@ async fn receipt_for_offline_outbox_create_follows_the_config_announced_before_t
     let fetch = crate::ffi::fetch_server_config_with_clock(config, crate::transport::AppPlatform::Ios, "3.8.0".into(), None, FetchPorts { http: http.clone(), retries: None, observers: Some(Arc::new(Online)) }, clock);
     bound(fetch).await.unwrap();
     bound(database.set_online(true)).await.unwrap();
+    AnnouncedCreate { _directory: directory, database, http, accepted, id, key }
+}
+
+/// A create queued before the server announced write receipts carries the receipt of the announcement when it is first sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn receipt_for_offline_outbox_create_follows_the_config_announced_before_the_send() {
+    let AnnouncedCreate { _directory, database, http, accepted, id, key } = announced_offline_create(false).await;
     bound(database.confirmed(accepted, false)).await.expect("the queued create succeeds");
 
     let sent = http.creates.lock().unwrap().clone();
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].get("receipt"), Some(&json!({"id": id, "epoch": "server-a", "repeat": false})), "the queued create was sent without its receipt");
     assert_eq!(sent[0]["receipt"]["id"], json!(key), "the receipt carries another key than the public queue showed");
+    bound(database.close_database()).await.unwrap();
+}
+
+/// A queued create answered with a `done` receipt on a conflict completed without data: it is neither rejected nor kept.
+#[tokio::test(flavor = "multi_thread")]
+async fn receipt_done_queued_create_is_not_rejected() {
+    let AnnouncedCreate { _directory, database, http, accepted, .. } = announced_offline_create(true).await;
+    let outcome = bound(database.confirmed(accepted, true)).await;
+    assert!(matches!(&outcome, Err(DbError::CompletedWithoutData { receipt_ids }) if receipt_ids.is_empty()), "{outcome:?}");
+    bound(crate::ffi::settled(&database)).await.unwrap();
+
+    let stream = database.subscribe_values(database.session_epoch(), ReadRequest::Operations);
+    let items = match bound(stream.pull_next()).await {
+        Some(ReadValue::Operations { items, .. }) => items,
+        other => panic!("the operation queue ended: {other:?}"),
+    };
+    bound(stream.cancel()).await;
+    assert!(items.is_empty(), "the completed create kept an intent: {items:?}");
+    assert_eq!(http.creates.lock().unwrap().len(), 1, "the completed create was sent again");
     bound(database.close_database()).await.unwrap();
 }
