@@ -335,6 +335,13 @@ pub struct EphemeralReset {
     pub deadline: u64,
 }
 
+/// Why a commit removed an operation of the queue: the row it wrote is gone, or a confirmation of another path settled it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum OperationRemoval {
+    TargetRemoved,
+    IndependentlyConfirmed,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WriteDone {
     pub revision: u64,
@@ -342,7 +349,7 @@ pub struct WriteDone {
     pub expiring: Vec<MemoryExpiry>,
     pub removed_memory: Vec<(String, String)>,
     pub stale_parents: Vec<String>,
-    pub removed_operations: Vec<u64>,
+    pub removed_operations: Vec<(u64, OperationRemoval)>,
     pub removed_rows: Vec<(String, String)>,
     pub ended_temps: Vec<(String, String)>,
     pub swaps: Vec<(String, String, String)>,
@@ -381,7 +388,7 @@ pub enum StoreEffect {
     DisarmExpiry { epoch: Epoch, model: String, row_id: String },
     ArmReset { epoch: Epoch, reset: EphemeralReset },
     /// An authoritative delete removed these writes of the app and recorded their `NOT_FOUND` outcome in the batch.
-    OperationsGone { epoch: Epoch, ops: Vec<u64> },
+    OperationsGone { epoch: Epoch, ops: Vec<(u64, OperationRemoval)> },
     RowsRemoved { epoch: Epoch, rows: Vec<(String, String)>, revision: u64 },
     AliasFacts { epoch: Epoch, swaps: Vec<(String, String, String)>, ended: Vec<(String, String)> },
     ReadIntents { epoch: Epoch, direct: bool },

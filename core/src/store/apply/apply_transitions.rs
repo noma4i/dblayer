@@ -121,7 +121,7 @@ pub(super) fn apply_transitions(
                     wrote = true;
                     if let Some((model, cycle_id)) = write {
                         record_not_found(connection, (*seq, cycle_id), &model, now_ms)?;
-                        result.removed_operations.insert(*seq);
+                        result.removed_operations.insert((*seq, crate::owners::store::OperationRemoval::TargetRemoved));
                     }
                 }
             }

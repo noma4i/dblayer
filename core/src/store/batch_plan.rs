@@ -355,7 +355,7 @@ pub struct CommitResult {
     pub members: BTreeSet<RowRef>,
     pub operations: BTreeSet<i64>,
     /// The writes of the app a server delete removed from the queue, each with its `NOT_FOUND` outcome recorded in the same transaction.
-    pub removed_operations: BTreeSet<i64>,
+    pub removed_operations: BTreeSet<(i64, crate::owners::store::OperationRemoval)>,
     /// A transfer row of `sync_upload` changed: the queue view shows it.
     pub uploads_changed: bool,
     pub(crate) queue_operations: BTreeMap<i64, Option<crate::owners::write::operation_status::Operation>>,

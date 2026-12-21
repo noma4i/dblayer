@@ -43,7 +43,7 @@ impl Drop for Synchronized<'_> {
 }
 
 type ExpiryParts = (Vec<crate::owners::store::MemoryExpiry>, Vec<(String, String)>, Vec<String>);
-type ResetParts = (Vec<u64>, Vec<(String, String)>, Vec<crate::owners::store::EphemeralReset>);
+type ResetParts = (Vec<(u64, crate::owners::store::OperationRemoval)>,Vec<(String, String)>, Vec<crate::owners::store::EphemeralReset>);
 
 pub(crate) struct BatchWritten {
     pub revision: u64,
@@ -54,7 +54,7 @@ pub(crate) struct BatchWritten {
     pub expiring: Vec<crate::owners::store::MemoryExpiry>,
     pub removed_memory: Vec<(String, String)>,
     pub stale_parents: Vec<String>,
-    pub removed_operations: Vec<u64>,
+    pub removed_operations: Vec<(u64, crate::owners::store::OperationRemoval)>,
     /// The rows a server delete removed: the Outbox discards every operation of them.
     pub removed_rows: Vec<(String, String)>,
     /// The temporary ids the batch ended: the Outbox ends the operations that carry them.
@@ -202,7 +202,7 @@ impl Store {
             super::windows::mark_stale(&transaction, &stale_parents, &[], &[])?;
         }
         stale_parents.extend(named_gone.into_iter().filter(|model| !stale_parents.contains(model)).collect::<Vec<_>>());
-        let removed_operations: Vec<u64> = results.iter().flat_map(|result| result.removed_operations.iter()).filter_map(|seq| u64::try_from(*seq).ok()).collect();
+        let removed_operations: Vec<(u64, crate::owners::store::OperationRemoval)> = results.iter().flat_map(|result| result.removed_operations.iter()).filter_map(|(seq, cause)| u64::try_from(*seq).ok().map(|seq| (seq, *cause))).collect();
         let removed_rows: Vec<(String, String)> = results.iter().flat_map(|result| result.server_removed.iter()).map(|row| (row.model.to_string(), row.id.to_string())).collect();
         let mut ended_temps: Vec<(String, String)> = Vec::new();
         let reader = Reader::new(&transaction, &inner.models);

@@ -327,7 +327,7 @@ pub enum OutboxInput {
     ArmReset { reset: crate::owners::store::EphemeralReset },
     ResetField { reset: crate::owners::store::EphemeralReset },
     /// An authoritative delete removed these intents and recorded `NOT_FOUND` for them: they end with it, with no `Mutate` and no rollback.
-    RowsGone { ops: Vec<OpId> },
+    RowsGone { ops: Vec<(OpId, crate::owners::store::OperationRemoval)> },
     /// The server deleted a row (event or NOT_FOUND answer), cascade children included: every operation of it ends (P-OUT-19).
     RowRemoved { model: String, row_id: String, revision: u64 },
     /// The temporary ids a commit of any author replaced `(model, temp, real)` or ended: the operations that wait for their fate go out with the real id or end by P-OUT-57.

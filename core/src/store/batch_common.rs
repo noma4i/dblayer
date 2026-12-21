@@ -200,7 +200,7 @@ fn refused_intent(writer: &mut RowWrite<'_>, model: &str, (op_id, cycle_id): (u6
     let cycle_id = i64::try_from(cycle_id).map_err(|_| StoreError::Constraint("cycle id is too large".into()))?;
     super::apply::record_not_found(writer.connection, (seq, cycle_id), model, writer.now)?;
     let mut result = CommitResult::noop(uuid::Uuid::new_v4());
-    result.removed_operations.insert(seq);
+    result.removed_operations.insert((seq, crate::owners::store::OperationRemoval::TargetRemoved));
     Ok(result)
 }
 

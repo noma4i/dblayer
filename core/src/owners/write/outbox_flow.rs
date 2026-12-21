@@ -281,9 +281,19 @@ impl OutboxState {
     }
 
     /// An authoritative delete removed these intents and recorded `NOT_FOUND` for them in its transaction: each operation leaves with its row.
-    pub(super) fn rows_gone(&mut self, ops: Vec<OpId>, fx: &mut Effects<Outbox>) {
-        for op_id in ops {
-            if self.ops.get(&op_id).is_some_and(|operation| operation.stage != Stage::Done) { self.leave_with_row(op_id, fx); }
+    /// An operation another path confirmed leaves the memory only from `Unconfirmed`: Store recorded its outcome, so nothing is answered or refused here.
+    pub(super) fn rows_gone(&mut self, now: u64, ops: Vec<(OpId, crate::owners::store::OperationRemoval)>, fx: &mut Effects<Outbox>) {
+        use crate::owners::store::OperationRemoval;
+        for (op_id, cause) in ops {
+            let Some(stage) = self.ops.get(&op_id).map(|operation| operation.stage) else { continue };
+            match cause {
+                OperationRemoval::TargetRemoved if stage != Stage::Done => self.leave_with_row(op_id, fx),
+                OperationRemoval::IndependentlyConfirmed if stage == Stage::Unconfirmed => {
+                    if let Some(operation) = self.ops.remove(&op_id) { self.bump_selection(&operation.op); }
+                    self.drain(now, fx);
+                }
+                _ => {}
+            }
         }
     }
 

@@ -426,7 +426,7 @@ fn out_server_removed_row_all_stages() {
             receipt.cycle_id = twin.state().ops[&id].cycle_id;
             twin.post(OutboxInput::Outcome { receipt, reply: WAITER , discard_on_failure: false});
         }
-        let input = OutboxInput::RowsGone { ops: vec![id] };
+        let input = OutboxInput::RowsGone { ops: vec![(id, crate::owners::store::OperationRemoval::TargetRemoved)] };
         let before = twin.post(input.clone());
         assert!(answers(&before, WAITER).is_empty(), "{stage:?}");
         if matches!(stage, St::Submitting | St::PersistingAttempt | St::Landing | St::RollingBack(_) | St::MarkingFailed | St::MarkingRetry) {
@@ -461,7 +461,7 @@ fn out_removed_row_invalid_is_not_retried() {
     for stage in [St::Queued, St::Sending, St::Failed] {
         let ctx = if stage == St::Queued { offline() } else { ready() };
         let (mut twin, id) = reach(stage, &ctx);
-        twin.post(OutboxInput::RowsGone { ops: vec![id] });
+        twin.post(OutboxInput::RowsGone { ops: vec![(id, crate::owners::store::OperationRemoval::TargetRemoved)] });
         let effects = refuse(&mut twin, id, RejectReason::Invalid(String::new()));
         let refused: Vec<Vec<crate::owners::store::StoreOp>> = twin.store_batches.iter().map(|batch| batch.ops.clone()).collect();
         let answered = if stage == St::Failed {

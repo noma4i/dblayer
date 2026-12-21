@@ -140,7 +140,7 @@ fn out_server_removed_row() {
     let event = json!({"op": "delete", "id": "m1"}).to_string();
     let batch = StoreBatch { author: BatchAuthor::Feed, id: 2, stamp: crate::runtime::EpochStamp::Epoch(1), rows: vec![("moments".into(), event)], intents: 0, credential: None, ops: Vec::new() };
     let written = db.write_batch(&batch, db.files(), None).unwrap();
-    assert_eq!(written.removed_operations, vec![7], "the operation of the removed row leaves with the row");
+    assert_eq!(written.removed_operations, vec![(7, crate::owners::store::OperationRemoval::TargetRemoved)],"the operation of the removed row leaves with the row");
     let mut removed = written.removed_rows.clone();
     removed.sort();
     assert_eq!(removed, vec![("moments".to_string(), "m1".to_string()), ("vibes".to_string(), "m1".to_string())], "the Outbox learns the removed row and its cascade child, whatever the stage of its operations");
@@ -151,7 +151,7 @@ fn out_server_removed_row() {
 
     let late = StoreBatch { author: BatchAuthor::Outbox, id: 3, stamp: crate::runtime::EpochStamp::Epoch(1), rows: Vec::new(), intents: 0, credential: None, ops: vec![intent(8)] };
     let written = db.write_batch(&late, db.files(), None).unwrap();
-    assert_eq!(written.removed_operations, vec![8]);
+    assert_eq!(written.removed_operations, vec![(8, crate::owners::store::OperationRemoval::TargetRemoved)]);
     assert_eq!((open(&db), moment_text(&db)), (0, Value::Null), "an intent admitted after removal must not restore its row");
     assert_eq!(db.read_outcome(crate::owners::store::OutcomeOwner::Operation, 8, 1).unwrap(), outcome);
 }
