@@ -388,8 +388,34 @@ impl crate::ffi::EncryptedHttp for ReceiptHttp {
                 return crate::transport::RawOutcome::response(200, answer);
             }
         }
+        if envelope["body"]["operationName"] == "AnnounceGroup" {
+            let sequence = envelope["sequence"].as_i64().unwrap();
+            let body = json!({"error": "SEQUENCE_CONFLICT", "serverSequence": sequence + 2, "receipt": "unknown"});
+            let answer = crate::transport::encrypted::tests::fake_server_tests::seal_response(&envelope, None, body);
+            return crate::transport::RawOutcome::response(200, answer);
+        }
         crate::ffi::EncryptedHttp::send(self.world.as_ref(), request).await
     }
+}
+
+/// Declares `Group.announce`: a queued action without an optimistic value, with one required and one optional parameter.
+fn with_group_announce(models: &mut serde_json::Value) {
+    let mut announce = crate::schema::ActionDeclaration::new("announce", crate::schema::RootShape::Upsert);
+    announce.mutation = Some("AnnounceGroup".into());
+    announce.args.insert("note".into(), "string".into());
+    announce.args.insert("tone".into(), "string?".into());
+    announce.variables.insert("groupId".into(), "id".into());
+    announce.variables.insert("note".into(), "note".into());
+    announce.variables.insert("tone".into(), "tone".into());
+    announce.ignore_response = true;
+    let group = models.as_array_mut().unwrap().iter_mut().find(|model| model["key"] == "Group").unwrap();
+    group["actions"].as_array_mut().unwrap().push(serde_json::to_value(announce).unwrap());
+}
+
+fn with_announce_operation(operations: String) -> String {
+    let mut operations: Vec<serde_json::Value> = serde_json::from_str(&operations).unwrap();
+    operations.push(json!({"name": "AnnounceGroup", "document": "mutation AnnounceGroup($groupId: ID!, $note: String!, $tone: String) { announceGroup(groupId: $groupId, note: $note, tone: $tone) { id name } }"}));
+    serde_json::to_string(&operations).unwrap()
 }
 
 struct AnnouncedCreate {
@@ -421,6 +447,7 @@ async fn announced_offline_create(done_conflict: Option<&'static [&'static str]>
     let http = Arc::new(ReceiptHttp { world: world.clone(), creates: Default::default(), done_conflict, done_gate });
     let mut models: serde_json::Value = serde_json::from_str(&plain_models()).unwrap();
     if node.is_some() { super::standalone_refetch_tests::with_group_node(&mut models); }
+    with_group_announce(&mut models);
     if let Some((landed, _)) = node.filter(|(model, _)| *model != "Group") {
         let group_model = models.as_array_mut().unwrap().iter_mut().find(|model| model["key"] == "Group").unwrap();
         let create = group_model["actions"].as_array_mut().unwrap().iter_mut().find(|action| action["name"] == "create").unwrap();
@@ -433,7 +460,7 @@ async fn announced_offline_create(done_conflict: Option<&'static [&'static str]>
     let opener = OpenDatabase::new();
     let database = bound(opener.open_with_clock(Config { path: Some(path) }, crate::ffi::specs(models.to_string()), ports, clock.clone(), OpenOptions::default(), None)).await.unwrap();
     let operations = if node.is_some() { super::standalone_refetch_tests::group_node_operations() } else { plain_operations() };
-    bound(database.register_operations(operations)).await.unwrap();
+    bound(database.register_operations(with_announce_operation(operations))).await.unwrap();
     bound(database.set_online(true)).await.unwrap();
     bound(database.session_call("login_link".into(), json!({"account": "A"}).to_string())).await.unwrap();
     let node = match node {
@@ -503,6 +530,40 @@ async fn receipt_done_queued_create_is_not_rejected() {
     bound(stream.cancel()).await;
     assert!(items.is_empty(), "the completed create kept an intent: {items:?}");
     assert_eq!(http.creates.lock().unwrap().len(), 1, "the completed create was sent again");
+    bound(database.close_database()).await.unwrap();
+}
+
+/// A queued action without a new row shows its declared parameters only once its result is unknown: the present ones by name, never the receiver id or a row value.
+#[tokio::test(flavor = "multi_thread")]
+async fn receipt_queue_arguments_of_an_unconfirmed_action_without_a_new_row() {
+    let AnnouncedCreate { _directory, database, accepted, .. } = announced_offline_create(None, None).await;
+    let receiver = bound(database.confirmed(accepted, false)).await.unwrap().value.expect("the stored receiver").id;
+    bound(database.set_online(false)).await.unwrap();
+    bound(crate::ffi::settled(&database)).await.unwrap();
+    let queued_announce = || async {
+        let stream = database.subscribe_values(database.session_epoch(), ReadRequest::Operations);
+        let mut items = match bound(stream.pull_next()).await {
+            Some(ReadValue::Operations { items, .. }) => items,
+            other => panic!("the operation queue ended: {other:?}"),
+        };
+        bound(stream.cancel()).await;
+        assert_eq!(items.len(), 1, "{items:?}");
+        items.remove(0)
+    };
+
+    let acted = bound(database.act(database.session_epoch(), "Group".into(), receiver.clone(), "announce".into(), "{}".into(), json!({"note": "hello"}).to_string())).await.unwrap();
+    bound(crate::ffi::settled(&database)).await.unwrap();
+    let waiting = queued_announce().await;
+    assert_eq!((waiting.action.as_str(), waiting.row_id.as_str(), waiting.status), ("announce", receiver.as_str(), crate::ffi::OperationQueueStatus::Pending));
+    assert_eq!(waiting.arguments, Vec::<crate::ffi::CellEntry>::new(), "a waiting entry carries parameters");
+
+    bound(database.set_online(true)).await.unwrap();
+    let outcome = bound(database.confirmed(acted, false)).await;
+    assert!(matches!(outcome, Err(DbError::Unconfirmed)), "{outcome:?}");
+    bound(crate::ffi::settled(&database)).await.unwrap();
+    let unknown = queued_announce().await;
+    assert_eq!((unknown.action.as_str(), unknown.row_id.as_str(), unknown.status), ("announce", receiver.as_str(), crate::ffi::OperationQueueStatus::Unconfirmed));
+    assert_eq!(unknown.arguments, vec![crate::ffi::CellEntry { key: "note".into(), value: crate::ffi::Cell::Text { value: "hello".into() } }]);
     bound(database.close_database()).await.unwrap();
 }
 
