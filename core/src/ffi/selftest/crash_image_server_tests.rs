@@ -294,7 +294,7 @@ fn traced_pairs(database: &Database) -> Vec<(String, bool)> {
     rows.map(Result::unwrap).collect()
 }
 
-/// Requirement (`specs/machines/store.md`, Power loss): the commit that saves a pending pair is synchronized before its first send. Observable: after a power cut that loses the unsynchronized tail of the log, the client on the server that accepted both mutations takes a new one and spends no sequence twice.
+/// Requirement (Power loss): the commit that saves a pending pair is synchronized before its first send. Observable: after a power cut that loses the unsynchronized tail of the log, the client on the server that accepted both mutations takes a new one and spends no sequence twice.
 #[tokio::test(flavor = "multi_thread")]
 async fn power_loss_after_two_mutations() {
     let recorded = record(Exchange::TwoMutations, trace_pairs).await;
