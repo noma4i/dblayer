@@ -16,7 +16,7 @@ impl SessionState {
         self
     }
 
-    pub fn with_rate_pause(mut self, rate_pause: impl Fn(Epoch) -> Option<Duration> + Send + Sync + 'static) -> Self {
+    pub fn with_rate_pause(mut self, rate_pause: impl Fn(OperationClass, Epoch) -> Option<Duration> + Send + Sync + 'static) -> Self {
         self.rate_pause = Some(Arc::new(rate_pause));
         self
     }
@@ -206,20 +206,20 @@ impl SessionState {
 
     pub(super) fn request_http(&mut self, pending: PendingCall, attempts: u64, fx: &mut Vec<SessionEffect>) {
         let attempt_id = self.attempt();
-        // A fresh operation stays unsent, so withdrawable, while the rate pause holds its epoch.
-        if self.direct == Withdrawal::OperationBeforeSend(pending.request_id) {
-            if let Some(until) = self.rate_pause.as_ref().and_then(|rate_pause| rate_pause(pending.epoch)) {
-                let at = Time(u64::try_from(until.as_nanos().div_ceil(1_000_000)).unwrap_or(u64::MAX));
-                self.phase = SessionPhase::Calling { pending, attempts, phase: AttemptPhase::WaitingRate(attempt_id, at) };
-                return;
-            }
-        }
         let first = match self.direct {
             Withdrawal::BeforeSend(id) | Withdrawal::Withdrawing(id) => pending.reply == Some(id),
             Withdrawal::OperationBeforeSend(req_id) => pending.request_id == req_id,
             _ => false,
         };
-        if first { self.direct = Withdrawal::None; }
+        if first {
+            // A first admission stays unsent, so withdrawable, while the rate pause holds its scope.
+            if let Some(until) = self.rate_pause.as_ref().and_then(|rate_pause| rate_pause(pending.class, pending.epoch)) {
+                let at = Time(u64::try_from(until.as_nanos().div_ceil(1_000_000)).unwrap_or(u64::MAX));
+                self.phase = SessionPhase::Calling { pending, attempts, phase: AttemptPhase::WaitingRate(attempt_id, at) };
+                return;
+            }
+            self.direct = Withdrawal::None;
+        }
         fx.push(SessionEffect::HttpRequest { pending: pending.clone(), attempt_id });
         self.phase = SessionPhase::Calling { pending, attempts, phase: AttemptPhase::InFlight(attempt_id) };
     }

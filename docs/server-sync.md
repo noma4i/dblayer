@@ -442,7 +442,7 @@ Each request has one retry owner. Core `RetryPolicy` defines the common delay ca
 | Logical subscription and shared socket reconnect                     | Each connection independently | Unlimited while needed                                                            |
 
 Cancelling a Swift task or Kotlin coroutine stops the caller from waiting for `sessionCall`.
-A call that has not made its first request is withdrawn: it is never sent, also when connectivity returns. The credential and the next sequence stay as they were, and a sign-in withdrawn this way removes its new credential.
+A call that has not made its first request is withdrawn: it is never sent, also when connectivity returns or a rate limit pause ends. The credential and the next sequence stay as they were, and a sign-in withdrawn this way removes its new credential.
 After the first request the call goes on and its numbered pair stays: the same request and sequence are sent again until the server answers.
 When that call is an authentication challenge or confirmation, its answer goes to `interruptedSessionAnswer`, once, whether the recovery waits already or asks later, also while the library waits to publish the confirmed session. Cancelling a waiting `interruptedSessionAnswer` unregisters it; it does not take a later answer. A withdrawn call never produces an interrupted answer. With several interrupted calls in a row, the recovery returns the answer of the latest one and never an earlier unclaimed answer; the earlier answer is not returned later or after a reopen.
 After 40 failed sends, the caller gets the last error. The core keeps retrying an unresolved numbered request with the same sequence.

@@ -102,6 +102,41 @@ async fn registration_rate_limit_ends_at_reset() {
     rig.database.close_now();
 }
 
+/// D-241: a direct call whose caller leaves during the rate pause is never sent; a waiting caller's call leaves once.
+#[tokio::test(flavor = "multi_thread")]
+async fn direct_rate_withdraw() {
+    for dropped in [true, false] {
+        let rig = Rig::encrypted().await;
+        rig.login_ios("A").await;
+        let epoch = rig.database.session_epoch();
+        rig.world.fail_next("Thread", super::rig_tests::Fault::Answer(json!({"error": "RATE_LIMITED", "retryAfter": 30})));
+        let refused = bound(rig.database.load(epoch, "Message".into(), "thread".into(), json!({"chatId": "c1"}).to_string())).await;
+        assert!(matches!(refused, Err(crate::ffi::DbError::Session { code: crate::ffi::SessionCode::RateLimited, .. })), "typed refusal: {refused:?}");
+        let base = rig.world.hits();
+        let last_sequence = || rig.world.log().iter().rev().find_map(|entry| entry.sequence);
+        let armed = rig.clock.armed();
+        let database = rig.database.clone();
+        let mut call = Box::pin(async move { database.session_call("social".into(), json!({"account": "A"}).to_string()).await });
+        bound(async {
+            tokio::select! {
+                _ = &mut call => panic!("the call settled during the pause"),
+                () = rig.clock.await_armed(armed) => {}
+            }
+        })
+        .await;
+        let live = if dropped { drop(call); None } else { Some(rig.spawn(call)) };
+        bound(crate::ffi::owners_drained(&rig.database)).await.unwrap();
+        assert_eq!(rig.world.hits(), base, "no request during the pause");
+        rig.clock.advance(30_000);
+        if let Some(live) = live { bound(live).await.unwrap().expect("the waiting caller is answered"); }
+        rig.settle().await;
+        assert_eq!(rig.world.hits() - base, usize::from(!dropped), "dropped={dropped}: requests after the pause");
+        bound(rig.database.run(epoch, "UnregisterDevice".into(), "{}".into())).await.unwrap();
+        assert_eq!(last_sequence(), Some(if dropped { 2 } else { 3 }), "dropped={dropped}: sequence of the next operation");
+        rig.database.close_now();
+    }
+}
+
 /// A singleton `Viewer` whose `registered` field opens the cable (`cable_when`), read by `ViewerMe`.
 fn viewer_gate(models: &mut serde_json::Value) {
     use crate::schema::{FieldSpec, ModelSpec, RelationSpec, RemoteShape};

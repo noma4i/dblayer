@@ -374,8 +374,8 @@ pub struct SessionState {
     unresolved: Option<RequestId>,
     operations: Vec<SessionOperation>,
     actions: std::collections::HashMap<String, AuthenticationAction>,
-    /// The deadline of the rate pause that holds an epoch, read from the store of the gate.
-    rate_pause: Option<Arc<dyn Fn(Epoch) -> Option<Duration> + Send + Sync>>,
+    /// The deadline of the rate pause that holds a request of a class, read from the store of the gate.
+    rate_pause: Option<Arc<dyn Fn(OperationClass, Epoch) -> Option<Duration> + Send + Sync>>,
     next_batch: BatchId,
     next_attempt: AttemptId,
     next_secret: SecretOpId,

@@ -427,7 +427,7 @@ impl EffectRunner<SessionCalls> for SessionRunner {
 }
 
 /// D-479: the pause a request of `class` waits behind: a first sign-in waits for the start pause, a sessionless call for none, any other call for the pause of its epoch.
-fn request_hold(class: OperationClass, epoch: crate::runtime::Epoch) -> Option<crate::runtime::Hold> {
+pub(super) fn request_hold(class: OperationClass, epoch: crate::runtime::Epoch) -> Option<crate::runtime::Hold> {
     use crate::runtime::Hold;
     match class {
         OperationClass::Sessionless => None,
