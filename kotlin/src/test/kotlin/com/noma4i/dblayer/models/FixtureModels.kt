@@ -40,7 +40,14 @@ data class Ledger(
             }
             MutationReceipt(database_, Ledger, ordered_.create(epoch_, "Ledger", values_.jsonText(), "{}"))
         }
+        fun moveArguments(operation: OperationInfo): MoveArguments? {
+            if (operation.model != "Ledger" || operation.action != "move" || operation.status != OperationQueueStatus.UNCONFIRMED || operation.upload != null) return null
+            val arg0_ = operation.arguments.firstOrNull { it.key == "scope" }?.value?.asText() ?: return null
+            return MoveArguments(arg0_)
+        }
     }
+    @Immutable
+    data class MoveArguments(val scope: String)
     suspend fun update(scope: String? = null, account: AccountScope? = null): MutationReceipt<Ledger> = onAccountOf(account) { database_, ordered_, epoch_ ->
         val values_ = buildJsonObject {
             scope?.let { this.put("scope", jsonValue(it)) }
@@ -249,7 +256,14 @@ data class Mailbox(
             }
             MutationReceipt(database_, Mailbox, ordered_.create(epoch_, "Mailbox", values_.jsonText(), "{}"))
         }
+        fun markArguments(operation: OperationInfo): MarkArguments? {
+            if (operation.model != "Mailbox" || operation.action != "mark" || operation.status != OperationQueueStatus.UNCONFIRMED || operation.upload != null) return null
+            val arg0_ = operation.arguments.firstOrNull { it.key == "put" }?.value?.asText() ?: return null
+            return MarkArguments(arg0_)
+        }
     }
+    @Immutable
+    data class MarkArguments(val put: String)
     suspend fun update(read: Boolean? = null, put: GraphQLNullable<String> = GraphQLNullable.Omitted, account: AccountScope? = null): MutationReceipt<Mailbox> = onAccountOf(account) { database_, ordered_, epoch_ ->
         val values_ = buildJsonObject {
             read?.let { this.put("read", jsonValue(it)) }
@@ -478,7 +492,14 @@ data class Letter(
             }
             MutationReceipt(database_, Letter, ordered_.create(epoch_, "Letter", values_.jsonText(), "{}"))
         }
+        fun forwardArguments(operation: OperationInfo): ForwardArguments? {
+            if (operation.model != "Letter" || operation.action != "forward" || operation.status != OperationQueueStatus.UNCONFIRMED || operation.upload != null) return null
+            val arg0_ = operation.arguments.firstOrNull { it.key == "targetChatId" }?.value?.asId() ?: return null
+            return ForwardArguments(arg0_)
+        }
     }
+    @Immutable
+    data class ForwardArguments(val targetChatId: String)
     suspend fun update(chatId: String? = null, text: String? = null, at: Long? = null, account: AccountScope? = null): MutationReceipt<Letter> = onAccountOf(account) { database_, ordered_, epoch_ ->
         val values_ = buildJsonObject {
             chatId?.let { this.put("chatId", jsonValue(it)) }
@@ -1118,7 +1139,25 @@ data class Moment(
             }
             MutationReceipt(database_, Moment, ordered_.create(epoch_, "Moment", values_.jsonText(), "{}"))
         }
+        fun retextArguments(operation: OperationInfo): RetextArguments? {
+            if (operation.model != "Moment" || operation.action != "retext" || operation.status != OperationQueueStatus.UNCONFIRMED || operation.upload != null) return null
+            val cell0_ = operation.arguments.firstOrNull { it.key == "text" }?.value
+            val arg0_ = cell0_?.asText()
+            if (cell0_ != null && cell0_ != Cell.Null && arg0_ == null) return null
+            return RetextArguments(arg0_)
+        }
+        fun shareArguments(operation: OperationInfo): ShareArguments? {
+            if (operation.model != "Moment" || operation.action != "share" || operation.status != OperationQueueStatus.UNCONFIRMED || operation.upload != null) return null
+            val cell0_ = operation.arguments.firstOrNull { it.key == "note" }?.value
+            val arg0_ = cell0_?.asText()
+            if (cell0_ != null && cell0_ != Cell.Null && arg0_ == null) return null
+            return ShareArguments(arg0_)
+        }
     }
+    @Immutable
+    data class RetextArguments(val text: String?)
+    @Immutable
+    data class ShareArguments(val note: String?)
     suspend fun update(uuid: String? = null, userId: GraphQLNullable<String> = GraphQLNullable.Omitted, text: GraphQLNullable<String> = GraphQLNullable.Omitted, likedByMe: Boolean? = null, media: JsonElement? = null, createdAt: String? = null, account: AccountScope? = null): MutationReceipt<Moment> = onAccountOf(account) { database_, ordered_, epoch_ ->
         val values_ = buildJsonObject {
             uuid?.let { this.put("uuid", jsonValue(it)) }
@@ -1689,7 +1728,15 @@ data class Record(
             }
             MutationReceipt(database_, Record, ordered_.create(epoch_, "Record", values_.jsonText(), args_.jsonText()))
         }
+        fun reactArguments(operation: OperationInfo): ReactArguments? {
+            if (operation.model != "Record" || operation.action != "react" || operation.status != OperationQueueStatus.UNCONFIRMED || operation.upload != null) return null
+            val arg0_ = operation.arguments.firstOrNull { it.key == "reactionBody" }?.value?.asText() ?: return null
+            val arg1_ = operation.arguments.firstOrNull { it.key == "userId" }?.value?.asId() ?: return null
+            return ReactArguments(arg0_, arg1_)
+        }
     }
+    @Immutable
+    data class ReactArguments(val reactionBody: String, val userId: String)
     suspend fun update(containerId: String? = null, authorId: String? = null, regionId: GraphQLNullable<String> = GraphQLNullable.Omitted, text: String? = null, createdAt: String? = null, sequenceNumber: GraphQLNullable<Long> = GraphQLNullable.Omitted, reactions: List<RecordReactionNode>? = null, attachment: GraphQLNullable<RecordAttachment> = GraphQLNullable.Omitted, media: GraphQLNullable<RecordMedia> = GraphQLNullable.Omitted, account: AccountScope? = null): MutationReceipt<Record> = onAccountOf(account) { database_, ordered_, epoch_ ->
         val values_ = buildJsonObject {
             containerId?.let { this.put("containerId", jsonValue(it)) }

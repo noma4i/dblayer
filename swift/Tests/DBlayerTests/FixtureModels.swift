@@ -47,6 +47,14 @@ public struct Ledger: DBModel {
         let values_ = try JSONValue.readObject(#"{}"#)
         return try await self.act("move", values: values_, args: ["scope": try JSONValue.encode(scope)], in: scope_)
     }
+    public struct MoveArguments: Sendable {
+        public let scope: String
+    }
+    public static func moveArguments(_ operation: OperationInfo) -> MoveArguments? {
+        guard operation.model == "Ledger", operation.action == "move", operation.status == .unconfirmed, operation.upload == nil else { return nil }
+        guard let arg0_ = operation.arguments.first(where: { $0.key == "scope" })?.value.asText else { return nil }
+        return MoveArguments(scope: arg0_)
+    }
 }
 
 public struct LedgerFeed: DBModel {
@@ -257,6 +265,14 @@ public struct Mailbox: DBModel {
     nonisolated(nonsending) public func mark(put: String, in scope_: AccountScope? = nil) async throws -> MutationReceipt<Self> {
         let values_ = try JSONValue.readObject(#"{}"#)
         return try await self.act("mark", values: values_, args: ["put": try JSONValue.encode(put)], in: scope_)
+    }
+    public struct MarkArguments: Sendable {
+        public let put: String
+    }
+    public static func markArguments(_ operation: OperationInfo) -> MarkArguments? {
+        guard operation.model == "Mailbox", operation.action == "mark", operation.status == .unconfirmed, operation.upload == nil else { return nil }
+        guard let arg0_ = operation.arguments.first(where: { $0.key == "put" })?.value.asText else { return nil }
+        return MarkArguments(put: arg0_)
     }
 }
 
@@ -506,6 +522,14 @@ public struct Letter: DBModel {
     nonisolated(nonsending) public func forward(targetChatId: String, in scope_: AccountScope? = nil) async throws -> MutationReceipt<Self> {
         let values_ = try JSONValue.readObject(#"{}"#)
         return try await self.act("forward", values: values_, args: ["targetChatId": try JSONValue.encode(targetChatId)], in: scope_)
+    }
+    public struct ForwardArguments: Sendable {
+        public let targetChatId: String
+    }
+    public static func forwardArguments(_ operation: OperationInfo) -> ForwardArguments? {
+        guard operation.model == "Letter", operation.action == "forward", operation.status == .unconfirmed, operation.upload == nil else { return nil }
+        guard let arg0_ = operation.arguments.first(where: { $0.key == "targetChatId" })?.value.asId else { return nil }
+        return ForwardArguments(targetChatId: arg0_)
     }
 }
 
@@ -1219,6 +1243,26 @@ public struct Moment: DBModel {
     nonisolated(nonsending) public static func uploadClip(values: [String: JSONValue], request: UploadRequest, in scope_: AccountScope) async throws -> AnsweredReceipt<Self, MomentUploadClipResult> {
         try await scope_.send(Self.self, values: values, upload: UploadCommand(action: "upload_clip", request: request)).answered(MomentUploadClipResult.self)
     }
+    public struct RetextArguments: Sendable {
+        public let text: String?
+    }
+    public static func retextArguments(_ operation: OperationInfo) -> RetextArguments? {
+        guard operation.model == "Moment", operation.action == "retext", operation.status == .unconfirmed, operation.upload == nil else { return nil }
+        let cell0_ = operation.arguments.first(where: { $0.key == "text" })?.value
+        let arg0_ = cell0_?.asText
+        if let cell0_, cell0_ != .null, arg0_ == nil { return nil }
+        return RetextArguments(text: arg0_)
+    }
+    public struct ShareArguments: Sendable {
+        public let note: String?
+    }
+    public static func shareArguments(_ operation: OperationInfo) -> ShareArguments? {
+        guard operation.model == "Moment", operation.action == "share", operation.status == .unconfirmed, operation.upload == nil else { return nil }
+        let cell0_ = operation.arguments.first(where: { $0.key == "note" })?.value
+        let arg0_ = cell0_?.asText
+        if let cell0_, cell0_ != .null, arg0_ == nil { return nil }
+        return ShareArguments(note: arg0_)
+    }
 }
 
 public struct MomentUploadClipResult: Codable, Sendable, Equatable {
@@ -1860,6 +1904,16 @@ public struct Record: DBModel {
     nonisolated(nonsending) public func pin(in scope_: AccountScope? = nil) async throws -> MutationReceipt<Self> {
         let values_ = try JSONValue.readObject(#"{}"#)
         return try await self.act("pin", values: values_, args: [:], in: scope_)
+    }
+    public struct ReactArguments: Sendable {
+        public let reactionBody: String
+        public let userId: String
+    }
+    public static func reactArguments(_ operation: OperationInfo) -> ReactArguments? {
+        guard operation.model == "Record", operation.action == "react", operation.status == .unconfirmed, operation.upload == nil else { return nil }
+        guard let arg0_ = operation.arguments.first(where: { $0.key == "reactionBody" })?.value.asText else { return nil }
+        guard let arg1_ = operation.arguments.first(where: { $0.key == "userId" })?.value.asId else { return nil }
+        return ReactArguments(reactionBody: arg0_, userId: arg1_)
     }
 }
 
