@@ -127,6 +127,20 @@ scope.operations().collect { item ->
 
 `retry` sends a failed write again and throws `NotFound` when the write is gone. `discard` drops a write that is not on its way and rolls back its optimistic change; it throws `InFlight` for a write that is on its way. A write queued behind a failed write of the same row waits and shows `blockedBy`.
 
+### Repeating an unconfirmed write
+
+The library never repeats an `unconfirmed` write by itself. `sendAgain` is the consent of the user to 1 repeat of the same write. It returns once the write is queued again; `operations()` shows the outcome. It throws and queues nothing when the app is offline, the write is not `unconfirmed` any more, a repeat is already accepted, or the write is a file transfer.
+
+```swift
+if let unknown = queue.first(where: { $0.status == .unconfirmed }) {
+  try await scope.sendAgain(unknown)
+}
+```
+
+```kotlin
+queue.firstOrNull { it.status == OperationQueueStatus.UNCONFIRMED }?.let { scope.sendAgain(it) }
+```
+
 A saved write or upload whose operation the app does not declare any more (an app update with an older generated set) ends `failed` with a `refused` error once the registration of the app is complete. The text is "the operation <model>.<action> is not declared", and "the upload operation <model>.<action> is not declared" for an upload. `retry` throws `Invalid` with the same text until a registration declares the operation, then it sends the write again.
 
 ## How a mutation is sent

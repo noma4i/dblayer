@@ -14,6 +14,7 @@
 - Add the `unconfirmed` sync state and queue status.
 - Add the `unconfirmed` upload status.
 - End settled queued writes and uploads with `CompletedWithoutData`, without resending.
+- Add `sendAgain` to repeat an unconfirmed write on user consent.
 
 ### Changed
 
@@ -22,6 +23,7 @@
 ### Fixed
 
 - Keep a write with an unknown receipt instead of rolling it back.
+- Keep an active unconfirmed upload outcome past the seven-day cleanup.
 - Cancel a single upload with an unsent final mutation, also during rate limits.
 - Keep new batch positions when a member leaves during another file's copy.
 - Withdraw direct session calls cancelled while a rate limit delays them.

@@ -478,6 +478,12 @@ impl Database {
             super::write::Retried::Transfer(selected) => this_db.retry_transfer(epoch, model, row_id, selected, None).await,
         }
     }).await? }
+    /// Allows 1 repeat of the unconfirmed write `seq` of the queue under its `key`: `Ok` once the write is queued again.
+    pub async fn send_again(&self, epoch: u64, seq: i64, key: String) -> Result<(), DbError> { let this_db = self.clone(); super::database::on_core(self.scope(), async move {
+        this_db.account_call(epoch)?;
+        let Some(op_id) = u64::try_from(seq).ok().filter(|op_id| *op_id > 0) else { return Err(DbError::Invalid { detail: "seq names an operation of the queue".into() }) };
+        this_db.outbox_answer(this_db.life.send_again(epoch, op_id, key), "send_again").await.map(|_| ())
+    }).await? }
     pub async fn set_online(&self, online: bool) -> Result<(), DbError> { let this_db = self.clone(); super::database::on_core(self.scope(), async move {
         this_db.not_closed()?;
         match this_db.await_life(this_db.life.set_online(online, super::network_status::next_stamp())).await? {
