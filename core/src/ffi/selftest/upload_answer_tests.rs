@@ -3,10 +3,10 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 
 use super::rig_tests::bound;
-use super::upload_stand::{clip, plain, request, Answer, Stand, BLOB, CREATE_MOMENT, STEPS};
+use super::upload_stand::{clip, plain, request, Answer, OpenOrder, Stand, BLOB, CREATE_MOMENT, STEPS};
 use crate::ffi::wire::{WireSyncState, WireUploadStatus};
 use crate::ffi::tests::encrypted_tests::ThroughServer;
-use crate::ffi::{Config, Database, DbError, EncryptedConfig, EncryptedHttp, FetchPorts, OnlineSink, OpenPorts, OperationQueueStatus, PlatformObserver, ReadRequest, ReadValue, TestClock};
+use crate::ffi::{Config, Database, DbError, EncryptedConfig, EncryptedHttp, FetchPorts, OnlineSink, OpenPorts, OperationInfo, OperationQueueStatus, PlatformObserver, ReadRequest, ReadValue, TestClock};
 use crate::transport::encrypted::tests::bootstrap_tests::reply_with;
 use crate::transport::encrypted::tests::fake_server_tests::decrypt_request;
 use crate::transport::encrypted::tests::vectors_tests::{origin, pin, public_key_der_b64};
@@ -42,13 +42,18 @@ fn receipt_id(receipt: &Value) -> String {
     id.into()
 }
 
+/// The server of the process announces write receipts.
+pub(super) async fn announce_receipts(clock: Arc<TestClock>) {
+    let fetch = FetchPorts { http: Arc::new(ReceiptBootstrap), retries: None, observers: Some(Arc::new(Online)) };
+    let config = crate::transport::encrypted::tests::protocol_tests::config();
+    bound(crate::ffi::fetch_server_config_with_clock(config, crate::transport::AppPlatform::Ios, "3.8.0".into(), None, fetch, clock)).await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn receipt_upload_steps() {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
     let clock = TestClock::new(now);
-    let fetch = FetchPorts { http: Arc::new(ReceiptBootstrap), retries: None, observers: Some(Arc::new(Online)) };
-    let config = crate::transport::encrypted::tests::protocol_tests::config();
-    bound(crate::ffi::fetch_server_config_with_clock(config, crate::transport::AppPlatform::Ios, "3.8.0".into(), None, fetch, clock.clone())).await.unwrap();
+    announce_receipts(clock.clone()).await;
     let stand = Stand::new();
     let database = stand.open_with(None, &[CREATE_MOMENT], Some(clock)).await;
     stand.script.forget_documents();
@@ -76,26 +81,29 @@ async fn receipt_upload_steps() {
     database.close_now();
 }
 
-/// The public queue and the row show the kept write as unconfirmed under its stored key.
-async fn assert_unconfirmed(database: &Database, operation: Option<i64>, key: &str, row_id: &str) {
+/// The entry of the operation in the public queue.
+async fn queue_item(database: &Database, operation: Option<i64>, phase: &str) -> OperationInfo {
     let stream = database.subscribe_values(database.session_epoch(), ReadRequest::Operations);
     let items = match bound(stream.pull_next()).await {
         Some(ReadValue::Operations { items, .. }) => items,
-        other => panic!("the operation queue ended: {other:?}"),
+        other => panic!("{phase}: the operation queue ended: {other:?}"),
     };
     bound(stream.cancel()).await;
-    let shown = items.iter().find(|item| Some(item.seq) == operation).expect("the operation is in the public queue");
-    assert_eq!((shown.key.as_str(), shown.status), (key, OperationQueueStatus::Unconfirmed));
+    items.into_iter().find(|item| Some(item.seq) == operation).unwrap_or_else(|| panic!("{phase}: the operation is not in the public queue"))
+}
+
+/// The public queue and the row show the kept write as unconfirmed under its stored key.
+async fn assert_unconfirmed(database: &Database, operation: Option<i64>, key: &str, row_id: &str, phase: &str) {
+    let shown = queue_item(database, operation, phase).await;
+    assert_eq!((shown.key.as_str(), shown.status), (key, OperationQueueStatus::Unconfirmed), "{phase}");
     let row = bound(database.peek_row(database.session_epoch(), "Moment".into(), row_id.into())).await.unwrap().expect("the optimistic row stays");
-    assert_eq!(row.sync.state, WireSyncState::Unconfirmed);
+    assert_eq!(row.sync.state, WireSyncState::Unconfirmed, "{phase}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn receipt_unknown_queued_write_survives_restart() {
     let (stand, clock) = super::crash_image_support::timed_stand();
-    let fetch = FetchPorts { http: Arc::new(ReceiptBootstrap), retries: None, observers: Some(Arc::new(Online)) };
-    let config = crate::transport::encrypted::tests::protocol_tests::config();
-    bound(crate::ffi::fetch_server_config_with_clock(config, crate::transport::AppPlatform::Ios, "3.8.0".into(), None, fetch, clock.clone())).await.unwrap();
+    announce_receipts(clock.clone()).await;
     let directory = tempfile::tempdir().unwrap();
     let live = directory.path().join("live.sqlite");
     let database = stand.open_with(Some(&live), &[CREATE_MOMENT], Some(clock.clone())).await;
@@ -110,7 +118,7 @@ async fn receipt_unknown_queued_write_survives_restart() {
     let retained = |database: &Database| crate::ffi::tests::queue_view_tests::queued(database).iter().any(|held| Some(held.id.0) == operation);
     assert!(retained(&database), "the operation stays in the queue");
     let key = crate::ffi::tests::queue_view_tests::queued(&database).into_iter().find(|held| Some(held.id.0) == operation).expect("the operation has a stored key").client_mutation_id;
-    assert_unconfirmed(&database, operation, &key, &temporary).await;
+    assert_unconfirmed(&database, operation, &key, &temporary, "before close").await;
     assert_eq!(stand.script.count("CreateMoment"), 1);
     bound(database.close_database()).await.unwrap();
 
@@ -123,9 +131,56 @@ async fn receipt_unknown_queued_write_survives_restart() {
     crate::ffi::owners_drained(&reopened).await.unwrap();
 
     assert!(retained(&reopened), "the operation survives the restart");
-    assert_unconfirmed(&reopened, operation, &key, &temporary).await;
+    assert_unconfirmed(&reopened, operation, &key, &temporary, "after reopen").await;
     assert_eq!(stand.rig.server.seen().len(), requests, "the reopened database sends nothing");
     bound(reopened.close_database()).await.unwrap();
+}
+
+/// The row of an upload with an unknown final write: the row and its transfer are unconfirmed, without an error.
+async fn assert_upload_unconfirmed(stand: &Stand, database: &Database, operation: Option<i64>, key: &str, row_id: &str, phase: &str) {
+    assert_unconfirmed(database, operation, key, row_id, phase).await;
+    let row = bound(database.read_row(database.session_epoch(), "Moment".into(), row_id.into())).await.unwrap().expect("the optimistic row stays");
+    let upload = &row.uploads.iter().find(|entry| entry.action == "upload_clip").expect("the row shows the upload").upload;
+    let queued = queue_item(database, operation, phase).await.upload;
+    assert_eq!((row.sync.state, upload.status, queued.as_ref().map(|upload| upload.status)), (WireSyncState::Unconfirmed, WireUploadStatus::Unconfirmed, Some(WireUploadStatus::Unconfirmed)), "{phase}: row state, row upload, queue upload");
+    assert_eq!((&row.sync.error, &upload.error), (&None, &None), "{phase}");
+    assert_eq!((stand.script.count("CreateBlob"), stand.script.count("CreateMoment")), (1, 1), "{phase}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn receipt_unknown_upload_survives_cleanup() {
+    const EIGHT_DAYS_MILLIS: u64 = 8 * 24 * 60 * 60 * 1000;
+    const SERVER_SEQUENCE: i64 = 100;
+    let (stand, clock) = super::crash_image_support::timed_stand();
+    announce_receipts(clock.clone()).await;
+    let directory = tempfile::tempdir().unwrap();
+    let live = directory.path().join("live.sqlite");
+    let source = directory.path().join("photo.jpg");
+    std::fs::write(&source, b"image").unwrap();
+    let database = stand.open_with(Some(&live), &[CREATE_MOMENT], Some(clock.clone())).await;
+    stand.script.data("CreateBlob", BLOB);
+    stand.script.enqueue("CreateMoment", Answer::Unconfirmed(format!(r#"{{"error":"SEQUENCE_CONFLICT","serverSequence":{SERVER_SEQUENCE},"receipt":"unknown"}}"#)));
+
+    let sent = bound(database.send(clip("Moment", r#"{"text":"group"}"#, "upload_clip", &source, database.session_epoch()))).await.unwrap();
+    let temporary = sent.optimistic_value.as_ref().unwrap().id.clone();
+    let operation = sent.operation;
+    let outcome = bound(database.confirmed(sent.clone(), true)).await;
+    assert!(matches!(outcome, Err(DbError::Unconfirmed)), "{outcome:?}");
+    let pairs = stand.script.operation_pairs("CreateMoment");
+    assert!(pairs.iter().all(|(_, sequence)| sequence.is_some_and(|sequence| sequence <= SERVER_SEQUENCE)), "{pairs:?}");
+    let key = crate::ffi::tests::queue_view_tests::queued(&database).into_iter().find(|held| Some(held.id.0) == operation).expect("the upload stays in the queue").client_mutation_id;
+    assert_upload_unconfirmed(&stand, &database, operation, &key, &temporary, "before close").await;
+    bound(database.close_database()).await.unwrap();
+
+    for (phase, passed) in [("reopen on the same clock", 0), ("reopen after eight days", EIGHT_DAYS_MILLIS)] {
+        clock.advance(passed);
+        let reopened = stand.open_ordered(Some(&live), &[CREATE_MOMENT], Some(clock.clone()), OpenOrder::RegisterFirst).await;
+        bound(crate::ffi::settled(&reopened)).await.unwrap();
+        assert_upload_unconfirmed(&stand, &reopened, operation, &key, &temporary, phase).await;
+        let outcome = bound(reopened.confirmed(sent.clone(), true)).await;
+        assert!(matches!(outcome, Err(DbError::Invalid { .. })), "{phase}: {outcome:?}");
+        bound(reopened.close_database()).await.unwrap();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
