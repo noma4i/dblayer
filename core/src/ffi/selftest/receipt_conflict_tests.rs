@@ -1,6 +1,6 @@
 //! Write receipts: a conflict answered with `none` renumbers the same write, at most 3 times in a row; `done` and `unknown` settle it.
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde_json::{json, Value};
 
@@ -21,11 +21,13 @@ impl PlatformObserver for Online {
 
 /// Announces receipts at bootstrap and refuses the first `conflicts` pairs of the write with a cursor 2 ahead of the pair.
 /// The refusal carries `receipt` and the envelope sequence `outer`.
+/// With `spent` set, a repeated pair is answered at its own sequence with that receipt, without data.
 struct ConflictHttp {
     world: Arc<World>,
     conflicts: AtomicUsize,
     receipt: &'static str,
     outer: Option<i64>,
+    spent: OnceLock<&'static str>,
     sent: Mutex<Vec<Value>>,
 }
 
@@ -53,6 +55,9 @@ impl EncryptedHttp for ConflictHttp {
             let mut body = json!({"error": "SEQUENCE_CONFLICT", "serverSequence": sequence + 2, "receipt": self.receipt});
             if self.receipt == "done" { body["receiptIds"] = json!([]); }
             seal_response(&envelope, self.outer, body)
+        } else if let Some(&receipt) = self.spent.get().filter(|_| envelope["body"]["receipt"]["repeat"] == true) {
+            let body = if receipt == "done" { json!({"receipt": receipt, "receiptIds": ["row-1"]}) } else { json!({"receipt": receipt, "serverSequence": sequence}) };
+            seal_response(&envelope, Some(sequence), body)
         } else {
             seal_response(&envelope, Some(sequence), json!({"data": {"unregisterDevice": {"ok": true}}}))
         };
@@ -66,7 +71,7 @@ async fn signed_in(conflicts: usize) -> (Arc<Database>, Arc<ConflictHttp>) {
 
 async fn answering(conflicts: usize, receipt: &'static str, outer: Option<i64>) -> (Arc<Database>, Arc<ConflictHttp>) {
     let world = World::new("server", "A", true);
-    let http = Arc::new(ConflictHttp { world: world.clone(), conflicts: conflicts.into(), receipt, outer, sent: Default::default() });
+    let http = Arc::new(ConflictHttp { world: world.clone(), conflicts: conflicts.into(), receipt, outer, spent: Default::default(), sent: Default::default() });
     let mut config = crate::transport::encrypted::tests::protocol_tests::config();
     config.endpoints.session_operations.insert("login_link".into(), EncryptedSessionOperation { path: "/api/auth/login_link".into(), class: crate::transport::EncryptedOperationClass::Authenticated });
     let clock = TestClock::new(1_000_000);
@@ -183,4 +188,34 @@ async fn a_negative_sequence_on_a_conflict_is_not_an_unspent_receipt() {
     assert!(matches!(next, Err(DbError::Session { code: SessionCode::SequenceConflict, .. })), "{next:?}");
     bound(database.close_database()).await.unwrap();
     assert_eq!(sent(&http).len(), 1);
+}
+
+/// The renumbered write is answered as already spent: no success is made up, and the next action takes the following number.
+async fn assert_spent(receipt: &'static str) {
+    let (database, http) = signed_in(1).await;
+    http.spent.set(receipt).unwrap();
+    let settled = write(&database).await;
+    assert!(settled.is_err(), "{receipt}: {settled:?}");
+
+    let next = write(&database).await;
+    assert!(next.is_ok(), "{receipt}: {next:?}");
+    let pairs = sent(&http);
+    assert_eq!(pairs.len(), 3, "{receipt}");
+    assert_renumbered(&pairs[0], &pairs[1]);
+    assert_eq!(pairs[2]["sequence"].as_i64(), pairs[1]["sequence"].as_i64().map(|sequence| sequence + 1), "{receipt}");
+    let next_id = receipt_id(&pairs[2]);
+    assert_ne!(next_id, receipt_id(&pairs[0]), "{receipt}");
+    assert_eq!(pairs[2]["body"]["receipt"], json!({"id": next_id, "epoch": "server-a", "repeat": false}), "{receipt}");
+    bound(database.close_database()).await.unwrap();
+    assert_eq!(sent(&http).len(), 3, "{receipt}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_done_spent_receipt_settles_the_write_without_data() {
+    assert_spent("done").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unknown_spent_receipt_settles_the_write_without_data() {
+    assert_spent("unknown").await;
 }
