@@ -117,7 +117,8 @@ impl OutboxState {
                 }
                 if let Some(operation) = self.ops.get(&op_id) {
                     let families = Self::stale_families_of(operation);
-                    if !families.is_empty() { fx.push(Effect::Run(OutboxEffect::Stale { families, rows: Vec::new(), revision })); }
+                    let rows = Self::receipt_debts(operation);
+                    if !families.is_empty() || !rows.is_empty() { fx.push(Effect::Run(OutboxEffect::Stale { families, rows, revision })); }
                 }
                 let result = self.ops.get(&op_id).and_then(|operation| operation.result.clone());
                 let row_id = self.ops.get(&op_id).map(|operation| operation.landed.clone().unwrap_or_else(|| operation.op.row_id.clone()));

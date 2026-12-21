@@ -22,7 +22,22 @@ pub struct DecodeJob {
     pub temp: Option<String>,
     /// The group of a batch mutation: the answer lists its elements, each one replaces the temporary row with the same correlation key.
     pub batch: Option<u64>,
-    pub body: String,
+    pub body: DecodeBody,
+}
+
+/// What the call of an operation left to read: the text of its answer, or a write receipt of a run without a result.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DecodeBody {
+    Answer(String),
+    NoData,
+}
+
+impl From<String> for DecodeBody {
+    fn from(text: String) -> Self { DecodeBody::Answer(text) }
+}
+
+impl From<&str> for DecodeBody {
+    fn from(text: &str) -> Self { DecodeBody::Answer(text.into()) }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,8 +47,10 @@ pub enum Decoded {
     Land { rows: Vec<(String, Vec<RowValue>)>, swaps: Vec<(String, String)>, stale: Vec<(String, String)>, result: Option<String>, missing: Vec<String> },
     /// The server accepted the mutation, the rows of its answer do not decode: Outbox lands the answer without rows.
     Unreadable { stale: Vec<(String, String)> },
-    /// The server refused or the answer cannot be read. A temporary refusal is sent again. `stale` and `owe` (a GraphQL refusal only): the refetch scopes of the action and the `node` scope of its model, owed a reread when the refusal rolls the change back (M87).
-    Refused { temporary: bool, detail: String, stale: Vec<(String, String)>, owe: Option<String> },
+    /// The write ran and there is no result: the refetch scopes of the action and the `node` scopes that read the visible ids of the receipt.
+    NoData { stale: Vec<(String, String)>, owe: Vec<(String, String)> },
+    /// The server refused or the answer cannot be read. A temporary refusal is sent again. `stale` and `owe` (a GraphQL refusal only): the refetch scopes of the action and its `node` scopes; a rolled back refusal owes a reread to the receiver alone (M87).
+    Refused { temporary: bool, detail: String, stale: Vec<(String, String)>, owe: Vec<(String, String)> },
 }
 
 /// The (model, scope) pairs an action refetches.
@@ -41,19 +58,37 @@ fn refetch_pairs(owner: &str, declared: &crate::schema::ActionDeclaration) -> Ve
     declared.refetch.iter().map(|name| name.split_once('.').map_or_else(|| (owner.to_string(), name.clone()), |(model, relation)| (model.to_string(), relation.to_string()))).collect()
 }
 
-fn refused(detail: impl Into<String>) -> Decoded { Decoded::Refused { temporary: false, detail: super::failure::of_graphql(detail.into(), None), stale: Vec::new(), owe: None } }
+/// The refetch scopes of the action, and the (model, `node` relation) of its model and of each model its `lands` declare.
+fn reread_scopes(db: &Store, job: &DecodeJob) -> (Vec<(String, String)>, Vec<(String, String)>) {
+    let spec = db.spec(&job.model).ok();
+    let declared = spec.iter().flat_map(|spec| spec.actions.iter().find(|declared| declared.name == job.action)).next();
+    let stale = declared.into_iter().flat_map(|declared| refetch_pairs(&job.model, declared)).collect();
+    let mut targets: Vec<(String, String)> = Vec::new();
+    for model in std::iter::once(&job.model).chain(declared.into_iter().flat_map(|declared| declared.lands.iter().map(|landing| &landing.model))) {
+        let Some(relation) = db.spec(model).ok().and_then(|spec| spec.node_scope().map(|relation| relation.name.clone())) else { continue };
+        let target = (model.clone(), relation);
+        if !targets.contains(&target) { targets.push(target); }
+    }
+    (stale, targets)
+}
+
+fn refused(detail: impl Into<String>) -> Decoded { Decoded::Refused { temporary: false, detail: super::failure::of_graphql(detail.into(), None), stale: Vec::new(), owe: Vec::new() } }
 
 /// `root_of` gives the root field of a registered mutation.
 pub fn decode_answer(db: &Store, root_of: &dyn Fn(&str) -> Option<String>, job: &DecodeJob) -> Decoded {
-    let parsed = serde_json::from_str::<Value>(&job.body).ok();
+    let DecodeBody::Answer(body) = &job.body else {
+        let (stale, owe) = reread_scopes(db, job);
+        return Decoded::NoData { stale, owe };
+    };
+    let parsed = serde_json::from_str::<Value>(body).ok();
     let temporary = false;
     if let Some(body) = parsed.as_ref().filter(|body| body.get("error").is_some()) {
         if let Some(refusal) = crate::transport::refusal(body) {
             let code = match refusal { crate::transport::Refusal::Session(code) => code.name().to_string(), crate::transport::Refusal::Graphql(code) => code };
-            return Decoded::Refused { temporary, detail: super::failure::of_graphql(code, None), stale: Vec::new(), owe: None };
+            return Decoded::Refused { temporary, detail: super::failure::of_graphql(code, None), stale: Vec::new(), owe: Vec::new() };
         }
     }
-    let Ok(answer) = serde_json::from_str::<crate::transport::Response>(&job.body) else { return refused("the answer is not a GraphQL response") };
+    let Ok(answer) = serde_json::from_str::<crate::transport::Response>(body) else { return refused("the answer is not a GraphQL response") };
     if !answer.errors.is_empty() && job.action == "destroy" && answer.errors.iter().all(|error| error.code() == Some("NOT_FOUND")) {
         let stale = db.spec(&job.model).map(|spec| spec.relations.iter().filter(|relation| relation.remote.is_some()).map(|relation| (job.model.clone(), relation.name.clone())).collect()).unwrap_or_default();
         return Decoded::MissingDestroy { stale };
@@ -61,10 +96,9 @@ pub fn decode_answer(db: &Store, root_of: &dyn Fn(&str) -> Option<String>, job: 
     if !answer.errors.is_empty() {
         let messages: Vec<&str> = answer.errors.iter().map(|error| error.message.as_str()).collect();
         let detail = super::failure::of_graphql(messages.join("; "), answer.extensions());
-        if answer.errors.iter().any(|error| error.code() == Some("UNAUTHENTICATED")) { return Decoded::Refused { temporary, detail, stale: Vec::new(), owe: None }; }
-        let spec = db.spec(&job.model).ok();
-        let stale = spec.iter().flat_map(|spec| spec.actions.iter().find(|declared| declared.name == job.action)).flat_map(|declared| refetch_pairs(&job.model, declared)).collect();
-        return Decoded::Refused { temporary, detail, stale, owe: spec.and_then(|spec| spec.node_scope().map(|relation| relation.name.clone())) };
+        if answer.errors.iter().any(|error| error.code() == Some("UNAUTHENTICATED")) { return Decoded::Refused { temporary, detail, stale: Vec::new(), owe: Vec::new() }; }
+        let (stale, owe) = reread_scopes(db, job);
+        return Decoded::Refused { temporary, detail, stale, owe };
     }
     let data = answer.data.unwrap_or(Value::Null);
     let Ok(spec) = db.spec(&job.model) else { return refused(format!("unknown model {}", job.model)) };

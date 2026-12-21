@@ -333,6 +333,10 @@ A server can also answer a conflict, or the repeated mutation, with `receipt: "d
 Nothing is sent again and later writes go on. A direct write has no GraphQL result then:
 `done` throws `DbError.CompletedWithoutData(receiptIds)` with the ids you may see, possibly none,
 and `unknown` throws `DbError.Unconfirmed`. Neither error permits a new write.
+A queued mutation that ends with `done` reads again what it changed.
+A visible id is read again when the database stores its row in the model of the mutation or in a model its `lands` declare.
+The row is read through the `node` scope of its model. The `refetch` scopes of the action are reloaded.
+A model without a `node` scope reads no row by id, and no ids mean no row is read.
 After `unknown` is committed, the open database asks once for updated receipt settings, using the last accepted release.
 The refresh requires a config that was previously accepted in this process.
 It asks when the network is available for ordinary requests and leaves saved requests unchanged.

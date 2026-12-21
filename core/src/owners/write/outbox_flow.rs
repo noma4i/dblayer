@@ -690,7 +690,8 @@ impl OutboxState {
 
 impl OutboxState {
     /// The answer of the server is read into rows outside the actor: the codec of the operation is the same for a live and a saved answer.
-    pub(super) fn decode_answer(&self, op_id: OpId, body: String, fx: &mut Effects<Outbox>) {
+    pub(super) fn decode_answer(&self, op_id: OpId, body: impl Into<super::answer::DecodeBody>, fx: &mut Effects<Outbox>) {
+        let body = body.into();
         let operation = &self.ops[&op_id];
         let temp = Some(operation.op.row_id.clone()).filter(|row| crate::identity::is_temp_id(row)).or_else(|| operation.op.effects.rows.iter().find(|row| row.model == operation.op.model && crate::identity::is_temp_id(&row.row_id)).map(|row| row.row_id.clone()));
         let batch = match &operation.op.origin { OpSource::TransferGroup { batch_id, .. } => Some(*batch_id), _ => None };
@@ -777,7 +778,7 @@ impl OutboxState {
         self.store(op_id, CommitKind::Unconfirmed, fx);
     }
 
-    /// The write ran without a result: the operation lands with no rows, its outcome is saved with the removal of the intent.
+    /// The write ran without a result: the operation lands with no rows, its outcome and its rereads are saved with the removal of the intent.
     fn complete_without_data(&mut self, now: u64, op_id: OpId, receipt_ids: Vec<String>, fx: &mut Effects<Outbox>) {
         if let Some(operation) = self.ops.get_mut(&op_id) {
             operation.stage = Stage::Landing;
@@ -787,8 +788,9 @@ impl OutboxState {
             operation.reject_error = None;
             operation.failed_errors.remove(&operation.cycle_id);
             operation.outcome = Some(OutboxOutcome::CompletedWithoutData { receipt_ids });
+            operation.rows_pending = true;
         }
-        self.store(op_id, CommitKind::Land, fx);
+        self.decode_answer(op_id, super::answer::DecodeBody::NoData, fx);
         self.drain(now, fx);
     }
 

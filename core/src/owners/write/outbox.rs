@@ -245,8 +245,15 @@ impl OutboxState {
     /// The temp ids of the rows the operation creates.
     /// M87: the receiver row of a refused action that stays after the rollback owes a reread by the `node` scope of its model.
     pub(super) fn rejection_debt(operation: &QueuedOperation) -> Option<(String, String, String)> {
-        let relation = operation.owe.as_ref().filter(|_| operation.stage == Stage::RollingBack(Why::Rejected) && Self::created_temps(operation).is_empty())?;
-        Some((operation.op.model.clone(), operation.op.row_id.clone(), relation.clone()))
+        let (model, relation) = operation.owe.iter().find(|(model, _)| *model == operation.op.model).filter(|_| operation.stage == Stage::RollingBack(Why::Rejected) && Self::created_temps(operation).is_empty())?;
+        Some((model.clone(), operation.op.row_id.clone(), relation.clone()))
+    }
+
+    /// The rows a write without a result owes a reread: each visible id of its receipt once, by each of its `node` scopes.
+    pub(super) fn receipt_debts(operation: &QueuedOperation) -> Vec<(String, String, String)> {
+        let Some(OutboxOutcome::CompletedWithoutData { receipt_ids }) = &operation.outcome else { return Vec::new() };
+        let mut seen = std::collections::BTreeSet::new();
+        receipt_ids.iter().filter(|id| seen.insert(id.as_str())).flat_map(|id| operation.owe.iter().map(move |(model, relation)| (model.clone(), id.clone(), relation.clone()))).collect()
     }
 
     pub(super) fn created_temps(operation: &QueuedOperation) -> Vec<String> {
@@ -368,7 +375,7 @@ impl OutboxState {
                 missing: Vec::new(),
                 result: None,
                 stale: Vec::new(),
-                owe: None,
+                owe: Vec::new(),
                 landed: None,
                 shown: None,
                 recorded: false,
@@ -444,6 +451,7 @@ impl OutboxState {
                 .chain(operation.landing.iter().map(|(model, rows)| StoreOp::Rows { model: model.clone(), rows: rows.clone() }))
                 .chain(operation.missing_destroy.then(|| StoreOp::RemoveServerRows { model: operation.op.model.clone(), ids: vec![operation.op.row_id.clone()] }))
                 .chain((!operation.stale.is_empty()).then(|| StoreOp::StaleFamilies { families: operation.stale.clone() }))
+                .chain(Self::receipt_debts(operation).into_iter().map(|(model, id, relation)| StoreOp::OweReread { model, id, relation }))
                 .chain([StoreOp::RemoveIntent { op_id }, StoreOp::RemoveAnswer { request_id: operation.request_id }])
                 .collect(),
             CommitKind::Rollback if operation.restore_element.is_some() => operation.restore_element.iter().map(|(table, key)| StoreOp::DiscardRestoreFailed { table: table.clone(), key: key.clone() }).chain([StoreOp::RemoveIntent { op_id }]).collect(),
@@ -923,7 +931,7 @@ impl OutboxState {
 
     pub(super) fn handle(&mut self, now: u64, input: OutboxInput, fx: &mut Effects<Outbox>) {
         let answered = match &input {
-            OutboxInput::Response { op_id, .. } | OutboxInput::MissingDestroy { op_id, .. } | OutboxInput::Unreadable { op_id, .. } | OutboxInput::TransportError { op_id, .. } | OutboxInput::Dropped { op_id } | OutboxInput::Refused { op_id, .. } => Some(*op_id),
+            OutboxInput::Response { op_id, .. } | OutboxInput::MissingDestroy { op_id, .. } | OutboxInput::Unreadable { op_id, .. } | OutboxInput::NoData { op_id, .. } | OutboxInput::TransportError { op_id, .. } | OutboxInput::Dropped { op_id } | OutboxInput::Refused { op_id, .. } => Some(*op_id),
             OutboxInput::Answered { req_id, .. } => self.ops.values().find(|operation| operation.request_id == *req_id).map(|operation| operation.op_id),
             _ => None,
         };
@@ -997,6 +1005,10 @@ impl OutboxState {
             OutboxInput::Response { op_id, rows, swaps, stale, result, missing, errors } => self.on_response(now, op_id, super::outbox_flow::Answered { rows, swaps, stale, result, missing, missing_destroy: false, unreadable: false }, errors, fx),
             OutboxInput::MissingDestroy { op_id, stale } => self.on_response(now, op_id, super::outbox_flow::Answered { rows: Vec::new(), swaps: Vec::new(), stale, result: None, missing: Vec::new(), missing_destroy: true, unreadable: false }, None, fx),
             OutboxInput::Unreadable { op_id, stale } => self.on_response(now, op_id, super::outbox_flow::Answered { rows: Vec::new(), swaps: Vec::new(), stale, result: None, missing: Vec::new(), missing_destroy: false, unreadable: true }, None, fx),
+            OutboxInput::NoData { op_id, stale, owe } => {
+                if let Some(operation) = self.ops.get_mut(&op_id) { operation.owe = owe; }
+                self.on_response(now, op_id, super::outbox_flow::Answered { rows: Vec::new(), swaps: Vec::new(), stale, result: None, missing: Vec::new(), missing_destroy: false, unreadable: false }, None, fx)
+            }
             OutboxInput::OutcomeReadFailed { reply } => Self::reply(fx, reply, OutboxAnswer::Err(Fault::Runtime("the outcome read failed".into()))),
             OutboxInput::TransportError { op_id, temporary } => self.transport_failed(now, op_id, temporary, None, fx),
             OutboxInput::Dropped { op_id } => self.transport_failed(now, op_id, true, None, fx),

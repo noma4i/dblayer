@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use super::answer::{DecodeJob, Decoded};
+use super::answer::{DecodeBody, DecodeJob, Decoded};
 use super::outbox::{Outbox, OutboxAnswer, OutboxEffect, OutboxInput};
 use crate::owners::contract::{Drained, ReplyId};
 use crate::runtime::{Back, EffectRunner, Epoch, EpochStamp};
@@ -51,7 +51,10 @@ impl EffectRunner<Outbox> for OutboxExecutor {
             }
             OutboxEffect::Decode(job) => {
                 let Some((handle, decode)) = self.decode.clone() else {
-                    return back.reply(stamp, OutboxInput::Refused { op_id: job.op_id, temporary: false, detail: "the answer cannot be read".into() });
+                    return back.reply(stamp, match job.body {
+                        DecodeBody::NoData => OutboxInput::NoData { op_id: job.op_id, stale: Vec::new(), owe: Vec::new() },
+                        DecodeBody::Answer(_) => OutboxInput::Refused { op_id: job.op_id, temporary: false, detail: "the answer cannot be read".into() },
+                    });
                 };
                 let (back, watch) = (back.clone(), back.watch(super::outbox_types::DECODE_TASK | job.op_id));
                 let launch = self.counted.as_ref().map(crate::runtime::Handle::launch);
@@ -61,8 +64,9 @@ impl EffectRunner<Outbox> for OutboxExecutor {
                         Decoded::MissingDestroy { stale } => OutboxInput::MissingDestroy { op_id: job.op_id, stale },
                         Decoded::Land { rows, swaps, stale, result, missing } => OutboxInput::Response { op_id: job.op_id, rows, swaps, stale, result, missing, errors: None },
                         Decoded::Unreadable { stale } => OutboxInput::Unreadable { op_id: job.op_id, stale },
+                        Decoded::NoData { stale, owe } => OutboxInput::NoData { op_id: job.op_id, stale, owe },
                         Decoded::Refused { temporary, detail, stale, owe } => {
-                            if owe.is_some() || !stale.is_empty() { back.reply(stamp, OutboxInput::RefusalDebt { op_id: job.op_id, stale, owe }); }
+                            if !owe.is_empty() || !stale.is_empty() { back.reply(stamp, OutboxInput::RefusalDebt { op_id: job.op_id, stale, owe }); }
                             OutboxInput::Refused { op_id: job.op_id, temporary, detail }
                         }
                     };

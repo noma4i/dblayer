@@ -266,13 +266,15 @@ pub enum OutboxInput {
     MissingDestroy { op_id: OpId, stale: Vec<(String, String)> },
     /// The server accepted the mutation but the rows of its answer do not decode: the answer lands without rows (D-470).
     Unreadable { op_id: OpId, stale: Vec<(String, String)> },
+    /// A write receipt of a run without a result: the operation lands with no rows and owes its rereads.
+    NoData { op_id: OpId, stale: Vec<(String, String)>, owe: Vec<(String, String)> },
     TransportError { op_id: OpId, temporary: bool },
     /// The answer of Session to the `Mutate` with `req_id`: Outbox finds its operation and has the answer read.
     Answered { req_id: RequestId, outcome: crate::owners::session::AuthorOutcome },
     /// The answer could not be landed: `detail` is the text the row and the outcome show.
     Refused { op_id: OpId, temporary: bool, detail: String },
     /// What the server refusal owes a reread when it rolls the change back; it comes before its `Refused`.
-    RefusalDebt { op_id: OpId, stale: Vec<(String, String)>, owe: Option<String> },
+    RefusalDebt { op_id: OpId, stale: Vec<(String, String)>, owe: Vec<(String, String)> },
     Dropped { op_id: OpId },
     /// The task that reads the outcome of `reply` from the Store panicked.
     OutcomeReadFailed { reply: ReplyId },
@@ -418,8 +420,8 @@ pub struct QueuedOperation {
     pub result: Option<String>,
     /// The (model, relation) pairs the action refetches: their windows turn stale when the answer lands.
     pub stale: Vec<(String, String)>,
-    /// The `node` scope of the model: the receiver row owes a reread by it after a refusal rolled the change back.
-    pub owe: Option<String>,
+    /// The (model, `node` relation) pairs that can reread a row: the receiver after a rolled back refusal, the visible ids of a receipt.
+    pub owe: Vec<(String, String)>,
     /// The root row of the answer that landed (the real id of a `create`, the row an action returned).
     pub landed: Option<String>,
     /// The row the landing batch shows: the value of the confirmed outcome, fixed by that batch.
