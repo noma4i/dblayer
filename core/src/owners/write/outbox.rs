@@ -118,7 +118,7 @@ impl OutboxState {
     /// The operation may go out: its purpose has the access it needs. The ordinary access implies the physical path.
     pub(super) fn eligible(&self, origin: &OpSource) -> bool { if Self::purpose_of(origin) == PURPOSE_TRANSFER { self.online.is_some() && self.physical } else { self.is_online() } }
 
-    pub(super) fn eligible_op(&self, op_id: OpId) -> bool { self.ops.get(&op_id).is_some_and(|operation| self.eligible(&operation.op.origin)) }
+    pub(super) fn eligible_op(&self, op_id: OpId) -> bool { !self.cancel_held(op_id) && self.ops.get(&op_id).is_some_and(|operation| self.eligible(&operation.op.origin)) }
 
     pub fn new(epoch: Epoch, peers: OutboxPeers) -> Self {
         Self {
@@ -683,7 +683,7 @@ impl OutboxState {
     /// A Queued operation on a free row ends `Rejected{Expired}` when its time is over, else goes to the network while a slot is free: the first `Mutate` of the cycle at once, a repeat after its attempt is written, the 41st attempt never.
     pub(super) fn try_start(&mut self, now: u64, op_id: OpId, fx: &mut Effects<Outbox>) {
         let Some(operation) = self.ops.get(&op_id) else { return };
-        if operation.stage != Stage::Queued || !self.eligible(&operation.op.origin) {
+        if operation.stage != Stage::Queued || !self.eligible_op(op_id) {
             return;
         }
         if let Err(detail) = Self::awaited_temps(operation) {
@@ -950,6 +950,10 @@ impl OutboxState {
             self.replaced(fx, *target, Err(Fault::Rejected(RejectReason::Storage(error.clone()))));
             return;
         }
+        if let (Some(_), OutboxInput::CancelTransfer { transfer_id, cycle_id, .. }) = (&self.queue_error, &input) {
+            self.cancel_refused(*transfer_id, *cycle_id, fx);
+            return;
+        }
         if let (Some(error), OutboxInput::RetryTransfer { uploads, .. }) = (&self.queue_error, &input) {
             self.retry_transfer_answer(uploads.iter().map(|row| (row.transfer_id, row.cycle_id)).collect(), Err(Fault::Rejected(RejectReason::Storage(error.clone()))), fx);
             return;
@@ -978,6 +982,7 @@ impl OutboxState {
             OutboxInput::ReserveActiveReplacement { epoch, target, transfer_id, cycle_id } => self.reserve_active_replacement(epoch, target, (transfer_id, cycle_id), fx),
             OutboxInput::Withdrawn { epoch, op_id, req_id, transfer, withdrawn } => self.withdrawn(epoch, (op_id, req_id, transfer), withdrawn, fx),
             OutboxInput::FinishReplacement { target, committed } => self.finish_replacement(now, target, committed, fx),
+            OutboxInput::CancelTransfer { epoch, transfer_id, cycle_id } => self.cancel_transfer(epoch, (transfer_id, cycle_id), fx),
             OutboxInput::SubmitReserved { epoch, op_id, op, created_at } => self.submit_reserved(now, epoch, op_id, op, created_at, fx),
             OutboxInput::Restored { .. } | OutboxInput::RestoreFailed { .. } | OutboxInput::ReservedFloor { .. } | OutboxInput::AliasesRestored { .. } => {}
             OutboxInput::OrphanAnswers { request_ids } => self.remove_orphan_answers(request_ids, fx),

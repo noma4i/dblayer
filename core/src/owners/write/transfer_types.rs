@@ -373,6 +373,8 @@ pub enum TransferInput {
     RetryOutcome { cycles: Vec<(TransferId, CycleId)>, result: Result<i64, Fault> },
     RetryCurrent { cycles: Vec<(TransferId, CycleId)> },
     DiscardOutcome { key: Key, result: Result<(), Fault> },
+    /// Outbox could not prove the final request withdrawn: `cancel_upload` answers `false`.
+    CancelRefused { transfer_id: TransferId, cycle_id: CycleId },
     Outcome { receipt: Receipt, reply: ReplyId, discard_on_failure: bool },
     /// A `Blob` stream follows the key `model:row:action`, also before a transfer exists.
     StatusInterestPlus { key: Key, stream_id: StreamId, generation: u64 },
@@ -763,6 +765,8 @@ pub struct Transfer {
     pub supply_local: String,
     pub discard_waiters: Vec<ReplyId>,
     pub discard_sent: bool,
+    /// `cancel_upload` callers of `Mutating` that wait for the withdrawal proof of Outbox.
+    pub withdraw_waiters: Vec<ReplyId>,
     pub new_source: Option<ActiveSource>,
     /// The state before a retry with a new source: the copy and the metadata stay until the new copy is committed.
     pub previous: Option<Box<Transfer>>,

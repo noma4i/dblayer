@@ -771,6 +771,7 @@ impl TransferState {
         replies.extend(transfer.commit_reply.take());
         replies.extend(transfer.staged_failed.take().and_then(|(rep, _)| rep));
         replies.append(&mut transfer.discard_waiters);
+        replies.append(&mut transfer.withdraw_waiters);
         let in_flight = std::mem::replace(&mut transfer.in_flight, false) && transfer.stage != TransferStage::PersistingAttempt;
         let grouped = transfer.batch_id.and_then(|group| self.groups.get_mut(&group).and_then(|group| group.reply.take()));
         let copying = matches!(Self::lead_stage(transfer), TransferStage::Copying | TransferStage::CopyReady);
@@ -1169,6 +1170,7 @@ impl TransferState {
                 if !self.record_retry_answer(&cycles, RetryAnswer::Current) { self.retry_mutation_outcome(&cycles, Err(super::outbox::Fault::InFlight), fx); }
             }
             TransferInput::DiscardOutcome { key, result } => self.discard_outcome(&key, result, fx),
+            TransferInput::CancelRefused { transfer_id, cycle_id } => self.cancel_refused(transfer_id, cycle_id, fx),
             TransferInput::Outcome { receipt, reply, discard_on_failure } => self.outcome(receipt, reply, discard_on_failure, fx),
             TransferInput::StatusInterestPlus { key, stream_id, generation } => self.interest_plus(key, (stream_id, generation), fx),
             TransferInput::StatusInterestMinus { key, stream_id } => self.interest_minus(&key, stream_id),

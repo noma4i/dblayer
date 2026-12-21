@@ -147,6 +147,7 @@ impl TransferState {
             supply_local: String::new(),
             discard_waiters: Vec::new(),
             discard_sent: false,
+            withdraw_waiters: Vec::new(),
             new_source: None,
             previous: None,
             failed_at: None,

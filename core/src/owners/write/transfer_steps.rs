@@ -398,6 +398,14 @@ impl TransferState {
 
     pub(super) fn mutation_outcome(&mut self, now: crate::runtime::Time, id: TransferId, (outcome, row_never_created): (OutboxOutcome, bool), fx: &mut Fx) {
         if !self.waits_for_discard(id) { return; }
+        if let Some(transfer) = self.transfers.get_mut(&id).filter(|transfer| !transfer.withdraw_waiters.is_empty()) {
+            match outcome {
+                // D-496: a cancelled upload keeps its prepared file.
+                OutboxOutcome::Discarded => if transfer.prepare.is_none() && transfer.source_sha256.is_some() && transfer.prepare_sha256.is_some() { transfer.keep_prepared = Some((uuid::Uuid::new_v4().to_string(), now.0)); },
+                OutboxOutcome::Ended(_) => {}
+                _ => for waiter in std::mem::take(&mut transfer.withdraw_waiters) { reply(fx, waiter, TransferAnswer::Cancelled(false)); },
+            }
+        }
         let waiting = self.transfers.get(&id).is_some_and(|transfer| !transfer.discard_waiters.is_empty() || !transfer.cancel_replies.is_empty());
         let failed_waiting = waiting && self.stage_of(id) == Some(TransferStage::Failed);
         let next_single = (!matches!(outcome, OutboxOutcome::Ended(_)) && !(failed_waiting && !matches!(outcome, OutboxOutcome::Confirmed { .. } | OutboxOutcome::Discarded))).then(|| self.group_entry(id)).flatten().filter(|group| self.phase_of(*group) == Some(BatchPhase::Singles));

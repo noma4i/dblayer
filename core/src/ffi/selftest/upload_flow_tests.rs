@@ -85,6 +85,47 @@ async fn a_singleton_upload_is_visible_on_its_current_row() {
     rig.database.close_now();
 }
 
+/// PUT, CreateBlob and ChatUpdatePhoto requests the stand saw.
+fn blob_requests(rig: &Rig) -> (usize, usize, usize) {
+    (puts(rig), rig.world.count("CreateBlob"), rig.world.count("ChatUpdatePhoto"))
+}
+
+/// P-XFER cancel of a single upload whose bytes the server already holds: the final request has not been handed to the transport.
+#[tokio::test(flavor = "multi_thread")]
+async fn offline_cached_cancel_before_transport() {
+    let world = World::new("server", "A", true);
+    let (directory, first_path) = source("first.jpg", b"jpeg");
+    let database_path = directory.path().join("test.sqlite");
+    let (rig, credentials) = Rig::signed_on_file(&database_path, world.clone(), singleton_photo_model).await;
+    let database = &rig.database;
+    let epoch = database.session_epoch();
+    bound(database.refresh(epoch, "User".into(), Some("profile".into()), "{}".into())).await.unwrap();
+    let upload = |path: &str| database.upload(epoch, "User".into(), crate::schema::SINGLETON.into(), "photo".into(), request(path, json!({})));
+    let prime = bound(upload(&first_path)).await.unwrap();
+    bound(database.confirmed(prime, false)).await.unwrap();
+    bound(crate::ffi::settled(database)).await.unwrap();
+    assert_eq!(blob_requests(&rig), (1, 1, 1));
+
+    database.set_online(false).await.unwrap();
+    let (_second_directory, second_path) = source("second.jpg", b"jpeg");
+    let receipt = bound(upload(&second_path)).await.unwrap();
+    bound(crate::ffi::settled(database)).await.unwrap();
+    assert!(bound(database.cancel_upload(epoch, "User".into(), crate::schema::SINGLETON.into(), "photo".into())).await.unwrap(), "no final request was handed to the transport");
+    assert!(matches!(bound(database.confirmed(receipt, false)).await, Err(crate::ffi::DbError::Interrupted { .. })));
+
+    database.set_online(true).await.unwrap();
+    bound(crate::ffi::settled(database)).await.unwrap();
+    assert_eq!(blob_requests(&rig), (1, 1, 1), "no final request after reconnect");
+
+    let secret = credentials.inner.value().unwrap();
+    bound(database.close_database()).await.unwrap();
+    drop(rig);
+    let reopened = Rig::reopened_on_file(&database_path, &secret, world, singleton_photo_model).await;
+    bound(crate::ffi::settled(&reopened.database)).await.unwrap();
+    assert_eq!(blob_requests(&reopened), (1, 1, 1), "no final request after reopen");
+    reopened.database.close_now();
+}
+
 /// A singleton upload that failed on its PUT, then `discard` or `retry` by `row_id`: the answer is accepted, the status after, the PUTs sent after the failure.
 async fn singleton_row_recovery(discard: bool, row_id: &str) -> (bool, Option<WireUploadStatus>, usize) {
     let rig = Rig::signed_as(World::new("server", "A", true), false, singleton_photo_model).await;
@@ -220,6 +261,7 @@ async fn a_direct_upload_is_refused_while_the_previous_final_mutation_is_with_th
 
     let second = bound(upload()).await;
     assert!(matches!(second, Err(crate::ffi::DbError::PreviousUploadRunning { .. })), "{second:?}");
+    assert!(!bound(database.cancel_upload(epoch, "Chat".into(), "c1".into(), "update_photo".into())).await.unwrap(), "the final request is with the transport");
     let queue = database.subscribe_values(epoch, ReadRequest::Operations);
     let has_photo = |value: &crate::ffi::ReadValue| matches!(value, crate::ffi::ReadValue::Operations { items, .. } if items.iter().any(|item| item.model == "Chat" && item.row_id == "c1" && item.action == "update_photo"));
     status_until(&queue, "the previous upload in the queue", has_photo).await;

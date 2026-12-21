@@ -96,6 +96,87 @@ fn out_withdrawal_correlates_the_reservation_and_serializes_row_removal() {
     assert!(!sends.iter().any(|sent| matches!(sent, Sent::Session(SessionInput::Mutate { .. }))), "the removed row cannot be sent again");
 }
 
+const CANCEL: OutboxInput = OutboxInput::CancelTransfer { epoch: EPOCH, transfer_id: 1, cycle_id: 1 };
+
+fn cancel_refusals(sends: &[Sent]) -> usize { to_transfer(sends).iter().filter(|input| matches!(input, TransferInput::CancelRefused { transfer_id: 1, cycle_id: 1 })).count() }
+
+fn rolled_back(sends: &[Sent]) -> bool { batches(sends).iter().flatten().any(|op| matches!(op, StoreOp::RollBack { op_id: 4 })) }
+
+fn mutated(sends: &[Sent]) -> bool { sends.iter().any(|sent| matches!(sent, Sent::Session(SessionInput::Mutate { .. }))) }
+
+#[test]
+fn out_cancel_while_submitting_sends_nothing() {
+    let mut twin = Twin::new();
+    let mut op = model_op("r", Policy::Rollback, true);
+    op.effects = Default::default();
+    let (sends, _) = raw(&mut twin, OutboxInput::Submit { epoch: EPOCH, op, reply: 31 });
+    assert!(!mutated(&sends), "{sends:?}");
+    let id = batches(&sends).iter().flatten().find_map(|op| match op { StoreOp::Intent { op_id, .. } => Some(*op_id), _ => None }).expect("the intent of the submitted operation");
+    assert!(raw(&mut twin, CANCEL).0.is_empty(), "the intent is being written");
+
+    let (sends, _) = raw(&mut twin, OutboxInput::Committed(committed_at(1, 20, &[])));
+    assert!(!mutated(&sends), "{sends:?}");
+    assert!(batches(&sends).iter().flatten().any(|op| matches!(op, StoreOp::RollBack { op_id } if *op_id == id)) && cancel_refusals(&sends) == 0, "{sends:?}");
+}
+
+#[test]
+fn out_cancel_of_a_sent_request_rolls_back_only_on_its_own_proof() {
+    for (offline, proven) in [(false, true), (true, true), (true, false)] {
+        let mut twin = Twin::new();
+        let (sends, _) = raw(&mut twin, OutboxInput::SubmitReserved { epoch: EPOCH, op_id: 4, op: model_op("r", Policy::Rollback, true), created_at: 0 });
+        let [Sent::Session(SessionInput::Mutate { req_id, .. })] = sends.as_slice() else { panic!("{sends:?}") };
+        if offline { raw(&mut twin, OutboxInput::Online(Online(false))); }
+        let (sends, _) = raw(&mut twin, CANCEL);
+        assert!(matches!(sends.as_slice(), [Sent::Session(SessionInput::Withdraw { transfer: 1, op_id: 4, req_id: requested, .. })] if requested == req_id), "offline {offline}: {sends:?}");
+        let answer = |transfer, req_id, withdrawn| OutboxInput::Withdrawn { epoch: EPOCH, op_id: 4, req_id, transfer, withdrawn };
+        assert!(raw(&mut twin, answer(11, *req_id, true)).0.is_empty(), "another transfer");
+        assert!(raw(&mut twin, answer(1, *req_id + 1, true)).0.is_empty(), "another request");
+
+        let (sends, _) = raw(&mut twin, answer(1, *req_id, proven));
+        assert!(rolled_back(&sends) == proven && !mutated(&sends) && cancel_refusals(&sends) == usize::from(!proven), "offline {offline} proven {proven}: {sends:?}");
+        if !proven {
+            let (sends, _) = raw(&mut twin, OutboxInput::Online(Online(true)));
+            assert!(!rolled_back(&sends) && !mutated(&sends), "the request stays with its author: {sends:?}");
+        }
+    }
+}
+
+#[test]
+fn out_cancel_is_refused_without_a_proof() {
+    for removed in [false, true] {
+        let mut twin = Twin::new();
+        let (sends, _) = raw(&mut twin, OutboxInput::SubmitReserved { epoch: EPOCH, op_id: 4, op: model_op("r", Policy::Rollback, true), created_at: 0 });
+        let [Sent::Session(SessionInput::Mutate { req_id, .. })] = sends.as_slice() else { panic!("{sends:?}") };
+        raw(&mut twin, CANCEL);
+        let answer = |withdrawn| OutboxInput::Withdrawn { epoch: EPOCH, op_id: 4, req_id: *req_id, transfer: 1, withdrawn };
+        let input = if removed { OutboxInput::RowRemoved { model: "Moment".into(), row_id: "r".into(), revision: 1 } } else { answer(false) };
+        let (sends, _) = raw(&mut twin, input);
+        assert!(cancel_refusals(&sends) == 1 && !rolled_back(&sends), "removed {removed}: {sends:?}");
+        let (late, _) = raw(&mut twin, answer(true));
+        assert!(cancel_refusals(&late) == 0 && !rolled_back(&late), "removed {removed}: {late:?}");
+    }
+}
+
+#[test]
+fn out_cancel_of_a_restored_operation_depends_on_the_saved_pair() {
+    for pending in [None, Some((41, 1))] {
+        let mut restored = Twin::bare();
+        declare(&mut restored);
+        raw(&mut restored, OutboxInput::Online(Online(false)));
+        raw(&mut restored, OutboxInput::Restored {
+            ops: vec![crate::owners::write::outbox::StoredOp { op: model_op("r", Policy::Rollback, true), pending, ..stored(4, "r") }],
+            pending_lost: false,
+        });
+        raw(&mut restored, OutboxInput::RestoreReady { epoch: EPOCH });
+        let (sends, _) = raw(&mut restored, CANCEL);
+        if pending.is_none() {
+            assert!(rolled_back(&sends) && !mutated(&sends) && cancel_refusals(&sends) == 0, "never sent: {sends:?}");
+        } else {
+            assert!(matches!(sends.as_slice(), [Sent::Transfer(TransferInput::CancelRefused { transfer_id: 1, cycle_id: 1 })]), "{sends:?}");
+        }
+    }
+}
+
 #[test]
 fn out_previous_final_mutation_distinguishes_a_restored_pair_from_row_removal() {
     let reserve = || OutboxInput::ReserveActiveReplacement {

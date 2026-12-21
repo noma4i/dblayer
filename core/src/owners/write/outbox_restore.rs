@@ -195,7 +195,7 @@ impl OutboxState {
             }
             OutboxInput::ReservedFloor { op_id } => self.next_op = self.next_op.max(op_id + 1),
             held @ (OutboxInput::CloudRowsErased { .. } | OutboxInput::ReserveOp { .. } | OutboxInput::ReserveReplacement { .. } | OutboxInput::ReserveActiveReplacement { .. } | OutboxInput::FinishReplacement { .. } | OutboxInput::SubmitReserved { .. } | OutboxInput::RowRemoved { .. } | OutboxInput::AliasFacts { .. }) => self.held.push(held),
-            held @ (OutboxInput::Retry { .. } | OutboxInput::RetryTransfer { .. } | OutboxInput::Discard { .. } | OutboxInput::DiscardTransfer { .. } | OutboxInput::Outcome { .. }) => self.held.push(held),
+            held @ (OutboxInput::Retry { .. } | OutboxInput::RetryTransfer { .. } | OutboxInput::Discard { .. } | OutboxInput::DiscardTransfer { .. } | OutboxInput::CancelTransfer { .. } | OutboxInput::Outcome { .. }) => self.held.push(held),
             OutboxInput::Online(Online(on)) => { self.online = Some(on); self.physical = on; }
             OutboxInput::Access { physical, ordinary } => { self.online = Some(ordinary); self.physical = physical; }
             OutboxInput::EpochStarted(started) => {

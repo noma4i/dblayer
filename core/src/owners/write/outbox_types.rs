@@ -63,13 +63,15 @@ pub(super) enum Restore {
     Sent,
 }
 
-/// The reservation of an operation that is not `Failed`: `proven` is set once the old request cannot be written or sent any more.
+/// The withdrawal of an operation that is not `Failed`, keyed by the transfer that asked: `proven` is set once the old request cannot be written or sent any more.
 #[derive(Clone, Debug)]
 pub(super) struct ActiveReplacement {
     pub(super) op_id: OpId,
     pub(super) request_id: RequestId,
     pub(super) restore: Restore,
     pub(super) proven: bool,
+    /// The cycle of the transfer whose `cancel_upload` asked; `None` = a replacement.
+    pub(super) cancel: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -236,6 +238,8 @@ pub enum OutboxInput {
     /// The single answer of Session to the withdrawal of `req_id` of the operation `op_id` for the reservation of `transfer`.
     Withdrawn { epoch: Epoch, op_id: OpId, req_id: RequestId, transfer: u64, withdrawn: bool },
     FinishReplacement { target: ReserveTarget, committed: bool },
+    /// `cancel_upload` of a transfer in `Mutating`: the operation is discarded only after its request is proven withdrawn.
+    CancelTransfer { epoch: Epoch, transfer_id: u64, cycle_id: u64 },
     /// The final mutation of a transfer whose intent the batch of Transfer wrote under `op_id` (`out_submit_intent_written`).
     /// `created_at` = the time Transfer wrote into the intent of the operation.
     SubmitReserved { epoch: Epoch, op_id: OpId, op: NewOp, created_at: u64 },
@@ -438,4 +442,4 @@ pub struct QueuedOperation {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Held { Retry, Discard }
+pub(super) enum Held { Retry, Discard, Cancel { transfer_id: u64, cycle_id: u64 } }

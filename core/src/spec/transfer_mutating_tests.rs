@@ -2,7 +2,7 @@
 
 use super::transfer_harness::*;
 use crate::owners::contract::Online;
-use crate::owners::write::outbox::{Fault, OutboxOutcome};
+use crate::owners::write::outbox::{Fault, OutboxInput, OutboxOutcome};
 use crate::owners::write::transfer::{Shown, TransferAnswer, TransferId, TransferInput, TransferStage};
 
 const KEY: &str = "Moment:r1:upload";
@@ -161,6 +161,9 @@ fn xfer_mutating_cancel() {
     let mut twin = Twin::new();
     let id = twin.mutating(KEY);
     let (reply, out) = twin.cancel(KEY);
+    let asked = out.outbox.iter().filter(|input| matches!(input, OutboxInput::CancelTransfer { transfer_id, cycle_id: 1, .. } if *transfer_id == id)).count();
+    assert_eq!((asked, out.all_replies()), (1, 0), "Outbox decides whether the request left");
+    let out = twin.post(TransferInput::CancelRefused { transfer_id: id, cycle_id: 1 });
     assert_eq!((out.replies(reply), twin.stage(id)), (vec![TransferAnswer::Cancelled(false)], TransferStage::Mutating), "the mutation is already on its way");
     let mut batch = Twin::with_slots(2);
     let ids = batch.batch_mutating(&[KEY, OTHER]);

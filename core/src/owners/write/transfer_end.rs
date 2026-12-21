@@ -71,7 +71,8 @@ impl TransferState {
             TransferStage::Failed => self.discard_failed(id, Some((rep, cancel)), fx),
             TransferStage::BatchReady => self.begin_cancel(id, Some((rep, cancel)), Some(TransferStage::BatchReady), fx),
             TransferStage::Held => self.begin_cancel(id, Some((rep, cancel)), Some(TransferStage::Held), fx),
-            TransferStage::Mutating if cancel => reply(fx, rep, if batched { TransferAnswer::Err(Fault::InFlight) } else { TransferAnswer::Cancelled(false) }),
+            TransferStage::Mutating if cancel && batched => Self::refuse(fx, rep, Fault::InFlight),
+            TransferStage::Mutating if cancel => self.withdraw_through_outbox(id, rep, fx),
             TransferStage::Mutating => self.discard_through_outbox(id, Some((rep, false)), fx),
             _ => Self::refuse(fx, rep, Fault::InFlight),
         }
@@ -198,6 +199,22 @@ impl TransferState {
         if !std::mem::replace(&mut transfer.discard_sent, true) {
             let (transfer_id, cycle_id) = (transfer.transfer_id, transfer.cycle_id);
             fx.push(Effect::Send(Outbound::new(self.peers.outbox, OutboxInput::DiscardTransfer { transfer_id, cycle_id, reply: NO_REPLY })));
+        }
+    }
+
+    /// `cancel_upload` of a single final mutation: Outbox alone can prove the request never left, its refusal or the discard answers.
+    fn withdraw_through_outbox(&mut self, id: TransferId, rep: ReplyId, fx: &mut Fx) {
+        let Some(transfer) = self.transfers.get_mut(&id) else { return };
+        transfer.withdraw_waiters.push(rep);
+        if transfer.withdraw_waiters.len() == 1 {
+            let (transfer_id, cycle_id) = (transfer.transfer_id, transfer.cycle_id);
+            fx.push(Effect::Send(Outbound::new(self.peers.outbox, OutboxInput::CancelTransfer { epoch: self.epoch, transfer_id, cycle_id })));
+        }
+    }
+
+    pub(super) fn cancel_refused(&mut self, id: TransferId, cycle_id: CycleId, fx: &mut Fx) {
+        if let Some(transfer) = self.transfers.get_mut(&id).filter(|transfer| transfer.cycle_id == cycle_id) {
+            for rep in std::mem::take(&mut transfer.withdraw_waiters) { reply(fx, rep, TransferAnswer::Cancelled(false)); }
         }
     }
 
@@ -403,6 +420,8 @@ impl TransferState {
         let cancels = std::mem::take(&mut transfer.cancel_replies);
         let accept = transfer.accept_reply.take();
         let waiters = std::mem::take(&mut transfer.discard_waiters);
+        let withdrawn = matches!(removal, Removal::Discarded);
+        for rep in std::mem::take(&mut transfer.withdraw_waiters) { reply(fx, rep, TransferAnswer::Cancelled(withdrawn)); }
         let mut cancels = cancels;
         let mut kept = Vec::new();
         for command in std::mem::take(&mut transfer.commands) {

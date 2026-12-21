@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Cancel a single upload whose final mutation has not left the device.
+
 ## 6.60.0 - 2026-12-21
 
 ### Added

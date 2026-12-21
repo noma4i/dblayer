@@ -184,7 +184,7 @@ impl OutboxState {
         let mut blocked: Vec<OpId> = Vec::new();
         for (op_id, reply, held) in std::mem::take(&mut self.discard_waiting) {
             let stage = self.ops.get(&op_id).map(|operation| operation.stage);
-            let defers = stage.is_some_and(|stage| match held { Held::Retry => Self::defers_retry(stage), Held::Discard => Self::defers_discard(stage) });
+            let defers = stage.is_some_and(|stage| match held { Held::Retry => Self::defers_retry(stage), Held::Discard | Held::Cancel { .. } => Self::defers_discard(stage) });
             if defers || blocked.contains(&op_id) {
                 blocked.push(op_id);
                 self.discard_waiting.push((op_id, reply, held));
@@ -194,6 +194,7 @@ impl OutboxState {
                 (Held::Retry, None) => Self::reply(fx, reply, OutboxAnswer::Err(Fault::NotFound)),
                 (Held::Retry, Some(_)) => self.retry_op(op_id, reply, fx),
                 (Held::Discard, _) => self.discard_op(op_id, reply, fx),
+                (Held::Cancel { transfer_id, cycle_id }, _) => self.cancel_transfer(self.epoch, (transfer_id, cycle_id), fx),
             }
         }
         let waiting = std::mem::take(&mut self.retry_transfer_waiting);
@@ -522,9 +523,10 @@ impl OutboxState {
         if held || matches!(operation.op.origin, OpSource::TransferGroup { .. }) { return Err(Fault::InFlight); }
         if operation.stage == Stage::Landing && matches!(operation.op.origin, OpSource::Transfer { .. }) { return Err(Fault::Landing); }
         if operation.pending_owned { return Err(Fault::PreviousUploadRunning); }
-        if operation.waiting_retry || operation.path_bounced { return Err(Fault::InFlight); }
+        // A lost path proves nothing about delivery: a sent request still asks Session.
+        if operation.waiting_retry { return Err(Fault::InFlight); }
         match operation.stage {
-            Stage::Queued if !operation.sent && !operation.pair_in_flight => Ok(Restore::Queued),
+            Stage::Queued if !operation.sent && !operation.pair_in_flight && !operation.path_bounced => Ok(Restore::Queued),
             Stage::Sending if operation.sent && operation.pair_in_flight => Ok(Restore::Sent),
             _ => Err(Fault::InFlight),
         }
@@ -533,16 +535,69 @@ impl OutboxState {
     pub(super) fn reserve_active_replacement(&mut self, epoch: Epoch, target: ReserveTarget, (transfer_id, cycle_id): (u64, u64), fx: &mut Effects<Outbox>) {
         let ReserveTarget::Transfer(new_id) = target else { return self.replaced(fx, target, Err(Fault::Invalid)) };
         let found = if epoch != self.epoch || self.ended { Err(Fault::NoSession) } else { self.open_for_transfer(transfer_id, cycle_id).ok_or(Fault::NotFound) };
-        let (op_id, restore) = match found.and_then(|op_id| self.active_restore(op_id).map(|restore| (op_id, restore))) {
-            Ok(found) => found,
-            Err(fault) => return self.replaced(fx, target, Err(fault)),
+        if let Err(fault) = found.and_then(|op_id| self.start_withdrawal(epoch, op_id, new_id, None, fx)) {
+            self.replaced(fx, target, Err(fault));
+        }
+    }
+
+    /// The one start of a withdrawal proof, keyed by `id`: a never sent operation is proven at once, a sent one asks Session.
+    fn start_withdrawal(&mut self, epoch: Epoch, op_id: OpId, id: u64, cancel: Option<u64>, fx: &mut Effects<Outbox>) -> Result<(), Fault> {
+        let restore = self.active_restore(op_id)?;
+        let session = match restore {
+            Restore::Sent => Some(self.peers.session.ok_or(Fault::NoSession)?),
+            Restore::Queued => None,
         };
         let request_id = self.ops[&op_id].request_id;
-        if restore == Restore::Sent && self.peers.session.is_none() { return self.replaced(fx, target, Err(Fault::NoSession)); }
-        self.active.insert(new_id, ActiveReplacement { op_id, request_id, restore, proven: false });
-        match (restore, self.peers.session) {
-            (Restore::Sent, Some(session)) => fx.push(Effect::Send(Outbound::new(session, SessionInput::Withdraw { epoch, op_id, req_id: request_id, transfer: new_id }))),
-            _ => self.reservation_proven(new_id, target, fx),
+        self.active.insert(id, ActiveReplacement { op_id, request_id, restore, proven: false, cancel });
+        match session {
+            Some(session) => fx.push(Effect::Send(Outbound::new(session, SessionInput::Withdraw { epoch, op_id, req_id: request_id, transfer: id }))),
+            None => self.withdrawal_proven(id, fx),
+        }
+        Ok(())
+    }
+
+    fn withdrawal_proven(&mut self, id: u64, fx: &mut Effects<Outbox>) {
+        match self.active.get(&id).map(|active| active.cancel) {
+            Some(Some(_)) => self.cancel_proven(id, fx),
+            Some(None) => self.reservation_proven(id, ReserveTarget::Transfer(id), fx),
+            None => {}
+        }
+    }
+
+    /// The withdrawal of the final request for `cancel_upload`: the same proof as for a replacement, then the ordinary discard.
+    pub(super) fn cancel_transfer(&mut self, epoch: Epoch, (transfer_id, cycle_id): (u64, u64), fx: &mut Effects<Outbox>) {
+        let found = if epoch != self.epoch || self.ended { None } else { self.open_for_transfer(transfer_id, cycle_id) };
+        let Some(op_id) = found else { return self.cancel_refused(transfer_id, cycle_id, fx) };
+        if Self::defers_discard(self.ops[&op_id].stage) {
+            self.discard_waiting.push((op_id, crate::owners::write::transfer_types::NO_REPLY, Held::Cancel { transfer_id, cycle_id }));
+            return;
+        }
+        if self.start_withdrawal(epoch, op_id, transfer_id, Some(cycle_id), fx).is_err() {
+            self.cancel_refused(transfer_id, cycle_id, fx);
+        }
+    }
+
+    /// A held `cancel` keeps a never sent operation from going out before its proof.
+    pub(super) fn cancel_held(&self, op_id: OpId) -> bool {
+        self.ops.get(&op_id).is_some_and(|operation| !operation.sent) && self.discard_waiting.iter().any(|(id, _, held)| *id == op_id && matches!(held, Held::Cancel { .. }))
+    }
+
+    fn cancel_proven(&mut self, transfer_id: u64, fx: &mut Effects<Outbox>) {
+        let Some(active) = self.active.remove(&transfer_id) else { return };
+        if let Some(operation) = self.ops.get_mut(&active.op_id) { operation.pair_in_flight = false; }
+        self.start_discard(active.op_id, fx);
+    }
+
+    pub(super) fn cancel_refused(&self, transfer_id: u64, cycle_id: u64, fx: &mut Effects<Outbox>) {
+        if let Some(transfer) = self.peers.transfer {
+            fx.push(Effect::Send(Outbound::new(transfer, super::transfer::TransferInput::CancelRefused { transfer_id, cycle_id })));
+        }
+    }
+
+    fn refuse_withdrawal(&self, id: u64, active: &ActiveReplacement, fault: Fault, fx: &mut Effects<Outbox>) {
+        match active.cancel {
+            Some(cycle_id) => self.cancel_refused(id, cycle_id, fx),
+            None => self.replaced(fx, ReserveTarget::Transfer(id), Err(fault)),
         }
     }
 
@@ -565,23 +620,25 @@ impl OutboxState {
     pub(super) fn withdrawn(&mut self, epoch: Epoch, (op_id, req_id, new_id): (OpId, RequestId, u64), withdrawn: bool, fx: &mut Effects<Outbox>) {
         if epoch != self.epoch || !self.active.get(&new_id).is_some_and(|active| active.op_id == op_id && active.request_id == req_id && !active.proven) { return; }
         let live = self.ops.get(&op_id).is_some_and(|operation| operation.stage == Stage::Sending && operation.pair_in_flight);
-        if withdrawn && live { return self.reservation_proven(new_id, ReserveTarget::Transfer(new_id), fx); }
-        self.active.remove(&new_id);
-        self.replaced(fx, ReserveTarget::Transfer(new_id), Err(if withdrawn { Fault::InFlight } else { Fault::PreviousUploadRunning }));
+        if withdrawn && live { return self.withdrawal_proven(new_id, fx); }
+        let Some(active) = self.active.remove(&new_id) else { return };
+        self.refuse_withdrawal(new_id, &active, if withdrawn { Fault::InFlight } else { Fault::PreviousUploadRunning }, fx);
     }
 
     /// An event of the request came before the answer of Session: the old request stays with its author and the reservation is refused with `fault`.
     pub(super) fn protect_request(&mut self, op_id: OpId, fault: Fault, fx: &mut Effects<Outbox>) {
         let Some(new_id) = self.active.iter().find(|(_, active)| active.op_id == op_id && !active.proven).map(|(id, _)| *id) else { return };
-        self.active.remove(&new_id);
-        self.replaced(fx, ReserveTarget::Transfer(new_id), Err(fault));
+        let Some(active) = self.active.remove(&new_id) else { return };
+        self.refuse_withdrawal(new_id, &active, fault, fx);
     }
 
     pub(super) fn end_withdrawals(&mut self, cause: crate::ffi::EndCause, fx: &mut Effects<Outbox>) {
         let waiting: Vec<u64> = self.active.iter().filter(|(_, active)| !active.proven).map(|(id, _)| *id).collect();
         for new_id in waiting {
-            self.active.remove(&new_id);
-            self.replaced(fx, ReserveTarget::Transfer(new_id), Err(Fault::Ended(cause.clone())));
+            // A `cancel` waiter is answered by the end of the epoch in Transfer.
+            if self.active.remove(&new_id).is_some_and(|active| active.cancel.is_none()) {
+                self.replaced(fx, ReserveTarget::Transfer(new_id), Err(Fault::Ended(cause.clone())));
+            }
         }
     }
 
