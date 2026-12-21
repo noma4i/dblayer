@@ -4,7 +4,7 @@ use serde_json::Value;
 
 use super::crash_image_support::timed_stand;
 use super::rig_tests::bound;
-use super::upload_answer_tests::{announce_receipts, consent_reopened, last_sequence, unknown_answer};
+use super::upload_answer_tests::{announce_receipts, consent_reopened, last_sequence, open_operations, unknown_answer};
 use super::upload_stand::{shows, watched, Answer, OpenOrder, Stand};
 use crate::ffi::upload_wire::{WireUploadBatch, WireUploadItem};
 use crate::ffi::wire::{WireSyncState, WireUploadStatus};
@@ -324,33 +324,46 @@ async fn receipt_batch_terminal() {
 /// The consent of the user repeats the joint final write of an album after a restart, without sending its files again.
 #[tokio::test(flavor = "multi_thread")]
 async fn receipt_file_consent_album() {
-    let (stand, clock) = timed_stand();
-    announce_receipts(clock.clone()).await;
-    let directory = tempfile::tempdir().unwrap();
-    let live = directory.path().join("live.sqlite");
-    let files = album_files(directory.path(), &["0.jpg", "1.jpg"], "image");
-    let database = stand.open_with(Some(&live), &ALBUM_OPERATIONS, Some(clock.clone())).await;
-    stand.script.data("CreateBlob", &blob(0));
-    let second = stand.script.hold("CreateBlob", &blob(1));
+    for second_unknown in [false, true] {
+        let (stand, clock) = timed_stand();
+        announce_receipts(clock.clone()).await;
+        let directory = tempfile::tempdir().unwrap();
+        let live = directory.path().join("live.sqlite");
+        let files = album_files(directory.path(), &["0.jpg", "1.jpg"], "image");
+        let database = stand.open_with(Some(&live), &ALBUM_OPERATIONS, Some(clock.clone())).await;
+        stand.script.data("CreateBlob", &blob(0));
+        let second = stand.script.hold("CreateBlob", &blob(1));
 
-    let receipt = upload_batch(&database, items(&[&files[0], &files[1]], &["key-0", "key-1"], 2)).await;
-    second.entered().await;
-    let sequence = last_sequence(&stand, "CreateBlob");
-    stand.script.enqueue("CreateAssets", unknown_answer(sequence));
-    second.release();
-    for item in &receipt.items {
-        let outcome = bound(database.confirmed(item.receipt.clone(), false)).await;
-        assert!(matches!(outcome, Err(DbError::Unconfirmed)), "{outcome:?}");
+        let receipt = upload_batch(&database, items(&[&files[0], &files[1]], &["key-0", "key-1"], 2)).await;
+        second.entered().await;
+        let sequence = last_sequence(&stand, "CreateBlob");
+        stand.script.enqueue("CreateAssets", unknown_answer(sequence));
+        second.release();
+        for item in &receipt.items {
+            let outcome = bound(database.confirmed(item.receipt.clone(), false)).await;
+            assert!(matches!(outcome, Err(DbError::Unconfirmed)), "{outcome:?}");
+        }
+        bound(crate::ffi::settled(&database)).await.unwrap();
+        bound(database.close_database()).await.unwrap();
+
+        let reopened = stand.open_ordered(Some(&live), &ALBUM_OPERATIONS, Some(clock), OpenOrder::RegisterFirst).await;
+        bound(crate::ffi::settled(&reopened)).await.unwrap();
+        let members: Vec<_> = open_operations(&reopened).await.into_iter().filter(|item| item.action == "create_file").collect();
+        assert_eq!(members.len(), 2, "{members:?}");
+        for member in members {
+            let refused = bound(reopened.send_again(reopened.session_epoch(), member.seq, member.key.clone())).await;
+            assert!(refused.is_err(), "a member takes no consent: {member:?}");
+        }
+        let answers = if second_unknown {
+            vec![format!(r#"{{"receipt":"unknown","serverSequence":{}}}"#, sequence + 2), assets(&[("a0", "key-0", 0), ("a1", "key-1", 1)])]
+        } else {
+            vec![format!(r#"{{"receipt":"done","serverSequence":{},"receiptIds":["a0","a1"]}}"#, sequence + 2)]
+        };
+        consent_reopened(&stand, &reopened, "create_files", "CreateAssets", &answers).await;
+
+        assert_eq!((stand.script.count("CreateBlob"), stand.puts.seen.lock().unwrap().len(), stand.script.count("CreateAssets"), stand.script.count("CreateAsset")), (2, 2, 1 + answers.len(), 0), "{:?}", stand.script.names());
+        bound(reopened.close_database()).await.unwrap();
     }
-    bound(crate::ffi::settled(&database)).await.unwrap();
-    bound(database.close_database()).await.unwrap();
-
-    let reopened = stand.open_ordered(Some(&live), &ALBUM_OPERATIONS, Some(clock), OpenOrder::RegisterFirst).await;
-    bound(crate::ffi::settled(&reopened)).await.unwrap();
-    consent_reopened(&stand, &reopened, "create_files", "CreateAssets", sequence, &["a0", "a1"]).await;
-
-    assert_eq!((stand.script.count("CreateBlob"), stand.puts.seen.lock().unwrap().len(), stand.script.count("CreateAssets")), (2, 2, 2), "{:?}", stand.script.names());
-    bound(reopened.close_database()).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]

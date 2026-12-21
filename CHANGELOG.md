@@ -32,6 +32,7 @@
 - Reread visible rows named by a done receipt across declared models.
 - Cancel a single upload with an unsent final mutation, also during rate limits.
 - Keep new batch positions when a member leaves during another file's copy.
+- Repeat an unconfirmed upload's final mutation with `sendAgain`.
 - Withdraw direct session calls cancelled while a rate limit delays them.
 - Keep each cloud send result when another record in the batch fails.
 - Keep pending requests through power loss, so sequence numbers are not reused.

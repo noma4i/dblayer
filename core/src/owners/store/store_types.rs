@@ -224,7 +224,8 @@ pub enum StoreOp {
     /// The server cannot say whether the write of the operation ran: its status says so, without a failure.
     MarkUnconfirmed { op_id: u64 },
     /// The user allows one repeat of an unconfirmed operation under its `key`: it opens the cycle `cycle_id`.
-    Consent { op_id: u64, key: String, cycle_id: u64 },
+    /// Each of `uploads` is a transfer with its current cycle: it takes the next one in the same batch.
+    Consent { op_id: u64, key: String, cycle_id: u64, uploads: Vec<(u64, u64)> },
     /// The consented repeat of the cycle `cycle_id` ended unknown: the same operation takes a new key and the next cycle, without consent.
     ReplaceConsented { op_id: u64, cycle_id: u64 },
     /// Rows of the server answer of `model`.

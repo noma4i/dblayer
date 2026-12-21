@@ -57,10 +57,11 @@ pub(super) fn apply_common(writer: &mut RowWrite<'_>, op: &StoreOp, index: usize
             let seq = i64::try_from(*op_id).map_err(|_| StoreError::Constraint("operation id is too large".into()))?;
             results.push(writer.transitions(vec![crate::store::OperationTransition::Unconfirmed { seq }])?);
         }
-        StoreOp::Consent { op_id, key, cycle_id } => {
+        StoreOp::Consent { op_id, key, cycle_id, uploads } => {
             let seq = i64::try_from(*op_id).map_err(|_| StoreError::Constraint("operation id is too large".into()))?;
             let cycle_id = i64::try_from(*cycle_id).map_err(|_| StoreError::Constraint("cycle id is too large".into()))?;
-            results.push(writer.transitions(vec![crate::store::OperationTransition::Consent { seq, key: key.clone(), cycle_id }])?);
+            let uploads = uploads.iter().map(|&(transfer_id, cycle_id)| Ok((i64::try_from(transfer_id)?, i64::try_from(cycle_id)?))).collect::<Result<Vec<_>, std::num::TryFromIntError>>().map_err(|_| StoreError::Constraint("upload id or cycle is too large".into()))?;
+            results.push(writer.transitions(vec![crate::store::OperationTransition::Consent { seq, key: key.clone(), cycle_id, uploads }])?);
         }
         StoreOp::ReplaceConsented { op_id, cycle_id } => {
             let seq = i64::try_from(*op_id).map_err(|_| StoreError::Constraint("operation id is too large".into()))?;

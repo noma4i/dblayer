@@ -194,7 +194,7 @@ pub(super) fn unknown_answer(sequence: i64) -> Answer {
     Answer::Unconfirmed(format!(r#"{{"error":"SEQUENCE_CONFLICT","serverSequence":{},"receipt":"unknown"}}"#, sequence + 1))
 }
 
-async fn open_operations(database: &Database) -> Vec<OperationInfo> {
+pub(super) async fn open_operations(database: &Database) -> Vec<OperationInfo> {
     let stream = database.subscribe_values(database.session_epoch(), ReadRequest::Operations);
     let items = match bound(stream.pull_next()).await {
         Some(ReadValue::Operations { items, .. }) => items,
@@ -204,15 +204,15 @@ async fn open_operations(database: &Database) -> Vec<OperationInfo> {
     items
 }
 
-/// The user consents to 1 repeat of the reopened unconfirmed write `action`; the server answers the repeat `done` and the queue empties.
-pub(super) async fn consent_reopened(stand: &Stand, database: &Database, action: &str, final_operation: &str, sequence: i64, ids: &[&str]) {
+/// The user consents to 1 repeat of the reopened unconfirmed write `action`; the server gives `answers` to its next pairs and the queue empties.
+pub(super) async fn consent_reopened(stand: &Stand, database: &Database, action: &str, final_operation: &str, answers: &[String]) {
     let epoch = database.session_epoch();
     let items = open_operations(database).await;
     let named: Vec<&OperationInfo> = items.iter().filter(|item| item.action == action).collect();
     assert_eq!(named.len(), 1, "1 entry of {action}: {items:?}");
     let item = named[0];
     assert_eq!(item.status, OperationQueueStatus::Unconfirmed, "{items:?}");
-    stand.script.data(final_operation, &json!({"receipt": "done", "serverSequence": sequence + 2, "receiptIds": ids}).to_string());
+    for answer in answers { stand.script.data(final_operation, answer); }
 
     let accepted = bound(database.send_again(epoch, item.seq, item.key.clone())).await;
     assert!(accepted.is_ok(), "send_again of {action} after reopen: {accepted:?}");
@@ -230,10 +230,11 @@ pub(super) async fn consent_reopened(stand: &Stand, database: &Database, action:
     .await;
     bound(stream.cancel()).await;
     bound(crate::ffi::settled(database)).await.unwrap();
-    let expected = [false, true].map(|repeat| json!({"id": item.key, "epoch": "server-a", "repeat": repeat}));
-    assert_eq!(stand.script.receipts(final_operation), expected);
-    let left = open_operations(database).await;
-    assert!(left.is_empty(), "done keeps no operation: {left:?}");
+    let (receipts, key) = (stand.script.receipts(final_operation), json!(item.key));
+    let pair = |id: &Value, repeat: bool| json!({"id": id, "epoch": "server-a", "repeat": repeat});
+    let mut expected = vec![pair(&key, false), pair(&key, true)];
+    if answers.len() == 2 { assert_ne!(receipts[2]["id"], key, "{receipts:?}"); expected.push(pair(&receipts[2]["id"], false)); }
+    assert_eq!(receipts, expected);
 }
 
 /// The consent of the user repeats the final write of a single upload after a restart, without sending its file again.
@@ -260,7 +261,7 @@ async fn receipt_file_consent_single() {
 
     let reopened = stand.open_ordered(Some(&live), &[CREATE_MOMENT], Some(clock), OpenOrder::RegisterFirst).await;
     bound(crate::ffi::settled(&reopened)).await.unwrap();
-    consent_reopened(&stand, &reopened, "upload_clip", "CreateMoment", sequence, &["m77"]).await;
+    consent_reopened(&stand, &reopened, "upload_clip", "CreateMoment", &[json!({"receipt": "done", "serverSequence": sequence + 2, "receiptIds": ["m77"]}).to_string()]).await;
 
     assert_eq!((stand.script.count("CreateBlob"), stand.puts.seen.lock().unwrap().len(), stand.script.count("CreateMoment")), (1, 1, 2), "{:?}", stand.script.names());
     bound(reopened.close_database()).await.unwrap();

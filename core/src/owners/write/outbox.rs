@@ -474,7 +474,7 @@ impl OutboxState {
             CommitKind::Land => Some(operation.outcome.clone().unwrap_or_else(|| OutboxOutcome::Confirmed { revision: 0, result: operation.result.clone(), row_id: Some(operation.landed.clone().unwrap_or_else(|| operation.op.row_id.clone())) })),
             CommitKind::Rollback => Some(if operation.stage == Stage::RollingBack(Why::Discarded) { OutboxOutcome::Discarded } else { OutboxOutcome::Rejected { error: operation.reject_error.clone().unwrap_or_else(|| "refused".into()) } }),
             CommitKind::ErrorMark => Some(OutboxOutcome::Failed { error: operation.error.clone().unwrap_or_else(|| "refused".into()) }),
-            CommitKind::Unconfirmed => Some(OutboxOutcome::Unconfirmed),
+            CommitKind::Unconfirmed if !operation.consented || operation.op.origin == OpSource::Api => Some(OutboxOutcome::Unconfirmed),
             _ => None,
         };
         if kind == CommitKind::Rollback && operation.stage == Stage::RollingBack(Why::Discarded) {
@@ -631,11 +631,8 @@ impl OutboxState {
 
     pub(super) fn retry_transfer_current(&self, op_id: OpId, asked: &[(u64, u64)], fx: &mut Effects<Outbox>) -> bool {
         let Some(transfer) = self.peers.transfer else { return false };
-        let cycles: Vec<(u64, u64)> = match &self.ops[&op_id].op.origin {
-            OpSource::Api => return false,
-            OpSource::Transfer { transfer_id, cycle_id } => vec![(*transfer_id, *cycle_id)],
-            OpSource::TransferGroup { members, .. } => members.iter().map(|member| (member.transfer_id, member.cycle_id)).collect(),
-        };
+        let cycles = self.ops[&op_id].op.origin.cycles();
+        if cycles.is_empty() { return false; }
         let (mut asked, mut running) = (asked.to_vec(), cycles.clone());
         asked.sort_unstable();
         running.sort_unstable();

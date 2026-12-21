@@ -81,6 +81,17 @@ pub enum OpSource {
     TransferGroup { batch_id: u64, members: Vec<TransferMember> },
 }
 
+impl OpSource {
+    /// Each upload of the operation with its current cycle; a write of the app has none.
+    pub(super) fn cycles(&self) -> Vec<(u64, u64)> {
+        match self {
+            Self::Api => Vec::new(),
+            Self::Transfer { transfer_id, cycle_id } => vec![(*transfer_id, *cycle_id)],
+            Self::TransferGroup { members, .. } => members.iter().map(|member| (member.transfer_id, member.cycle_id)).collect(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TransferMember {
     pub transfer_id: u64,

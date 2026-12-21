@@ -264,6 +264,12 @@ impl TransferState {
     }
 
     pub(super) fn retry_mutation_outcome(&mut self, cycles: &[(TransferId, CycleId)], result: Result<i64, super::outbox::Fault>, fx: &mut Fx) {
+        // A committed consent of the user: the unconfirmed uploads repeat their final write.
+        let consented: Vec<_> = cycles.iter().filter(|(id, cycle)| result.is_ok() && self.transfers.get(id).is_some_and(|transfer| transfer.stage == TransferStage::Unconfirmed && transfer.cycle_id.checked_add(1) == Some(*cycle))).map(|(id, _)| *id).collect();
+        if !consented.is_empty() {
+            self.retry_mutation_committed(&consented, fx);
+            return self.rounds_needed(consented, fx);
+        }
         if cycles.is_empty() || cycles.iter().any(|(id, cycle)| self.transfers.get(id).is_none_or(|transfer| transfer.stage != TransferStage::PersistingRetry || !transfer.waits_outbox || transfer.cycle_id.checked_add(1) != Some(*cycle))) { return; }
         let ids: Vec<_> = cycles.iter().map(|(id, _)| *id).collect();
         for id in &ids {

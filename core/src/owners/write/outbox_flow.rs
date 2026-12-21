@@ -207,18 +207,19 @@ impl OutboxState {
         }
     }
 
-    /// The consent of the user to 1 repeat of an unconfirmed write of the app: Store checks the key.
+    /// The consent of the user to 1 repeat of an unconfirmed final write: Store checks the key and the frozen receipt.
     pub(super) fn send_again(&mut self, op_id: OpId, key: String, reply: ReplyId, fx: &mut Effects<Outbox>) {
         let Some(operation) = self.ops.get(&op_id) else { return Self::reply(fx, reply, OutboxAnswer::Err(Fault::NotFound)) };
         let pending = self.batches.values().any(|batch| matches!(batch, Batch::Consent { op_id: id, .. } if *id == op_id));
-        if pending || operation.stage != Stage::Unconfirmed || operation.op.origin != OpSource::Api || self.removed.contains(&op_id) || !self.eligible_op(op_id) {
+        if pending || operation.stage != Stage::Unconfirmed || self.removed.contains(&op_id) || !self.eligible_op(op_id) {
             return Self::reply(fx, reply, OutboxAnswer::Err(Fault::InFlight));
         }
         let cycle_id = operation.cycle_id + 1;
+        let uploads = operation.op.origin.cycles();
         let batch = self.next_batch;
         self.next_batch += 1;
         self.batches.insert(batch, Batch::Consent { op_id, reply, cycle_id });
-        self.commit(batch, vec![crate::owners::store::StoreOp::Consent { op_id, key, cycle_id }], 0, fx);
+        self.commit(batch, vec![crate::owners::store::StoreOp::Consent { op_id, key, cycle_id, uploads }], 0, fx);
     }
 
     fn retry_op(&mut self, op_id: OpId, reply: ReplyId, fx: &mut Effects<Outbox>) {

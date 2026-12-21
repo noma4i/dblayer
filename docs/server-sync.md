@@ -356,6 +356,8 @@ let rows = entry.repeatRowIds  // entry is an OperationInfo of `operations()`
 val rows = entry.repeatRowIds  // entry is an OperationInfo of `operations()`
 ```
 
+`sendAgain` also repeats the unconfirmed final mutation of an upload: the entry of a single upload, or the shared entry of a batch.
+The completed files are not prepared or uploaded again. The entry of a batch member and a file step take no `sendAgain`.
 An eligible queued mutation carries a receipt too. Its id is the key stored with the operation when you queued it.
 The config in effect when the request is first prepared decides the receipt, so an offline write can receive one.
 A request that is already saved is never changed. If the key cannot be read, the write fails with a storage error and nothing is sent.

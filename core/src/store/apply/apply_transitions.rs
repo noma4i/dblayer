@@ -67,12 +67,15 @@ pub(super) fn apply_transitions(
                 let written = connection.execute(&format!(include_str!("../sql/apply_transitions/requeue_operation.sql"), operation_guard(OperationEvent::Requeue)?), params![seq])?;
                 wrote |= acknowledge(connection, result, *seq, written)?;
             }
-            OperationTransition::Consent { seq, key, cycle_id } => {
+            OperationTransition::Consent { seq, key, cycle_id, uploads } => {
                 let refused = || StoreError::Constraint(format!("the operation {seq} takes no consent for this key and cycle"));
                 let mut frozen = crate::store::operation::read_value(connection, *seq, "receipt")?.filter(|frozen| frozen["receipt"]["id"] == key.as_str()).ok_or_else(refused)?;
                 synced.extend(op_keys_of(connection, *seq)?);
                 let written = connection.execute(&format!(include_str!("../sql/apply_transitions/consent_operation.sql"), operation_guard(OperationEvent::Consent)?), params![seq, key, cycle_id, now_ms])?;
                 if written != 1 { return Err(refused()); }
+                for (transfer_id, upload_cycle) in uploads {
+                    if connection.execute(include_str!("../sql/apply_transitions/consent_upload.sql"), params![transfer_id, upload_cycle])? != 1 { return Err(refused()); }
+                }
                 frozen["receipt"]["repeat"] = true.into();
                 write_value(connection, *seq, "receipt", Some(&frozen))?;
                 result.operations.insert(*seq);

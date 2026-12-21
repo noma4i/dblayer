@@ -19,7 +19,7 @@ impl OutboxState {
         match batch {
             Batch::Member { op_id } => self.member_committed(now, op_id, fx),
             Batch::Consent { op_id, reply, cycle_id } => {
-                self.consent_committed(op_id, reply, cycle_id, fx);
+                self.consent_committed(op_id, reply, (cycle_id, committed.revision), fx);
                 self.drain(now, fx);
             }
             Batch::Write { reply, call, expire } => {
@@ -41,7 +41,14 @@ impl OutboxState {
         }
     }
 
-    fn consent_committed(&mut self, op_id: OpId, reply: crate::owners::contract::ReplyId, cycle_id: u64, fx: &mut Effects<Outbox>) {
+    fn consent_committed(&mut self, op_id: OpId, reply: crate::owners::contract::ReplyId, (cycle_id, revision): (u64, i64), fx: &mut Effects<Outbox>) {
+        // Store advanced the upload cycles with the operation, so Transfer follows before the final write can go out.
+        let cycles: Vec<(u64, u64)> = match self.ops.get_mut(&op_id).map(|operation| &mut operation.op.origin) {
+            None | Some(OpSource::Api) => Vec::new(),
+            Some(OpSource::Transfer { transfer_id, cycle_id }) => { *cycle_id += 1; vec![(*transfer_id, *cycle_id)] }
+            Some(OpSource::TransferGroup { members, .. }) => members.iter_mut().map(|member| { member.cycle_id += 1; (member.transfer_id, member.cycle_id) }).collect(),
+        };
+        if !cycles.is_empty() { self.retry_transfer_answer(cycles, Ok(revision), fx); }
         if self.removed.contains(&op_id) || self.stage_of(op_id) != Some(Stage::Unconfirmed) {
             return Self::reply(fx, reply, OutboxAnswer::Err(Fault::NotFound));
         }
@@ -219,7 +226,8 @@ impl OutboxState {
                     operation.stage = Stage::Unconfirmed;
                     operation.failed_errors.remove(&operation.cycle_id);
                 }
-                self.tell_transfer(op_id, &OutboxOutcome::Unconfirmed, false, fx);
+                // The cycle of the uploads stays live while the consented repeat takes its new key.
+                if !self.ops.get(&op_id).is_some_and(|operation| operation.consented) { self.tell_transfer(op_id, &OutboxOutcome::Unconfirmed, false, fx); }
                 self.give_outcome(op_id, &OutboxOutcome::Unconfirmed, fx);
                 // The batch of a consented repeat replaced the key: the next cycle starts without consent.
                 if let Some(cycle_id) = self.ops.get(&op_id).filter(|operation| operation.consented).map(|operation| operation.cycle_id + 1) { self.open_cycle(op_id, cycle_id, false); }
