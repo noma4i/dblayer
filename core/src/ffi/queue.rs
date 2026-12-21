@@ -8,6 +8,7 @@ pub enum OperationQueueStatus {
     Pending,
     Sending,
     Failed,
+    Unconfirmed,
 }
 
 /// An operation of the queue. `model`, `row_id` and `action` are the arguments of `retry` and `discard`.
@@ -21,7 +22,7 @@ pub struct OperationInfo {
     pub attempts: u32,
     pub error: Option<WireFailure>,
     pub created_at: i64,
-    /// The failed operation of the same row that this one waits behind.
+    /// The failed or unconfirmed operation of the same row that this one waits behind.
     pub blocked_by: Option<i64>,
     /// The value of `uploads[action]` of an active transfer, the same value the row shows.
     pub upload: Option<super::wire::WireUpload>,
@@ -55,6 +56,7 @@ impl From<QueuedOperation> for OperationInfo {
             QueueStatus::Pending => OperationQueueStatus::Pending,
             QueueStatus::Sending => OperationQueueStatus::Sending,
             QueueStatus::Failed => OperationQueueStatus::Failed,
+            QueueStatus::Unconfirmed => OperationQueueStatus::Unconfirmed,
         };
         Self { seq: queued.seq, model: queued.model, row_id: queued.row_id, action: queued.action, status, attempts: queued.attempts, error: queued.error.as_ref().map(failure), created_at: queued.created_at, blocked_by: queued.blocked_by, upload: None, key: queued.key }
     }

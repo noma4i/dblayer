@@ -10,6 +10,7 @@ private func wireState(_ state: SyncState) -> WireSyncState {
   case .pending: .pending
   case .sending: .sending
   case .failed: .failed
+  case .unconfirmed: .unconfirmed
   }
 }
 

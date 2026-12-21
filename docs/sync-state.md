@@ -8,7 +8,7 @@ For CloudKit and Drive, see [cloud synchronization settings and status](cloud-sy
 
 | Property | Meaning |
 | -------- | ------- |
-| `sync.state` | `synced`, `pending`, `sending` or `failed` |
+| `sync.state` | `synced`, `pending`, `sending`, `failed` or `unconfirmed` |
 | `sync.actions` | actions waiting for the server, in order (`create`, `update`, `destroy`, custom actions) |
 | `sync.dirtyFields` | fields changed locally and not yet confirmed |
 | `sync.error` | the last error (`kind`, `message` and optional GraphQL `extensions`) when the state is `failed` |
@@ -23,6 +23,9 @@ For CloudKit and Drive, see [cloud synchronization settings and status](cloud-sy
 | `pending` | a change is queued and sending has not started or it waits in the queue again (offline, busy slot), or an upload of the record has not started (`uploads[action].status` is `waiting` or `queued`) |
 | `sending` | an attempt was written and no answer has arrived: the same word as the `status` of the write in the queue of operations |
 | `failed` | the server refused the change and the record is kept for you to decide |
+| `unconfirmed` | the server cannot say whether it ran the write: the local change stays, and the library does not retry it automatically |
+
+A record with several open writes shows one state, in this order: `unconfirmed`, `failed`, `sending`, `pending`. Later writes of the same record wait behind an `unconfirmed` write. Other records are not blocked.
 
 The error `kind` is `network`, `server`, `rejected`, `unrecognized` or `session:<CODE>`. A sealed session refusal of the encrypted session gives the wire name of its code, for example `session:UNAUTHENTICATED`, and `message` holds the detail text.
 
@@ -64,7 +67,7 @@ State changes arrive like any other change: the row is delivered again with its 
 
 ## Queries by state
 
-A query can filter on the sync state of the rows with the field name `sync`, whose values are `pending`, `sending`, `failed` and `synced`:
+A query can filter on the sync state of the rows with the field name `sync`, whose values are `pending`, `sending`, `failed`, `unconfirmed` and `synced`:
 
 ```swift
 let failed = Query<Moment>().where(.equal("sync", .string("failed")))
@@ -91,11 +94,11 @@ Each item of the list is an `OperationInfo`:
 | `seq` | the order of the write |
 | `key` | an opaque string: the stored identity of the write, the same before and after reopen; an entry of a file transfer without a queued write has its own `transfer:` identity |
 | `model`, `rowId`, `action` | the write; the same three arguments address `retry` and `discard` |
-| `status` | `pending` (queued, not sent, or back in the queue after the network was lost), `sending` (an attempt was written and not answered) or `failed` (refused and kept, `on_failure: keep`); `sync.state` of the record shows the same word |
+| `status` | `pending` (queued, not sent, or back in the queue after the network was lost), `sending` (an attempt was written and not answered), `failed` (refused and kept, `on_failure: keep`) or `unconfirmed` (the server cannot say whether it ran the write, no automatic retry); `sync.state` of the record shows the same word |
 | `attempts` | how many attempts were written: 1 once the first request has left |
 | `error` | the failure of a `failed` write |
 | `createdAt` | when the write was queued |
-| `blockedBy` | the `seq` of the failed write of the same row that this write waits behind |
+| `blockedBy` | the `seq` of the failed or unconfirmed write of the same row that this write waits behind |
 | `upload` | the value of `uploads[action]` of an active file transfer, as the row shows it; `uploadInfo` gives it as `UploadInfo` (nil/null for a write that is no transfer) |
 
 An active file transfer is in the list from its acceptance until it ends, also when its row does not exist, and after a restart. An entry that has an operation shows once and carries `upload`.

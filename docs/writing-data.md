@@ -87,7 +87,7 @@ A parameter goes into the queued change and is never stored in the row, so no re
 
 `update` keeps attributes you did not mention. A patch that changes nothing creates no commit and no queue entry.
 
-Every record carries its sync state (`pending`, `sending`, `synced`, `failed`), so you can show that a new moment is still being sent. See [sync state](sync-state.md).
+Every record carries its sync state (`pending`, `sending`, `synced`, `failed`, `unconfirmed`), so you can show that a new moment is still being sent. See [sync state](sync-state.md).
 
 ### Order of calls
 

@@ -10,7 +10,7 @@ use crate::owners::write::operation_status::{Operation, OperationId, OperationSt
 use crate::identity::{RowId, RowRef};
 
 pub(crate) const QUEUE_TABLE: &str = "op";
-pub(crate) const OPEN_STATUSES: &str = "('pending', 'sending', 'failed')";
+pub(crate) const OPEN_STATUSES: &str = "('pending', 'sending', 'failed', 'unconfirmed')";
 const OPERATION_COLUMNS: &str = "seq, action_key, status, temp_id, base_revision, created_at, dedupe_key, attempts, error_kind, error_message, since, client_mutation_id";
 
 /// The key Store allocated for the operation `seq`.

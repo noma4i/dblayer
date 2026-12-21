@@ -13,6 +13,7 @@ enum class SyncState {
     @SerialName("pending") Pending,
     @SerialName("sending") Sending,
     @SerialName("failed") Failed,
+    @SerialName("unconfirmed") Unconfirmed,
 }
 
 @Serializable

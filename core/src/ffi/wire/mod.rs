@@ -47,6 +47,7 @@ pub enum WireSyncState {
     Pending,
     Sending,
     Failed,
+    Unconfirmed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -322,6 +323,7 @@ fn sync(info: &SyncInfo) -> WireSync {
             SyncState::Pending => WireSyncState::Pending,
             SyncState::Sending => WireSyncState::Sending,
             SyncState::Failed => WireSyncState::Failed,
+            SyncState::Unconfirmed => WireSyncState::Unconfirmed,
         },
         actions: info.actions.clone(),
         dirty_fields: info.dirty_fields.clone(),

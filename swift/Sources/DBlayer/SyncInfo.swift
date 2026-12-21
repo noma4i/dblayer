@@ -1,6 +1,6 @@
 import Foundation
 
-@frozen public enum SyncState: String, Codable, Sendable { case synced, pending, sending, failed }
+@frozen public enum SyncState: String, Codable, Sendable { case synced, pending, sending, failed, unconfirmed }
 
 public struct OperationFailure: Codable, Sendable, Equatable {
   public let kind: String
@@ -66,6 +66,7 @@ extension SyncState {
     case .pending: self = .pending
     case .sending: self = .sending
     case .failed: self = .failed
+    case .unconfirmed: self = .unconfirmed
     }
   }
 }

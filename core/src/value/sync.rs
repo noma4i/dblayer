@@ -12,10 +12,11 @@ pub enum SyncState {
     Pending,
     Sending,
     Failed,
+    Unconfirmed,
 }
 
 impl SyncState {
-    pub const ALL: [SyncState; 4] = [SyncState::Synced, SyncState::Pending, SyncState::Sending, SyncState::Failed];
+    pub const ALL: [SyncState; 5] = [SyncState::Synced, SyncState::Pending, SyncState::Sending, SyncState::Failed, SyncState::Unconfirmed];
 
     pub fn as_sql(self) -> &'static str {
         match self {
@@ -23,6 +24,7 @@ impl SyncState {
             SyncState::Pending => "pending",
             SyncState::Sending => "sending",
             SyncState::Failed => "failed",
+            SyncState::Unconfirmed => "unconfirmed",
         }
     }
 
@@ -173,6 +175,7 @@ pub struct SyncEntry {
 impl SyncEntry {
     fn state(&self) -> SyncState {
         match self.status {
+            OperationStatus::Unconfirmed => SyncState::Unconfirmed,
             OperationStatus::Failed => SyncState::Failed,
             OperationStatus::Sending => SyncState::Sending,
             _ => SyncState::Pending,
@@ -182,6 +185,7 @@ impl SyncEntry {
 
 fn rank(state: SyncState) -> u8 {
     match state {
+        SyncState::Unconfirmed => 4,
         SyncState::Failed => 3,
         SyncState::Sending => 2,
         SyncState::Pending => 1,
@@ -213,7 +217,7 @@ impl SyncInfo {
     }
 }
 
-const PRECEDENCE: [SyncState; 3] = [SyncState::Failed, SyncState::Sending, SyncState::Pending];
+const PRECEDENCE: [SyncState; 4] = [SyncState::Unconfirmed, SyncState::Failed, SyncState::Sending, SyncState::Pending];
 
 pub fn fold_entries(entries: &[SyncEntry]) -> Option<SyncInfo> {
     let decisive = PRECEDENCE.iter().find_map(|state| entries.iter().find(|entry| entry.state() == *state))?;

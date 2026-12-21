@@ -89,6 +89,7 @@ fun SyncInfo.Companion.of(wire: WireSync): SyncInfo = SyncInfo(
         WireSyncState.PENDING -> SyncState.Pending
         WireSyncState.SENDING -> SyncState.Sending
         WireSyncState.FAILED -> SyncState.Failed
+        WireSyncState.UNCONFIRMED -> SyncState.Unconfirmed
     },
     actions = wire.actions,
     dirtyFields = wire.dirtyFields,

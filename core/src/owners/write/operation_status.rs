@@ -12,6 +12,7 @@ pub enum OperationStatus {
     Pending,
     Sending,
     Failed,
+    Unconfirmed,
     Committed,
     RolledBack,
 }
@@ -22,6 +23,7 @@ impl OperationStatus {
             OperationStatus::Pending => "pending",
             OperationStatus::Sending => "sending",
             OperationStatus::Failed => "failed",
+            OperationStatus::Unconfirmed => "unconfirmed",
             OperationStatus::Committed => "committed",
             OperationStatus::RolledBack => "rolledback",
         }
@@ -32,6 +34,7 @@ impl OperationStatus {
             "pending" => Some(OperationStatus::Pending),
             "sending" => Some(OperationStatus::Sending),
             "failed" => Some(OperationStatus::Failed),
+            "unconfirmed" => Some(OperationStatus::Unconfirmed),
             "committed" => Some(OperationStatus::Committed),
             "rolledback" => Some(OperationStatus::RolledBack),
             _ => None,

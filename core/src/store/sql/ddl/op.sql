@@ -1,7 +1,7 @@
 CREATE TABLE IF NOT EXISTS op (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   action_key TEXT NOT NULL,
-  status TEXT NOT NULL CHECK (status IN ('pending', 'sending', 'failed', 'committed', 'rolledback')),
+  status TEXT NOT NULL CHECK (status IN ('pending', 'sending', 'failed', 'unconfirmed', 'committed', 'rolledback')),
   temp_id TEXT,
   base_revision INTEGER,
   created_at INTEGER NOT NULL,

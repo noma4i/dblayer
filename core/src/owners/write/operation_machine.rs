@@ -33,6 +33,7 @@ impl OperationFlow {
                 OperationStatus::Pending => State::idle(),
                 OperationStatus::Sending => State::sending(),
                 OperationStatus::Failed => State::failed(),
+                OperationStatus::Unconfirmed => State::unconfirmed(),
                 OperationStatus::Committed => State::committed(),
                 OperationStatus::RolledBack => State::rolled_back(),
             }),
@@ -48,6 +49,7 @@ impl OperationFlow {
     fn live(event: &OperationEvent) -> Outcome<State> {
         match event {
             OperationEvent::Fail(OperationStatus::Failed) => Transition(State::failed()),
+            OperationEvent::Fail(OperationStatus::Unconfirmed) => Transition(State::unconfirmed()),
             OperationEvent::Close(OperationStatus::Committed) => Transition(State::committed()),
             _ => Super,
         }
@@ -75,8 +77,14 @@ impl OperationFlow {
     fn failed(event: &OperationEvent) -> Outcome<State> {
         match event {
             OperationEvent::Retry => Transition(State::idle()),
+            OperationEvent::Fail(OperationStatus::Unconfirmed) => Transition(State::unconfirmed()),
             _ => Super,
         }
+    }
+
+    #[state(superstate = "open")]
+    fn unconfirmed() -> Outcome<State> {
+        Super
     }
 
     #[state]
@@ -97,6 +105,7 @@ fn status_of(state: &State) -> OperationStatus {
         State::Idle {} => OperationStatus::Pending,
         State::Sending {} => OperationStatus::Sending,
         State::Failed {} => OperationStatus::Failed,
+        State::Unconfirmed {} => OperationStatus::Unconfirmed,
         State::Committed {} => OperationStatus::Committed,
         State::RolledBack {} => OperationStatus::RolledBack,
     }
@@ -116,7 +125,7 @@ impl OperationFacts {
     }
 }
 
-const ALL: [OperationStatus; 5] = [OperationStatus::Pending, OperationStatus::Sending, OperationStatus::Failed, OperationStatus::Committed, OperationStatus::RolledBack];
+const ALL: [OperationStatus; 6] = [OperationStatus::Pending, OperationStatus::Sending, OperationStatus::Failed, OperationStatus::Unconfirmed, OperationStatus::Committed, OperationStatus::RolledBack];
 
 impl OperationEvent {
     pub(crate) fn guard_sql(self) -> Option<String> {
