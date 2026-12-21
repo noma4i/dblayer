@@ -235,6 +235,32 @@ async fn an_offline_discard_routes_its_reopened_abort_as_a_transfer() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn receipt_unknown_blob_step() {
+    let (stand, clock) = super::crash_image_support::timed_stand();
+    super::upload_answer_tests::announce_receipts(clock.clone()).await;
+    let database = stand.open_with(None, &[CREATE_MOMENT], Some(clock.clone())).await;
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("photo.jpg");
+    std::fs::write(&source, b"image").unwrap();
+    stand.script.enqueue("CreateBlob", Answer::Unconfirmed(r#"{"error":"SEQUENCE_CONFLICT","serverSequence":100,"receipt":"unknown"}"#.into()));
+    let counts = || (stand.script.count("CreateBlob"), stand.puts.bodies.lock().unwrap().len(), stand.script.count("CreateMoment"));
+
+    let sent = bound(database.send(clip("Moment", r#"{"text":"group"}"#, "upload_clip", &source, database.session_epoch()))).await.unwrap();
+    let outcome = bound(database.confirmed(sent, true)).await;
+    assert!(matches!(outcome, Err(DbError::Unconfirmed)), "outcome {outcome:?}, (CreateBlob, PUT, CreateMoment) {:?}", counts());
+    clock.advance(60_000);
+    bound(crate::ffi::settled(&database)).await.unwrap();
+    assert_eq!(counts(), (1, 0, 0), "(CreateBlob, PUT, CreateMoment)");
+
+    stand.script.data("CreateMoment", ROW);
+    let unrelated = bound(database.send(super::upload_stand::plain("Moment", r#"{"text":"unrelated"}"#, database.session_epoch()))).await.unwrap();
+    let outcome = bound(database.confirmed(unrelated, false)).await;
+    assert!(outcome.is_ok(), "unrelated write {outcome:?}, (CreateBlob, PUT, CreateMoment) {:?}", counts());
+    assert_eq!(counts(), (1, 0, 1), "(CreateBlob, PUT, CreateMoment)");
+    database.close_now();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn removing_an_unresolved_create_replays_it_before_the_next_write() {
     use super::crash_image_support::{advancing, timed_stand};
     use super::upload_stand::{plain, Hold};
