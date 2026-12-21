@@ -417,6 +417,15 @@ async fn receipt_for_offline_outbox_create_follows_the_config_announced_before_t
     let operation = queued.iter().find(|held| Some(held.id.0) == accepted.operation).expect("the accepted create is in the queue");
     let id = operation.client_mutation_id.clone();
     assert!(!id.is_empty());
+    let stream = database.subscribe_values(database.session_epoch(), ReadRequest::Operations);
+    let items = match bound(stream.pull_next()).await {
+        Some(ReadValue::Operations { items, .. }) => items,
+        other => panic!("the operation queue ended: {other:?}"),
+    };
+    bound(stream.cancel()).await;
+    let shown = items.iter().find(|item| Some(item.seq) == accepted.operation).expect("the accepted create is in the public queue");
+    let key = shown.key.clone();
+    assert_eq!(key, id, "the public queue shows another key than the stored one");
     assert!(http.creates.lock().unwrap().is_empty(), "the create went out without the network");
 
     let fetch = crate::ffi::fetch_server_config_with_clock(config, crate::transport::AppPlatform::Ios, "3.8.0".into(), None, FetchPorts { http: http.clone(), retries: None, observers: Some(Arc::new(Online)) }, clock);
@@ -427,5 +436,6 @@ async fn receipt_for_offline_outbox_create_follows_the_config_announced_before_t
     let sent = http.creates.lock().unwrap().clone();
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].get("receipt"), Some(&json!({"id": id, "epoch": "server-a", "repeat": false})), "the queued create was sent without its receipt");
+    assert_eq!(sent[0]["receipt"]["id"], json!(key), "the receipt carries another key than the public queue showed");
     bound(database.close_database()).await.unwrap();
 }
