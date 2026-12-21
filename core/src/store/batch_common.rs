@@ -82,6 +82,7 @@ pub(super) fn apply_common(writer: &mut RowWrite<'_>, op: &StoreOp, index: usize
                     return Err(StoreError::Constraint("the operation of the request was removed".into()));
                 }
             }
+            if let Some(seq) = owner { freeze_receipt(writer.connection, seq, pending.document.as_ref().unwrap_or(&pending.body))?; }
             if let Some(row) = super::reset::row_op(op) { super::reset::apply_row_ops(writer.connection, vec![row])?; }
             if let Some(seq) = owner { results.push(writer.transitions(vec![crate::store::OperationTransition::Sending { seq }])?); }
         }
@@ -160,6 +161,17 @@ pub(super) fn apply_common(writer: &mut RowWrite<'_>, op: &StoreOp, index: usize
         }
     }
     Ok(true)
+}
+
+/// Keeps the first receipted document of an operation for its explicit repeat: a renumbered or later pair never replaces it, a repeated pair is never the first.
+fn freeze_receipt(connection: &rusqlite::Connection, seq: i64, document: &str) -> Result<(), StoreError> {
+    let Some(document) = serde_json::from_str::<serde_json::Value>(document).ok().filter(|document| document.get("receipt").is_some()) else { return Ok(()) };
+    let key = crate::store::operation::client_mutation_id(connection, seq)?;
+    if document["receipt"]["id"] != key.as_str() { return Err(StoreError::Constraint("the receipt of the request is not the key of the operation".into())); }
+    if document["receipt"]["repeat"] == false && crate::store::operation::read_value(connection, seq, "receipt")?.is_none() {
+        crate::store::operation::write_value(connection, seq, "receipt", Some(&document))?;
+    }
+    Ok(())
 }
 
 /// The target of a write is gone by a server delete: the tombstone of an optimistic destroy does not count (D-245).

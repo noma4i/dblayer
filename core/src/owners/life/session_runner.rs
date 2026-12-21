@@ -208,6 +208,16 @@ fn receipted_bodies(exchange: &Exchange, store: &Store, pending: &PendingCall) -
         _ => return Ok(None),
     };
     let failed = |detail: String| SessionError::Storage(detail);
+    if let Some(seq) = operation {
+        let consented = store.read_disk(|connection| {
+            let Some(frozen) = crate::store::operation::read_value(connection, seq, "receipt")?.filter(|frozen| frozen["receipt"]["repeat"] == true) else { return Ok(None) };
+            Ok(Some((frozen, crate::store::operation::client_mutation_id(connection, seq)?)))
+        }).map_err(|error| failed(error.to_string()))?;
+        if let Some((frozen, key)) = consented {
+            if frozen["receipt"]["id"] != key.as_str() { return Err(failed(format!("the kept receipt of the operation {seq} is not its idempotency key"))); }
+            return Ok(Some(crate::owners::session::pair_bodies(frozen.to_string())));
+        }
+    }
     let mut body: Value = serde_json::from_str(pending.document.as_ref().unwrap_or(&pending.body)).map_err(|error| failed(error.to_string()))?;
     let inserted = exchange.receipted(&mut body, || {
         let Some(seq) = operation else { return Ok(uuid::Uuid::new_v4().to_string()) };
