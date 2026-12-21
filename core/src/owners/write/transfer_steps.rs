@@ -39,7 +39,7 @@ impl TransferState {
     #[cfg(test)]
     fn is_quiet(&self) -> bool {
         self.pending.is_empty() && self.scan().all(|transfer| match transfer.stage {
-            TransferStage::Reserving | TransferStage::Accepting | TransferStage::PersistingPrepared | TransferStage::PersistingCopy | TransferStage::PersistingRetry | TransferStage::PersistingFailure | TransferStage::Removing | TransferStage::PersistingAttempt | TransferStage::PersistingPart | TransferStage::PersistingComplete | TransferStage::PersistingCommit | TransferStage::PersistingBatchIntent => false,
+            TransferStage::Reserving | TransferStage::Accepting | TransferStage::PersistingPrepared | TransferStage::PersistingCopy | TransferStage::PersistingRetry | TransferStage::PersistingFailure | TransferStage::Removing | TransferStage::PersistingAttempt | TransferStage::PersistingPart | TransferStage::PersistingComplete | TransferStage::PersistingUnconfirmed | TransferStage::PersistingCommit | TransferStage::PersistingBatchIntent => false,
             TransferStage::Uploading | TransferStage::Completing => transfer.waiting_retry || transfer.pending_step.is_some() || !transfer.in_flight,
             TransferStage::Ready => transfer.waiting_retry || self.starts_held || self.online != Some(true) || self.active() >= self.slots || !self.can_start(transfer),
             TransferStage::WaitingDeclaration | TransferStage::AwaitingSource | TransferStage::Copying | TransferStage::CopyReady | TransferStage::Preparing | TransferStage::Measuring | TransferStage::Held | TransferStage::BatchReady | TransferStage::Mutating | TransferStage::Failed | TransferStage::Unconfirmed | TransferStage::Done => true,
@@ -232,6 +232,20 @@ impl TransferState {
         } else {
             self.begin_failure(now, id, error, true, fx);
         }
+        self.start_in_order(now, fx);
+    }
+
+    /// The attempt stops and its slot is free; the outcome is written before it is shown.
+    pub(super) fn step_unconfirmed(&mut self, now: crate::runtime::Time, id: TransferId, attempt_id: AttemptId, fx: &mut Fx) {
+        if !self.live(id, TransferStage::Uploading, attempt_id) && !self.live(id, TransferStage::Completing, attempt_id) {
+            return;
+        }
+        self.step_answered(id);
+        fx.push(Effect::Cancel(put_timer(attempt_id)));
+        let Some(transfer) = self.transfers.get_mut(&id) else { return };
+        transfer.in_flight = false;
+        transfer.stage = TransferStage::PersistingUnconfirmed;
+        self.store(&[id], StoreKind::Unconfirmed, fx);
         self.start_in_order(now, fx);
     }
 

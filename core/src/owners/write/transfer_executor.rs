@@ -367,6 +367,7 @@ impl TransferExecutor {
             },
             move |result| match result {
                 Ok(done) => Some(TransferInput::StepOk { transfer_id, attempt_id, part, upload_id: done.upload_id, etag: done.etag }),
+                Err(TransportError::Unconfirmed) => Some(TransferInput::StepUnconfirmed { transfer_id, attempt_id }),
                 Err(error) => Some(TransferInput::StepError { transfer_id, attempt_id, temporary: temporary(&error), error: failure::of_transport(&error) }),
             },
         );
@@ -386,6 +387,7 @@ impl TransferExecutor {
             },
             move |result| Some(match result {
                 Ok(signed_id) => TransferInput::Completed { transfer_id, attempt_id, signed_id },
+                Err(TransportError::Unconfirmed) => TransferInput::StepUnconfirmed { transfer_id, attempt_id },
                 Err(error) => TransferInput::CompleteError { transfer_id, attempt_id, temporary: temporary(&error), error: failure::of_transport(&error) },
             }),
         );

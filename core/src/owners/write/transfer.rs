@@ -37,7 +37,7 @@ impl TransferState {
             TransferStage::Done => Shown::Gone,
             TransferStage::Completing | TransferStage::PersistingComplete | TransferStage::Held | TransferStage::PersistingCommit => Shown::Uploading { progress: Self::share(transfer, self.sizing.part_size, true).unwrap_or(transfer.floor) },
             TransferStage::BatchReady | TransferStage::PersistingBatchIntent | TransferStage::Mutating => Shown::Uploading { progress: 100 },
-            TransferStage::Uploading | TransferStage::PersistingPart => match Self::share(transfer, self.sizing.part_size, false) {
+            TransferStage::Uploading | TransferStage::PersistingPart | TransferStage::PersistingUnconfirmed => match Self::share(transfer, self.sizing.part_size, false) {
                 Some(progress) => Shown::Uploading { progress },
                 None => Shown::Failed { error: "Internal(InvalidSource)".into() },
             },
@@ -361,7 +361,12 @@ impl TransferState {
                 } else { kind };
                 let own = transfer.op_id.filter(|_| !transfer.submitted || transfer.prior == Some(TransferStage::Failed));
                 let mut ops = Vec::new();
-                if kind == StoreKind::Removed {
+                if kind == StoreKind::Unconfirmed {
+                    ops.push(StoreOp::Outcome { owner: OutcomeOwner::Transfer, id, cycle_id: transfer.cycle_id, model: transfer.mutation.model.clone(), outcome: OutboxOutcome::Unconfirmed });
+                    if let Some(op_id) = transfer.op_id.filter(|_| transfer.has_operation) { ops.push(StoreOp::MarkUnconfirmed { op_id }); }
+                    let answers: std::collections::BTreeSet<u64> = transfer.answer_saved.into_iter().chain(Self::file_request(transfer)).collect();
+                    ops.extend(answers.into_iter().map(|request_id| StoreOp::RemoveAnswer { request_id }));
+                } else if kind == StoreKind::Removed {
                     if let (Some(source_sha256), Some(prepare_sha256)) = (&transfer.source_sha256, &transfer.prepare_sha256) {
                         if let Some((file, created_at)) = &transfer.keep_prepared {
                             let steps = transfer.steps.as_ref().and_then(|steps| serde_json::from_str::<super::upload_codec::StepsBody>(&steps.body).ok());
@@ -648,7 +653,7 @@ impl TransferState {
 
     /// The final write of the cycle is unknown: it supersedes `Failed`, answers every waiter and releases the round. Nothing is removed, expired or sent again.
     pub(super) fn unconfirmed(&mut self, id: TransferId, fx: &mut Fx) {
-        let Some(transfer) = self.transfers.get_mut(&id).filter(|transfer| matches!(transfer.stage, TransferStage::Mutating | TransferStage::PersistingFailure | TransferStage::Failed)) else { return };
+        let Some(transfer) = self.transfers.get_mut(&id).filter(|transfer| matches!(transfer.stage, TransferStage::Mutating | TransferStage::PersistingUnconfirmed | TransferStage::PersistingFailure | TransferStage::Failed)) else { return };
         transfer.stage = TransferStage::Unconfirmed;
         transfer.outcomes.insert(transfer.cycle_id, OutboxOutcome::Unconfirmed);
         transfer.error = None;
@@ -853,7 +858,7 @@ impl TransferState {
         for id in &pending.ids {
             let Some(transfer) = self.transfers.get_mut(id) else { continue };
             transfer.revision = revision;
-            if matches!(pending.kind, StoreKind::ConfirmedParts | StoreKind::Completed | StoreKind::Failed | StoreKind::UploadId) { transfer.answer_saved = None; }
+            if matches!(pending.kind, StoreKind::ConfirmedParts | StoreKind::Completed | StoreKind::Failed | StoreKind::UploadId | StoreKind::Unconfirmed) { transfer.answer_saved = None; }
         }
         for (id, columns) in &pending.written {
             let transition = pending.kind == StoreKind::Retrying
@@ -929,6 +934,7 @@ impl TransferState {
             Some(TransferStage::PersistingBatchIntent) => self.batch_intent_committed(now, &pending.ids, fx),
             Some(TransferStage::PersistingPart) => self.part_committed(now, pending.ids[0], fx),
             Some(TransferStage::PersistingComplete) => self.complete_committed(now, pending.ids[0], fx),
+            Some(TransferStage::PersistingUnconfirmed) => self.unconfirmed(pending.ids[0], fx),
             Some(TransferStage::PersistingRetry) if self.transfers.get(&pending.ids[0]).is_some_and(|transfer| transfer.next_step == NextStep::Mutation && !transfer.intent_live) => self.retry_recreate_committed(pending.ids[0], fx),
             Some(TransferStage::PersistingRetry) if self.transfers.get(&pending.ids[0]).is_some_and(|transfer| transfer.next_step == NextStep::Mutation) => self.retry_mutation_committed(&pending.ids, fx),
             Some(TransferStage::PersistingRetry) => self.retry_committed(now, pending.ids[0], fx),
@@ -1049,7 +1055,7 @@ impl TransferState {
         }
         let stage = pending.ids.first().and_then(|id| self.stage_of(*id));
         if matches!(stage, Some(TransferStage::PersistingFailure | TransferStage::Failed | TransferStage::Unconfirmed)) && pending.kind != StoreKind::Failed { return; }
-        let persisting = matches!(stage, Some(TransferStage::PersistingCopy | TransferStage::PersistingAttempt | TransferStage::PersistingBatchIntent | TransferStage::PersistingRetry | TransferStage::PersistingPart | TransferStage::PersistingComplete | TransferStage::PersistingFailure | TransferStage::PersistingPrepared | TransferStage::Removing));
+        let persisting = matches!(stage, Some(TransferStage::PersistingCopy | TransferStage::PersistingAttempt | TransferStage::PersistingBatchIntent | TransferStage::PersistingRetry | TransferStage::PersistingPart | TransferStage::PersistingComplete | TransferStage::PersistingUnconfirmed | TransferStage::PersistingFailure | TransferStage::PersistingPrepared | TransferStage::Removing));
         match (&rejected.reason, persisting) {
             (RejectReason::Invalid(_), true) if stage == Some(TransferStage::Removing) && pending.kind == StoreKind::Removed => {}
             (RejectReason::Invalid(detail), true) => {
@@ -1091,7 +1097,7 @@ impl TransferState {
             (Some(TransferStage::PersistingFailure), Some(_)) => self.failure_rejected(pending.kind, &pending.ids, fx),
             (Some(TransferStage::PersistingCopy), Some(_)) => self.copy_rejected(&pending.ids, rejected.reason, fx),
             (Some(TransferStage::PersistingPrepared), Some(detail)) => self.fail_prepare(now, pending.ids[0], crate::value::sync::PrepareReason::Failed, detail, fx),
-            (Some(TransferStage::PersistingAttempt | TransferStage::PersistingPart | TransferStage::PersistingComplete), Some(_)) => self.storage_retry_batch(pending.kind, &pending.ids, fx),
+            (Some(TransferStage::PersistingAttempt | TransferStage::PersistingPart | TransferStage::PersistingComplete | TransferStage::PersistingUnconfirmed), Some(_)) => self.storage_retry_batch(pending.kind, &pending.ids, fx),
             (Some(_), None) => {
                 for id in pending.ids {
                     self.interrupt(id, super::outbox_types::end_cause(&rejected.reason), fx);
@@ -1121,7 +1127,7 @@ impl TransferState {
         let Some(input) = self.hold_result(input) else { return };
         match input {
             TransferInput::CloudRowsErased { rows } => {
-                let ids: Vec<_> = self.transfers.values().filter(|transfer| !transfer.submitted && !matches!(transfer.stage, TransferStage::PersistingFailure | TransferStage::Removing | TransferStage::Failed | TransferStage::Unconfirmed | TransferStage::Done) && rows.contains(&(transfer.mutation.model.clone(), transfer.mutation.row_id.clone()))).map(|transfer| transfer.transfer_id).collect();
+                let ids: Vec<_> = self.transfers.values().filter(|transfer| !transfer.submitted && !matches!(transfer.stage, TransferStage::PersistingFailure | TransferStage::Removing | TransferStage::Failed | TransferStage::PersistingUnconfirmed | TransferStage::Unconfirmed | TransferStage::Done) && rows.contains(&(transfer.mutation.model.clone(), transfer.mutation.row_id.clone()))).map(|transfer| transfer.transfer_id).collect();
                 for id in ids { self.begin_failure(now, id, "cloud account changed".into(), true, fx); }
             }
             TransferInput::ForgetPrepared { epoch, source_sha256, prepare_sha256, reply: id } => {
@@ -1168,6 +1174,7 @@ impl TransferState {
             TransferInput::WhenQuiet { .. } => {}
             TransferInput::UploadMinted { transfer_id, request_id, upload_id, key, .. } => self.upload_minted(transfer_id, request_id, upload_id, key, fx),
             TransferInput::StepError { transfer_id, attempt_id, temporary, error } => self.step_error(now, transfer_id, attempt_id, (temporary, error), fx),
+            TransferInput::StepUnconfirmed { transfer_id, attempt_id } => self.step_unconfirmed(now, transfer_id, attempt_id, fx),
             TransferInput::Completed { transfer_id, attempt_id, signed_id } => self.completed(now, transfer_id, attempt_id, signed_id, fx),
             TransferInput::CompleteError { transfer_id, attempt_id, temporary, error } => self.complete_error(now, transfer_id, attempt_id, (temporary, error), fx),
             TransferInput::MutationOutcome { transfer_id, cycle_id, outcome, intent_removed: _, row_never_created } => {
@@ -1403,7 +1410,7 @@ impl StateOwner for Transfers {
 
 pub(super) fn upload_kind(kind: StoreKind) -> UploadKind {
     match kind {
-        StoreKind::SyncUpload | StoreKind::Commit | StoreKind::UploadId | StoreKind::LateOrphan | StoreKind::ControlOrphan | StoreKind::OrphanRemoved | StoreKind::Removed | StoreKind::BatchIntent | StoreKind::MixedOutcomes | StoreKind::Shown | StoreKind::BatchShown | StoreKind::StagedCleared => UploadKind::SyncUpload,
+        StoreKind::SyncUpload | StoreKind::Commit | StoreKind::UploadId | StoreKind::LateOrphan | StoreKind::ControlOrphan | StoreKind::OrphanRemoved | StoreKind::Removed | StoreKind::BatchIntent | StoreKind::MixedOutcomes | StoreKind::Shown | StoreKind::BatchShown | StoreKind::StagedCleared | StoreKind::Unconfirmed => UploadKind::SyncUpload,
         StoreKind::StagedRestored => UploadKind::Failed,
         StoreKind::ConfirmedParts => UploadKind::ConfirmedParts,
         StoreKind::Completed => UploadKind::Completed,

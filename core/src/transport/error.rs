@@ -28,6 +28,8 @@ pub enum TransportError {
     Invalid(String),
     #[error("decode: {0}")]
     Decode(String),
+    #[error("unconfirmed: the server cannot confirm the write")]
+    Unconfirmed,
     #[error("no scripted reply for {0}")]
     Unscripted(String),
     #[error("storage: {0}")]

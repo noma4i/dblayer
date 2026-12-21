@@ -84,7 +84,7 @@ impl TransferState {
         if committing { return true; }
         match stage {
             TransferStage::Copying => batched || supply,
-            TransferStage::Reserving | TransferStage::Accepting | TransferStage::CopyReady | TransferStage::PersistingPrepared | TransferStage::PersistingCopy | TransferStage::PersistingRetry | TransferStage::PersistingFailure | TransferStage::PersistingAttempt | TransferStage::PersistingPart | TransferStage::PersistingComplete | TransferStage::PersistingBatchIntent => true,
+            TransferStage::Reserving | TransferStage::Accepting | TransferStage::CopyReady | TransferStage::PersistingPrepared | TransferStage::PersistingCopy | TransferStage::PersistingRetry | TransferStage::PersistingFailure | TransferStage::PersistingAttempt | TransferStage::PersistingPart | TransferStage::PersistingComplete | TransferStage::PersistingUnconfirmed | TransferStage::PersistingBatchIntent => true,
             _ => false,
         }
     }

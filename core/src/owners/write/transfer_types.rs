@@ -366,6 +366,8 @@ pub enum TransferInput {
     WhenQuiet { reply: ReplyId },
     UploadMinted { transfer_id: TransferId, attempt_id: AttemptId, request_id: u64, upload_id: String, key: Key },
     StepError { transfer_id: TransferId, attempt_id: AttemptId, temporary: bool, error: String },
+    /// The server cannot say whether the step or `complete` of the attempt ran.
+    StepUnconfirmed { transfer_id: TransferId, attempt_id: AttemptId },
     Completed { transfer_id: TransferId, attempt_id: AttemptId, signed_id: Option<String> },
     CompleteError { transfer_id: TransferId, attempt_id: AttemptId, temporary: bool, error: String },
     MutationOutcome { transfer_id: TransferId, cycle_id: CycleId, outcome: OutboxOutcome, intent_removed: bool, row_never_created: bool },
@@ -522,6 +524,8 @@ pub enum StoreKind {
     StagedRestored,
     /// The row of a held transfer: its values and the final mutation.
     Commit,
+    /// The unknown outcome of a step: the outcome, the mark of the operation and the removal of the answer.
+    Unconfirmed,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -581,6 +585,7 @@ pub enum TransferStage {
     PersistingPart,
     Completing,
     PersistingComplete,
+    PersistingUnconfirmed,
     /// Every part is on the server and `complete` waits for `Commit` (D-372).
     Held,
     PersistingCommit,

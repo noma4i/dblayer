@@ -227,6 +227,7 @@ impl From<crate::transport::TransportError> for DbError {
             TransportError::GraphqlAnswer { response } => Self::Graphql { messages: response.errors.iter().map(|error| error.message.clone()).collect(), extensions: response.extensions() },
             TransportError::Unscripted(detail) | TransportError::Internal(detail) => Self::Internal { detail },
             TransportError::Storage(detail) => Self::Storage { detail },
+            TransportError::Unconfirmed => Self::Unconfirmed,
         }
     }
 }
