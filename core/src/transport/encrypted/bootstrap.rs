@@ -42,7 +42,13 @@ pub(super) fn request_digest(plain: &Value) -> String {
     Sha256::digest(text.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+#[cfg(test)]
 pub(super) fn accept(token: &str, response_key: &str, request_id: &str, digest: &str) -> Result<ServerConfig, TransportError> {
+    accept_announced(token, response_key, request_id, digest).map(|(config, _)| config)
+}
+
+/// The accepted config and the epoch of write receipts, when its body announces them.
+fn accept_announced(token: &str, response_key: &str, request_id: &str, digest: &str) -> Result<(ServerConfig, Option<String>), TransportError> {
     let response = open_plain(token, response_key).map_err(authentication)?;
     if response["requestId"].as_str() != Some(request_id) || response["requestDigest"].as_str() != Some(digest) || response.get("sequence") != Some(&Value::Null) {
         return Err(authentication("the response does not match the bootstrap request"));
@@ -54,7 +60,8 @@ pub(super) fn accept(token: &str, response_key: &str, request_id: &str, digest: 
     if config.config_version != 1 {
         return Err(TransportError::Config { code: ConfigCode::UnsupportedVersion, detail: "unsupported configVersion".into() });
     }
-    Ok(config)
+    let epoch = body["epoch"].as_str().filter(|epoch| body["writeReceipts"].as_u64() == Some(1) && !epoch.is_empty());
+    Ok((config, epoch.map(str::to_string)))
 }
 
 pub(crate) struct AppRelease<'a> {
@@ -69,6 +76,7 @@ pub(crate) async fn fetch(config: &EncryptedConfig, release: &AppRelease<'_>, ht
     if !super::origin::allowed(audience) { return Err(invalid("the origin must be https or a development host without a path")); }
     let key = ServerKey::parse(&config.server_key, &config.pin).map_err(|error| TransportError::Security { code: SecurityCode::ServerKeyMismatch, detail: error.to_string() })?;
     let time = times.of(audience);
+    let stamp = time.fetch_started();
     let mut retry = Retrying::new(clock, progress, online, crate::runtime::RetryPolicy::Bootstrap);
     loop {
         online.online().await;
@@ -92,10 +100,16 @@ pub(crate) async fn fetch(config: &EncryptedConfig, release: &AppRelease<'_>, ht
             }
         }
         let result = match reply {
-            Ok(reply) if reply.status == 200 => accept(&reply.body, &response_key, &request_id, &digest),
+            Ok(reply) if reply.status == 200 => accept_announced(&reply.body, &response_key, &request_id, &digest),
             Ok(reply) => Err(TransportError::Http { status: reply.status, body: String::new() }),
             Err(error) => Err(error),
         };
-        match result { Ok(config) => return Ok(config), Err(error) => retry.failed(error).await? }
+        match result {
+            Ok((config, epoch)) => {
+                time.publish_receipts(stamp, epoch);
+                return Ok(config);
+            }
+            Err(error) => retry.failed(error).await?,
+        }
     }
 }

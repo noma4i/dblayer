@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- Send write receipts with direct mutations when the server config announces them.
+
 ### Changed
 
 - Ship the `DBlayer` Swift module as a binary XCFramework that SwiftPM downloads.

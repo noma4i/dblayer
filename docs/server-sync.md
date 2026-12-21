@@ -316,6 +316,14 @@ The final mutation carries all remaining items in their original order and uses 
 An uncertain final delivery keeps every member until explicit retry or discard.
 A direct `call` mutation has no queued owner and creates no operation.
 
+### Write receipts
+
+A server announces write receipts in its encrypted config with `writeReceipts: 1` and a nonempty `epoch` string.
+After your app fetches such a config, a direct GraphQL mutation carries `body.receipt` with a new UUID, that epoch and `repeat: false`.
+The receipt is saved with the request, so a repeat after a lost answer sends the same value.
+A later config without the announcement stops receipts for new mutations.
+Queries, sign-in, logout, queued mutations and upload steps send no receipt.
+
 ```swift
 do {
   try await Moment.feed.load()

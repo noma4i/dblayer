@@ -4,13 +4,43 @@ use std::sync::{Arc, Mutex, OnceLock};
 use super::{ClockSample, HttpReply};
 use crate::runtime::Clock;
 
-/// The server time learned from one origin: the newest marked refusal wins, nothing is persisted.
+/// What one origin told this process: its server time (the newest marked refusal wins) and its write receipts. Nothing is persisted.
 #[derive(Default)]
 pub(crate) struct OriginTime {
     sample: Mutex<Option<ClockSample>>,
+    receipts: Mutex<Receipts>,
+}
+
+#[derive(Default)]
+struct Receipts {
+    started: u64,
+    published: u64,
+    epoch: Option<String>,
 }
 
 impl OriginTime {
+    /// The stamp of a config fetch, taken before its first attempt.
+    pub(crate) fn fetch_started(&self) -> u64 {
+        let mut held = crate::lock::acquire(&self.receipts);
+        held.started += 1;
+        held.started
+    }
+
+    /// The answer of an accepted config fetch: it replaces the capability unless a later started fetch already did.
+    pub(crate) fn publish_receipts(&self, stamp: u64, epoch: Option<String>) {
+        let mut held = crate::lock::acquire(&self.receipts);
+        if stamp > held.published {
+            held.published = stamp;
+            held.epoch = epoch;
+        }
+    }
+
+    /// The epoch of write receipts while the origin announces them.
+    pub(crate) fn receipt_epoch(&self) -> Option<String> {
+        crate::lock::acquire(&self.receipts).epoch.clone()
+    }
+
+
     /// The marked sample of `reply`, if any, becomes this origin's sample unless a newer one is held.
     pub(crate) fn observe(&self, reply: &HttpReply, clock: &dyn Clock) -> Option<ClockSample> {
         let sample = reply.clock_correction(clock)?;

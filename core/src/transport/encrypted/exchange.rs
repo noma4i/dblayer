@@ -202,6 +202,14 @@ impl Exchange {
 
     pub(crate) fn config(&self) -> &EncryptedConfig { &self.config }
 
+    /// The body of a new write with its receipt while the origin announces receipts; `id` runs only then.
+    pub(crate) fn receipted(&self, mut body: Value, id: impl FnOnce() -> String) -> Value {
+        if let Some(epoch) = self.time.receipt_epoch() {
+            body["receipt"] = serde_json::json!({ "id": id(), "epoch": epoch, "repeat": false });
+        }
+        body
+    }
+
     pub(crate) fn graphql_path(&self) -> &str { &self.config.endpoints.graphql }
 
     pub(crate) fn logout_path(&self) -> &str { &self.config.endpoints.logout }
