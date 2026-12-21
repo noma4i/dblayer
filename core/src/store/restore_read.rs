@@ -228,7 +228,11 @@ impl Store {
         }).collect::<Result<Vec<_>, CoreError>>()?.into_iter().flatten().collect();
         let mut orphan_answers: Vec<u64> = orphan_answers.into_iter().map(|id| u64::try_from(id).map_err(|_| CoreError::Internal("invalid saved answer id".into()))).collect::<Result<_, _>>()?;
         let transfer_pending_orphan = match (&pending, &transfers) {
-            (Some(held), Ok(rows)) => held.owner.as_ref().is_some_and(|owner| matches!(owner, crate::transport::RequestOwner::Transfer { .. }) && transfer_asking_again(rows, owner, held.req_id).is_none()),
+            (Some(held), Ok(rows)) => held.owner.as_ref().is_some_and(|owner| match owner {
+                crate::transport::RequestOwner::Transfer { .. } => transfer_asking_again(rows, owner, held.req_id).is_none(),
+                crate::transport::RequestOwner::Operation { seq } => origins.invalid_ops.contains(seq),
+                _ => false,
+            }),
             _ => false,
         };
         let mut claimed = Vec::new();

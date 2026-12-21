@@ -3,7 +3,10 @@ use std::sync::Arc;
 use super::crash_image_call_tests::copy_image;
 use super::crash_image_support::{advancing, drained, reopen_timed, saved_pair, timed_stand};
 use super::rig_tests::bound;
+use super::crash_image_group_tests::ASSETS;
+use super::upload_batch_shift_tests::{blob, items, OPERATIONS};
 use super::upload_stand::{clip, plain, Answer, Hold, Stand, BLOB, CREATE_MOMENT};
+use crate::ffi::upload_wire::WireUploadBatch;
 use crate::ffi::{Database, TestClock};
 use crate::owners::write::upload::MEBIBYTE;
 use std::path::Path;
@@ -140,5 +143,50 @@ async fn sess_held_pair_of_every_origin_goes_first_after_restart() {
         assert_eq!(distinct.len(), writes.len(), "{origin:?}: no request is sent twice: {writes:?}");
         bound(reopened.close_database()).await.unwrap();
         assert_eq!(pending_rows(&image), 0, "{origin:?}: no pair is left");
+    }
+}
+
+/// sess_group_pending_invalid_joint: a process killed with the pair of the final `CreateAssets` of a batch in flight and an independent write behind it, whose image holds an unreadable batch joint, opens like the intact image: the original pair goes out once and first, the write goes after it, no pair is left.
+#[tokio::test(flavor = "multi_thread")]
+async fn sess_group_pending_invalid_joint() {
+    let operations = [OPERATIONS[0], OPERATIONS[1], OPERATIONS[2], CREATE_MOMENT];
+    let (stand, clock) = timed_stand();
+    let directory = tempfile::tempdir().unwrap();
+    let live = directory.path().join("live.sqlite");
+    for index in 0..3 { stand.script.data("CreateBlob", &blob(index)); }
+    let held = Arc::new(Hold::default());
+    stand.script.enqueue("CreateAssets", Answer::Held(held.clone(), Box::new(Answer::Lost)));
+    let database = stand.open_with(Some(&live), &operations, Some(clock.clone())).await;
+    let secret = stand.rig.credentials.inner.value().unwrap();
+    let epoch = database.session_epoch();
+    bound(database.upload_create_batch(epoch, "Asset".into(), items(directory.path()), WireUploadBatch { operation: "create_files".into(), variables_json: "{}".into() })).await.unwrap();
+    advancing(&clock, held.entered()).await;
+    bound(database.send(plain("Moment", r#"{"text":"B"}"#, epoch))).await.unwrap();
+    super::crash_image_support::checkpoint_live(&database, &live).await;
+    let control = directory.path().join("control.sqlite");
+    let broken = directory.path().join("broken.sqlite");
+    copy_image(&live, &control);
+    copy_image(&live, &broken);
+    database.close_now();
+    let owner = rusqlite::Connection::open(&broken).unwrap().query_row("SELECT owner_kind FROM encrypted_pending", [], |row| row.get::<_, Option<String>>(0)).unwrap();
+    assert_eq!(owner.as_deref(), Some("operation"), "the held pair belongs to an operation");
+    let pair = saved(&broken);
+    assert_eq!(saved(&control), pair, "both images hold the same pair");
+    let changed = rusqlite::Connection::open(&broken).unwrap().execute("UPDATE sync_upload_batch SET joint = '!'", []).unwrap();
+    assert_eq!(changed, 1, "exactly one batch joint is broken");
+    for (name, image) in [("control", &control), ("broken", &broken)] {
+        let (fresh, reopened, clock) = reopen_timed(image, &secret, &operations, |fresh| { fresh.script.data("CreateAssets", ASSETS); fresh.script.data("CreateMoment", LANDED_B); }, false).await;
+        let wanted = format!("{name}: Moment B landed behind the pair");
+        advancing(&clock, crate::test_wait::settled_showing(&reopened, &wanted, || format!("calls {:?}, pairs {:?}, pending rows {}", fresh.script.names(), fresh.script.operation_pairs("CreateAssets"), pending_rows(image)), || reopened.peek_row_now(reopened.session_epoch(), "Moment".into(), "m78".into()).unwrap().is_some())).await;
+        let names = fresh.script.names();
+        assert_eq!(fresh.script.count("CreateMoment"), 1, "{name}: the write is sent once: {names:?}");
+        assert_eq!(fresh.script.count("CreateBlob"), 0, "{name}: no step is sent again: {names:?}");
+        assert_eq!(names.iter().filter(|call| call.as_str() == "CreateAssets").count(), 1, "{name}: the pair goes out once: {names:?}");
+        let first = names.iter().position(|call| call == "CreateAssets").unwrap();
+        let second = names.iter().position(|call| call == "CreateMoment").unwrap();
+        assert!(first < second, "{name}: the pair goes before the write: {names:?}");
+        assert_eq!(fresh.script.operation_pairs("CreateAssets"), vec![(pair.0.clone(), Some(pair.1))], "{name}: the pair keeps its request id and sequence");
+        bound(reopened.close_database()).await.unwrap();
+        assert_eq!(pending_rows(image), 0, "{name}: no pair is left");
     }
 }
