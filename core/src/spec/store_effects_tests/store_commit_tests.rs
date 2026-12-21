@@ -11,7 +11,7 @@ fn login_batch(id: u64, landing: bool) -> StoreBatch {
     let ops = if landing {
         vec![StoreOp::Session { digest: Some(digest), sequence: Some(1) }, StoreOp::RemovePending]
     } else {
-        let pending = PendingCall { request_id: 10, sequence: 1, class: OperationClass::Login, operation: "login".into(), path: "/login".into(), body: "{}".into(), document: None, credential: Some(42), purpose: 0, author: None, owner: None, epoch: 1, reply: Some(1) };
+        let pending = PendingCall { request_id: 10, sequence: 1, class: OperationClass::Login, operation: "login".into(), path: "/login".into(), body: "{}".into(), document: None, credential: Some(42), purpose: 0, author: None, owner: None, epoch: 1, reply: Some(1), renumberings: 0 };
         vec![StoreOp::Pending { pending, credential_digest: digest.clone(), wire_id: "wire".into(), response_key: "key".into() }, StoreOp::Session { digest: Some(digest), sequence: Some(0) }]
     };
     StoreBatch { author: BatchAuthor::Session, id, stamp: EpochStamp::Epoch(1), rows: Vec::new(), intents: 1, credential: Some(42), ops }

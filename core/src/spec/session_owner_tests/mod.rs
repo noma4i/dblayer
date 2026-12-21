@@ -122,7 +122,7 @@ fn pending_of(pending: &PendingCall) -> RefPending {
 }
 
 fn owner_pending(pending: RefPending) -> PendingCall {
-    PendingCall { request_id: pending.request_id, sequence: pending.sequence, class: class_of(pending.class), operation: pending.operation, path: pending.path, body: pending.body, document: pending.document, credential: pending.credential, purpose: pending.purpose, author: pending.author, owner: pending.owner, epoch: pending.epoch, reply: pending.reply }
+    PendingCall { request_id: pending.request_id, sequence: pending.sequence, class: class_of(pending.class), operation: pending.operation, path: pending.path, body: pending.body, document: pending.document, credential: pending.credential, purpose: pending.purpose, author: pending.author, owner: pending.owner, epoch: pending.epoch, reply: pending.reply, renumberings: 0 }
 }
 
 fn outcome_of(outcome: &AuthorOutcome) -> Outcome {

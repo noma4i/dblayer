@@ -20,6 +20,7 @@ pub struct Pending {
     pub purpose: crate::transport::NetworkPurpose,
     /// The request id of the author (or of the call) that the owner Session keeps for the pair, restored as stored.
     pub req_id: u64,
+    pub renumberings: u8,
 }
 
 /// The terminal outcome of a `Mutate` that the server answered: it stays until its author took it.
@@ -90,6 +91,7 @@ pub fn pending(connection: &Connection) -> rusqlite::Result<Option<Pending>> {
                 purpose: match row.get::<_, i64>(10)? { 0 => crate::transport::NetworkPurpose::Standard, 1 => crate::transport::NetworkPurpose::Transfer, value => return Err(rusqlite::Error::IntegralValueOutOfRange(10, value)) },
                 req_id: u64::try_from(row.get::<_, i64>(11)?).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(11, -1))?,
                 document: row.get(12)?,
+                renumberings: row.get(13)?,
             })
         })
         .optional()
@@ -106,7 +108,7 @@ pub fn store_pending(connection: &Connection, pending: &Pending) -> rusqlite::Re
     };
     connection.execute(
         include_str!("sql/session_state/store_pending.sql"),
-        params![pending.credential_digest, pending.request_id, pending.response_key, pending.sequence, pending.path, pending.body, kind, operation_id, item_id, step, match pending.purpose { crate::transport::NetworkPurpose::Standard => 0, crate::transport::NetworkPurpose::Transfer => 1 }, i64::try_from(pending.req_id).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(11, i64::MAX))?, pending.document],
+        params![pending.credential_digest, pending.request_id, pending.response_key, pending.sequence, pending.path, pending.body, kind, operation_id, item_id, step, match pending.purpose { crate::transport::NetworkPurpose::Standard => 0, crate::transport::NetworkPurpose::Transfer => 1 }, i64::try_from(pending.req_id).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(11, i64::MAX))?, pending.document, pending.renumberings],
     )?;
     Ok(())
 }

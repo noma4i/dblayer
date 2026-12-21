@@ -606,7 +606,7 @@ impl SessionState {
                     let LoginCall { operation, body, reply: id } = call;
                     let request_id = crate::owners::contract::next_request_id();
                     let epoch = self.epoch;
-                    self.persist(PendingCall { request_id, sequence: 1, class: OperationClass::Login, operation: operation.name, path: operation.path, body, document: None, credential: Some(credential_new), purpose: 0, author: None, owner: None, epoch, reply: Some(id) }, Some(credential_new), fx);
+                    self.persist(PendingCall { request_id, sequence: 1, class: OperationClass::Login, operation: operation.name, path: operation.path, body, document: None, credential: Some(credential_new), purpose: 0, author: None, owner: None, epoch, reply: Some(id), renumberings: 0 }, Some(credential_new), fx);
                 }
                 (AfterStore::Persist, false) => self.clearing(Some(call.into()), Some(Err(SessionError::Storage("the secret could not be stored".into()))), AfterClear::Idle, fx),
                 (AfterStore::Clear(reason), _) => self.clearing(Some(call.into()), Some(Err(reason)), AfterClear::Idle, fx),
@@ -676,6 +676,9 @@ impl SessionState {
             }
             (SessionPhase::Persisting { pending, batch, .. }, SessionInput::Committed(Committed { batch: committed, .. })) if committed == batch => {
                 self.write_settled();
+                if pending.renumberings > 0 {
+                    if let Some(credential) = &mut self.credential { credential.sequence = pending.sequence - 1; }
+                }
                 let taken_back = match self.direct {
                     Withdrawal::Withdrawing(id) => pending.reply == Some(id),
                     Withdrawal::OperationWithdrawing { req_id, .. } => pending.request_id == req_id,
@@ -830,6 +833,13 @@ impl SessionState {
                     if let Some(document) = pending.document.clone() {
                         self.unresolved = None;
                         self.persist(PendingCall { body: document, document: None, ..pending }, None, fx);
+                        return;
+                    }
+                }
+                if pending.class == OperationClass::Authenticated && sequence.is_none() && refusal == Some(crate::transport::SessionCode::SequenceConflict) {
+                    if let Some(next) = super::flow::renumbered(&pending, &body) {
+                        self.unresolved = None;
+                        self.persist(next, None, fx);
                         return;
                     }
                 }

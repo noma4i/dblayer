@@ -53,7 +53,7 @@ fn out_restored_pending_goes_offline_before_session_accepts() {
     let log = new_log();
     let address: Address<SessionCalls> = det.add("session", SessionState::new(&[], false), Recorder::new(&log));
     let owner = crate::transport::RequestOwner::Operation { seq: 7 };
-    let pending = PendingCall { request_id: 41, sequence: 1, class: OperationClass::Authenticated, operation: String::new(), path: "/moments/r".into(), body: "{}".into(), document: None, credential: None, purpose: 0, author: Some(crate::owners::session::OUTBOX_AUTHOR), owner: Some(owner.clone()), epoch: EPOCH, reply: None };
+    let pending = PendingCall { request_id: 41, sequence: 1, class: OperationClass::Authenticated, operation: String::new(), path: "/moments/r".into(), body: "{}".into(), document: None, credential: None, purpose: 0, author: Some(crate::owners::session::OUTBOX_AUTHOR), owner: Some(owner.clone()), epoch: EPOCH, reply: None, renumberings: 0 };
     for input in [
         SessionInput::Published(Published { epoch: EPOCH, identity: Some(4), generation: 0, state: PublishedState::Session, pending_authentication: false, closed: false }),
         SessionInput::Open { credential: Some(Credential { digest: 4, sequence: 0 }), pending: Some(pending), dropped_pending: false, secret: SecretState::Present(4) },

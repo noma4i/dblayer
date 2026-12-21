@@ -407,6 +407,7 @@ pub(crate) fn row_op(op: &crate::owners::store::StoreOp) -> Option<RowOp> {
             owner: pending.owner.clone(),
             purpose: if pending.purpose == 0 { crate::transport::NetworkPurpose::Standard } else { crate::transport::NetworkPurpose::Transfer },
             req_id: pending.request_id,
+            renumberings: pending.renumberings,
         }),
         StoreOp::RemovePending => RowOp::RemovePending,
         StoreOp::ResumeAnswer { answer } => RowOp::PutResumeAnswer(answer.clone()),

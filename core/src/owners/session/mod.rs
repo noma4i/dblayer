@@ -130,6 +130,8 @@ pub struct PendingCall {
     pub owner: Option<MutateOwner>,
     pub epoch: Epoch,
     pub reply: Option<ReplyId>,
+    /// How many times in a row a write receipt conflict moved this pair to a new number.
+    pub renumberings: u8,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

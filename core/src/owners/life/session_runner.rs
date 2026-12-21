@@ -156,6 +156,7 @@ impl SessionRunner {
             owner: row.owner,
             epoch: 0,
             reply: None,
+            renumberings: row.renumberings,
         };
         let digest = identity.map(|identity| (identity, row.credential_digest));
         let unowned_pending = pending.author.is_none();
@@ -290,6 +291,7 @@ impl EffectRunner<SessionCalls> for SessionRunner {
                 } else { Wire { id: uuid::Uuid::new_v4().to_string(), key: random_token(), cut: self.wiring.gate.cut() } };
                 let mut ops = vec![StoreOp::Pending { pending: pending.clone(), credential_digest: credential_digest.clone(), wire_id: wire.id.clone(), response_key: wire.key.clone() }];
                 if session.is_some() { ops.push(StoreOp::Session { digest: Some(credential_digest), sequence: Some(0) }); }
+                else if pending.renumberings > 0 { ops.push(StoreOp::Session { digest: None, sequence: Some(pending.sequence - 1) }); }
                 self.wires.clear();
                 self.wires.insert(pending.request_id, wire);
                 self.operations.clear();

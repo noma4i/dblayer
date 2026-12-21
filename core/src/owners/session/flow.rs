@@ -168,19 +168,19 @@ impl SessionState {
                     OperationClass::Authenticated if self.credential.is_none() => self.generate(LoginCall { operation: def, body, reply: id }, fx),
                     OperationClass::Sessionless => {
                         let request_id = crate::owners::contract::next_request_id();
-                        self.seal(PendingCall { request_id, sequence: 0, class: def.class, operation, path: def.path, body, document: None, credential: None, purpose: 0, author: None, owner: None, epoch, reply: Some(id) }, fx);
+                        self.seal(PendingCall { request_id, sequence: 0, class: def.class, operation, path: def.path, body, document: None, credential: None, purpose: 0, author: None, owner: None, epoch, reply: Some(id), renumberings: 0 }, fx);
                     }
                     OperationClass::Authenticated | OperationClass::Logout => {
                         let request_id = crate::owners::contract::next_request_id();
                         let (body, document) = pair_bodies(body);
-                        self.seal(PendingCall { request_id, sequence, class: def.class, operation, path: def.path, body, document, credential: None, purpose: 0, author: None, owner: None, epoch, reply: Some(id) }, fx);
+                        self.seal(PendingCall { request_id, sequence, class: def.class, operation, path: def.path, body, document, credential: None, purpose: 0, author: None, owner: None, epoch, reply: Some(id), renumberings: 0 }, fx);
                     }
                 }
             }
             Queued::Mutate { author, owner, req_id, epoch, path, body, purpose } => {
                 let sequence = self.credential.as_ref().map_or(1, |credential| credential.sequence + 1);
                 let (body, document) = pair_bodies(body);
-                self.seal(PendingCall { request_id: req_id, sequence, class: OperationClass::Authenticated, operation: String::new(), path, body, document, credential: None, purpose, author: Some(author), owner, epoch, reply: None }, fx);
+                self.seal(PendingCall { request_id: req_id, sequence, class: OperationClass::Authenticated, operation: String::new(), path, body, document, credential: None, purpose, author: Some(author), owner, epoch, reply: None, renumberings: 0 }, fx);
             }
         }
     }
@@ -494,4 +494,22 @@ pub(super) fn pair_bodies(body: String) -> (String, Option<String>) {
         Some(hash_only) => (hash_only, Some(body)),
         None => (body, None),
     }
+}
+
+/// The replacement of a pair that the server, by its write receipt, never ran: the same write at the number after the server cursor of the answer.
+pub(super) fn renumbered(pending: &PendingCall, answer: &str) -> Option<PendingCall> {
+    let answer: serde_json::Value = serde_json::from_str(answer).ok()?;
+    let cursor = answer.get("serverSequence")?.as_u64()?;
+    if answer["receipt"] != "none" || cursor < pending.sequence || cursor >= i64::MAX as u64 || pending.renumberings >= 3 { return None; }
+    let document = match &pending.document { Some(document) => Some(repeated(document)?), None => None };
+    Some(PendingCall { sequence: cursor + 1, body: repeated(&pending.body)?, document, renumberings: pending.renumberings + 1, ..pending.clone() })
+}
+
+fn repeated(body: &str) -> Option<String> {
+    let mut body: serde_json::Value = serde_json::from_str(body).ok()?;
+    let receipt = body.get_mut("receipt")?;
+    let named = |key: &str| receipt[key].as_str().is_some_and(|value| !value.is_empty());
+    if !named("id") || !named("epoch") || !receipt["repeat"].is_boolean() { return None; }
+    receipt["repeat"] = true.into();
+    Some(body.to_string())
 }

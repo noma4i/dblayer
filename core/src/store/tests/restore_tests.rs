@@ -59,7 +59,7 @@ fn store_discard_restore_failed() {
 #[test]
 fn store_pending_orphan_owner_round_trip() {
     let db = crate::store::Store::open_models(None, Vec::new(), std::sync::Arc::new(crate::runtime::SystemClock)).unwrap();
-    let pending = crate::store::session_state::Pending { credential_digest: "d".into(), request_id: "r".into(), response_key: "k".into(), sequence: 7, path: "/p".into(), body: "{}".into(), document: None, owner: Some(crate::transport::RequestOwner::Orphan { upload_id: "u1".into() }), purpose: crate::transport::NetworkPurpose::Transfer, req_id: 11 };
+    let pending = crate::store::session_state::Pending { credential_digest: "d".into(), request_id: "r".into(), response_key: "k".into(), sequence: 7, path: "/p".into(), body: "{}".into(), document: None, owner: Some(crate::transport::RequestOwner::Orphan { upload_id: "u1".into() }), purpose: crate::transport::NetworkPurpose::Transfer, req_id: 11, renumberings: 0 };
     let inner = db.lock();
     crate::store::session_state::start(&inner.connection, "d").unwrap();
     crate::store::session_state::store_pending(&inner.connection, &pending).unwrap();
@@ -71,7 +71,7 @@ fn store_pending_orphan_owner_round_trip() {
 fn store_read_intents_held_orphan() {
     let db = crate::store::Store::open_models(None, Vec::new(), std::sync::Arc::new(crate::runtime::SystemClock)).unwrap();
     assert_eq!(db.read_restore().unwrap().held_orphan, None, "no pending, no held pair");
-    let pending = crate::store::session_state::Pending { credential_digest: "d".into(), request_id: "r".into(), response_key: "k".into(), sequence: 7, path: "/p".into(), body: "{}".into(), document: None, owner: Some(crate::transport::RequestOwner::Orphan { upload_id: "u9".into() }), purpose: crate::transport::NetworkPurpose::Transfer, req_id: 11 };
+    let pending = crate::store::session_state::Pending { credential_digest: "d".into(), request_id: "r".into(), response_key: "k".into(), sequence: 7, path: "/p".into(), body: "{}".into(), document: None, owner: Some(crate::transport::RequestOwner::Orphan { upload_id: "u9".into() }), purpose: crate::transport::NetworkPurpose::Transfer, req_id: 11, renumberings: 0 };
     {
         let inner = db.lock();
         crate::store::session_state::start(&inner.connection, "d").unwrap();
@@ -132,7 +132,7 @@ fn store_restores_a_pending_file_step_only_to_its_exact_transfer() {
                 start(&inner.connection, "d").unwrap();
                 store_pending(&inner.connection, &Pending {
                     credential_digest: "d".into(), request_id: "r".into(), response_key: "key".into(), sequence: 7,
-                    path: "/p".into(), body: "{}".into(), document: None, purpose: NetworkPurpose::Transfer, req_id,
+                    path: "/p".into(), body: "{}".into(), document: None, purpose: NetworkPurpose::Transfer, req_id, renumberings: 0,
                     owner: Some(RequestOwner::Transfer { operation_id: 0, item_id: if complete { "messages:r:upload" } else { "r" }.into(), step: stage }),
                 }).unwrap();
             }

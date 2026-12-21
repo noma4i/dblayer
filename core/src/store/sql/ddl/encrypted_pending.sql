@@ -12,5 +12,6 @@ CREATE TABLE IF NOT EXISTS encrypted_pending (
   owner_item_id TEXT,
   owner_step TEXT,
   purpose INTEGER NOT NULL CHECK (purpose IN (0, 1)),
-  req_id INTEGER NOT NULL
+  req_id INTEGER NOT NULL,
+  renumberings INTEGER NOT NULL DEFAULT 0 CHECK (renumberings BETWEEN 0 AND 3)
 ) STRICT
