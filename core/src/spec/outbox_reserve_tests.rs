@@ -329,7 +329,8 @@ fn out_sending_response_batch_items_batch() {
         StoreOp::RemoveAnswer { .. },
         StoreOp::Outcome { owner: crate::owners::store::OutcomeOwner::Transfer, id: 11, cycle_id: 1, outcome: OutboxOutcome::Confirmed { .. }, .. },
         StoreOp::Outcome { owner: crate::owners::store::OutcomeOwner::Transfer, id: 12, cycle_id: 1, outcome: OutboxOutcome::Confirmed { .. }, .. },
-    ] if [first_model, second_model, model].iter().all(|found| *found == "Moment") && (first_temp.as_str(), first_real.as_str(), second_temp.as_str(), second_real.as_str()) == ("a", "A", "b", "B")), "{batch:?}");
+        StoreOp::Outcome { owner: crate::owners::store::OutcomeOwner::Operation, id: 4, cycle_id: 1, model: operation_model, outcome: OutboxOutcome::Confirmed { row_id: Some(operation_row), .. } },
+    ] if [first_model, second_model, model, operation_model].iter().all(|found| *found == "Moment") && operation_row.as_str() == "A" && (first_temp.as_str(), first_real.as_str(), second_temp.as_str(), second_real.as_str()) == ("a", "A", "b", "B")), "{batch:?}");
 }
 
 #[test]
@@ -348,7 +349,8 @@ fn out_transfer_group_outcomes_commit_with_the_intent() {
         StoreOp::RemoveAnswer { .. },
         StoreOp::Outcome { owner: crate::owners::store::OutcomeOwner::Transfer, id: 11, cycle_id: 2, outcome: OutboxOutcome::Confirmed { .. }, .. },
         StoreOp::Outcome { owner: crate::owners::store::OutcomeOwner::Transfer, id: 12, cycle_id: 4, outcome: OutboxOutcome::Failed { .. }, .. },
-    ]), "{batch:?}");
+        StoreOp::Outcome { owner: crate::owners::store::OutcomeOwner::Operation, id: 4, cycle_id: 1, model: operation_model, outcome: OutboxOutcome::Confirmed { row_id: Some(operation_row), .. } },
+    ] if operation_model.as_str() == "Moment" && operation_row.as_str() == "a"), "{batch:?}");
     assert!(to_transfer(&sends).is_empty());
     let (sends, _) = raw(&mut twin, OutboxInput::Committed(committed_at(1, 37, &[])));
     let events = mutation_outcomes(&sends);
