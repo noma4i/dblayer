@@ -89,6 +89,7 @@ Each item of the list is an `OperationInfo`:
 | Field | Meaning |
 | ----- | ------- |
 | `seq` | the order of the write |
+| `key` | an opaque string: the stored identity of the write, the same before and after reopen; an entry of a file transfer without a queued write has its own `transfer:` identity |
 | `model`, `rowId`, `action` | the write; the same three arguments address `retry` and `discard` |
 | `status` | `pending` (queued, not sent, or back in the queue after the network was lost), `sending` (an attempt was written and not answered) or `failed` (refused and kept, `on_failure: keep`); `sync.state` of the record shows the same word |
 | `attempts` | how many attempts were written: 1 once the first request has left |

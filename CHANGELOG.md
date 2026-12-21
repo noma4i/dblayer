@@ -10,6 +10,7 @@
 - Omit receipts for mutation fields the server excludes.
 - Send write receipts with queued mutations, using their stored operation keys.
 - Report settled receipted writes as `Unconfirmed` or `CompletedWithoutData` errors.
+- Expose the stored write key in OperationInfo.
 
 ### Changed
 
