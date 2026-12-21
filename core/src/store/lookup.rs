@@ -202,10 +202,13 @@ impl Store {
             for (model, ids) in grouped {
                 for (id, sync) in self.exact_uploads(reader, &model, &ids)? { shown.insert((model.clone(), id), sync.uploads); }
             }
+            let operations = crate::store::operation::open_operations(connection)?;
+            let live: std::collections::HashSet<i64> = operations.iter().map(|operation| operation.id.0).collect();
             let mut transfers = Vec::new();
             for (model, row_id, action, transfer_id, reserved) in keys {
                 if let Some(info) = shown.get(&(model.clone(), row_id.clone())).and_then(|uploads| uploads.get(&action)).cloned() {
-                    transfers.push(ActiveTransfer { op_id: linked.get(&transfer_id).copied().or(reserved), model, row_id, action, transfer_id, info: Some(info), restore_error: None });
+                    let op_id = reserved.filter(|id| live.contains(id)).or_else(|| linked.get(&transfer_id).copied());
+                    transfers.push(ActiveTransfer { op_id, model, row_id, action, transfer_id, info: Some(info), restore_error: None });
                 }
             }
             if let Some(virtual_transfers) = reader.virtual_transfers() {
@@ -216,7 +219,7 @@ impl Store {
                     transfers.push(ActiveTransfer { model: model.into(), row_id: row_id.into(), action: action.into(), transfer_id, op_id, info: None, restore_error: Some(transfer.error.clone()) });
                 }
             }
-            Ok((version, crate::store::operation::open_operations(connection)?, transfers))
+            Ok((version, operations, transfers))
         })
     }
 

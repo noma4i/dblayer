@@ -30,7 +30,12 @@ impl Snapshots for DbSnapshots {
     fn read(&self, view: &View, revision: i64, after: i64, mode: ReadMode) -> Result<(ReadVersion, ReadData), String> {
         let from = match mode { ReadMode::Snapshot { from_revision, from_position } | ReadMode::Changes { from_revision, from_position, .. } => (from_revision, from_position) };
         if view.kind == Kind::Operations {
-            let (version, operations, transfers) = self.db.read_queue(revision, from, view).map_err(|error| error.to_string())?;
+            let (version, mut operations, transfers) = self.db.read_queue(revision, from, view).map_err(|error| error.to_string())?;
+            let unconfirmed: std::collections::HashSet<i64> = transfers.iter().filter(|transfer| transfer.info.as_ref().is_some_and(|info| info.status == crate::owners::write::upload::UploadStatus::Unconfirmed)).filter_map(|transfer| transfer.op_id).collect();
+            for operation in operations.iter_mut().filter(|operation| unconfirmed.contains(&operation.id.0)) {
+                operation.status = crate::owners::write::operation_status::OperationStatus::Unconfirmed;
+                operation.error = None;
+            }
             let mut items: Vec<crate::ffi::OperationInfo> = crate::owners::write::operation_queue::queue_of(&operations)?.into_iter().map(Into::into).collect();
             let at: std::collections::HashMap<i64, usize> = items.iter().enumerate().map(|(index, item)| (item.seq, index)).collect();
             for transfer in transfers {

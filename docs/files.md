@@ -269,6 +269,7 @@ Without `renumber:`, the library preserves these attributes.
 During the final mutation, changing membership returns `InFlight`.
 A send without an answer repeats the complete saved request with the same operation key, and so does retrying any member.
 Discarding any member then rolls back the entire uncertain operation.
+In `operations()`, each record with an open write of its own carries its upload there, and the shared mutation is a separate entry. An `unconfirmed` shared mutation shows these records as `unconfirmed`, without an error.
 
 ```ruby
 operation :create_file, upload: true do
