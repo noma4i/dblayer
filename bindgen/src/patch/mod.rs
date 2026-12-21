@@ -1,4 +1,5 @@
 //! The edits the repository makes to the UniFFI output of each platform. Every edit states how many places it changes and fails when the template differs.
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 #[cfg(test)]
@@ -23,7 +24,29 @@ pub fn swift(source: &str) -> Result<String, String> {
     let source = source.replace("fatalError(\"Cancellation not supported yet\")", "throw CancellationError()");
     let source = cancellable_calls(&source)?;
     let source = foreign_future_gate(&source)?;
-    frozen_enums(&swift_interrupted(&source)?)
+    internal_ffi(&frozen_enums(&swift_interrupted(&source)?)?)
+}
+
+fn internal_ffi(source: &str) -> Result<String, String> {
+    let import = "#if canImport(dblayerFFI)\nimport dblayerFFI\n#endif\n";
+    if source.matches(import).count() != 1 { return Err("expected one dblayerFFI import block: the UniFFI template changed".into()); }
+    let source = source.replace(import, "internal import dblayerFFI\n");
+    let mut output = String::new();
+    let (mut lifts, mut lowers) = (BTreeSet::new(), BTreeSet::new());
+    for line in source.split_inclusive('\n') {
+        if let Some((name, signature)) = line.strip_prefix("public func FfiConverter").and_then(|rest| rest.split_once('(')) {
+            let pair = name.strip_suffix("_lift").map(|kind| (&mut lifts, kind)).or_else(|| name.strip_suffix("_lower").map(|kind| (&mut lowers, kind)));
+            if let Some((found, kind)) = pair.filter(|_| signature.contains("RustBuffer")) {
+                found.insert(kind);
+                output.push_str("internal");
+                output.push_str(&line["public".len()..]);
+                continue;
+            }
+        }
+        output.push_str(line);
+    }
+    if lifts.is_empty() || lifts != lowers { return Err("unmatched Swift RustBuffer converters: the UniFFI template changed".into()); }
+    Ok(output)
 }
 
 fn frozen_enums(source: &str) -> Result<String, String> {

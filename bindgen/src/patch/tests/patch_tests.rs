@@ -2,9 +2,14 @@ use super::*;
 
 const GATE_TEMPLATE: &str = "    let task = Task {\n    }\n    let handle = foo(\n        free: uniffiForeignFutureDroppedCallback\n    )\n";
 
+const FFI_IMPORT: &str = "#if canImport(dblayerFFI)\nimport dblayerFFI\n#endif\n";
+const BUFFER_LIFT: &str = "public func FfiConverterTypeCellEntry_lift(_ buf: RustBuffer) throws -> CellEntry {\n";
+const BUFFER_LOWER: &str = "public func FfiConverterTypeCellEntry_lower(_ value: CellEntry) -> RustBuffer {\n";
+const HANDLE_PAIR: &str = "public func FfiConverterTypeCloudPort_lift(_ handle: UInt64) throws -> CloudPort {\n}\npublic func FfiConverterTypeCloudPort_lower(_ value: CloudPort) -> UInt64 {\n}\n";
+
 fn swift_template() -> String {
     let calls = "    uniffi_dblayer_fn_method_database_session_call(\n        pollFunc: ffi_dblayer_rust_future_poll_rust_buffer,\n    uniffi_dblayer_fn_func_fetch_server_config(\n        pollFunc: ffi_dblayer_rust_future_poll_rust_buffer,\n";
-    format!("head\nfileprivate func uniffiRustCallAsync<F, T>(\n    old\n// Callback handlers for an async calls.\n{calls}fatalError(\"Cancellation not supported yet\")\n{GATE_TEMPLATE}{GATE_TEMPLATE}public enum Plain {{\n}}\npublic indirect enum Tree {{\n}}\nprivate enum Hidden {{\n}}\npublic \nenum DbError: Error {{\n    case Interrupted(detail: String, discardReason: DiscardReason?\n    )\n        String(reflecting: self)\n}}\n#if compiler(>=6)\n")
+    format!("head\n{FFI_IMPORT}{BUFFER_LIFT}}}\n{BUFFER_LOWER}}}\n{HANDLE_PAIR}fileprivate func uniffiRustCallAsync<F, T>(\n    old\n// Callback handlers for an async calls.\n{calls}fatalError(\"Cancellation not supported yet\")\n{GATE_TEMPLATE}{GATE_TEMPLATE}public enum Plain {{\n}}\npublic indirect enum Tree {{\n}}\nprivate enum Hidden {{\n}}\npublic \nenum DbError: Error {{\n    case Interrupted(detail: String, discardReason: DiscardReason?\n    )\n        String(reflecting: self)\n}}\n#if compiler(>=6)\n")
 }
 
 fn kotlin_template(methods: usize) -> String {
@@ -47,6 +52,22 @@ fn bridge_prop_generated_swift_gate_and_runtime_come_from_the_generator() {
     for (shape, drifted) in [("public enum Plain", "public final enum Plain"), ("public \nenum DbError", "enum DbError"), ("public indirect enum Tree", "public \nindirect enum Tree")] {
         let drifted = swift_template().replacen(shape, drifted, 1);
         assert!(swift(&drifted).unwrap_err().contains("the UniFFI template changed"), "{shape}");
+    }
+}
+
+#[test]
+fn bridge_prop_generated_swift_keeps_the_ffi_module_out_of_its_interface() {
+    let patched = swift(&swift_template()).unwrap();
+    assert_eq!(count_lines(&patched, "internal import dblayerFFI"), 1);
+    assert!(!patched.contains("canImport(dblayerFFI)"));
+    for line in [BUFFER_LIFT, BUFFER_LOWER] {
+        assert_eq!(patched.matches(&line.replacen("public", "internal", 1)).count(), 1, "{line}");
+        assert!(!patched.contains(line), "{line}");
+    }
+    assert!(patched.contains(HANDLE_PAIR));
+    for removed in [&[FFI_IMPORT][..], &[BUFFER_LIFT], &[BUFFER_LOWER], &[BUFFER_LIFT, BUFFER_LOWER]] {
+        let drifted = removed.iter().fold(swift_template(), |template, part| template.replacen(part, "", 1));
+        assert!(swift(&drifted).unwrap_err().contains("the UniFFI template changed"), "{removed:?}");
     }
 }
 

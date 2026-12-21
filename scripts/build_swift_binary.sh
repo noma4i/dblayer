@@ -37,8 +37,8 @@ mkdir -p "$work/module-cache" "$work/tmp" "$out/slices"
 export TMPDIR="$work/tmp"
 export CLANG_MODULE_CACHE_PATH="$work/module-cache"
 
-# The sources compile as they are: the C header is the separate dblayerFFI framework module, which
-# the binding imports conditionally, so 'import DBlayer' does not expose the C definitions.
+# The sources compile as they are: the binding imports the C module internally from the input headers,
+# so the framework is pure Swift and ships no C header or module map.
 swift_files=()
 while IFS= read -r file; do swift_files+=("$file"); done < <(find "$sources" -type f -name '*.swift' | LC_ALL=C sort)
 
@@ -92,19 +92,11 @@ build_slice() {
     mkdir -p "$content/Resources"
     ln -s A "$framework/Versions/Current"
     local entry
-    for entry in "$module" Headers Modules Resources; do
+    for entry in "$module" Modules Resources; do
       ln -s "Versions/Current/$entry" "$framework/$entry"
     done
   fi
-  mkdir -p "$content/Headers" "$content/Modules/$module.swiftmodule"
-  cp "$header" "$content/Headers/$module.h"
-  cat > "$content/Modules/module.modulemap" <<MODULEMAP
-framework module $module {}
-framework module dblayerFFI {
-  header "$module.h"
-  export *
-}
-MODULEMAP
+  mkdir -p "$content/Modules/$module.swiftmodule"
   if [ "$versioned" = 1 ]; then
     write_info_plist "$content/Resources/Info.plist" "$supported" "$minimum_key" "$minimum"
   else
@@ -126,7 +118,7 @@ MODULEMAP
     xcrun --sdk "$sdk" swiftc \
       -swift-version 5 -O -whole-module-optimization -parse-as-library \
       -module-name "$module" -target "$arch-apple-$os$minimum$suffix" -sdk "$sdk_path" \
-      -enable-library-evolution -import-underlying-module -F "$parent" \
+      -enable-library-evolution -I "$input/Headers" \
       -module-cache-path "$work/module-cache" \
       -emit-module -emit-module-path "$arch_work/$module.swiftmodule" \
       -emit-module-interface-path "$interface.swiftinterface" \
@@ -136,6 +128,10 @@ MODULEMAP
     [ -s "$interface.swiftinterface" ] || fail "no public interface $interface.swiftinterface"
     grep -q 'static let opener' "$interface.private.swiftinterface" ||
       fail "no Testing opener in $interface.private.swiftinterface"
+    local emitted
+    for emitted in "$interface.swiftinterface" "$interface.private.swiftinterface"; do
+      ! grep -qE '^[^/]*\bimport[[:space:]]+dblayerFFI\b' "$emitted" || fail "$emitted imports dblayerFFI"
+    done
     thin="$library"
     if [ "$archs" != "$arch" ]; then
       thin="$arch_work/libdblayer.a"
@@ -156,6 +152,8 @@ xcodebuild -create-xcframework "${frameworks[@]}" -output "$out/$module.xcframew
 
 leaked="$(find "$out/$module.xcframework" -name '*.swift')"
 [ -z "$leaked" ] || fail "Swift sources in the framework: $leaked"
+shipped="$(find "$out/$module.xcframework" \( -name Headers -o -name '*.modulemap' -o -name '*.h' \))"
+[ -z "$shipped" ] || fail "C headers in the framework: $shipped"
 
 check_client() {
   local slice_dir="$1" check="$work/client" log
