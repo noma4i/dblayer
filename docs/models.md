@@ -358,6 +358,25 @@ end
 | `returns`                               | types the answer, see below                                                                                                          |
 | `expires_after: 30.seconds` on the line | The deadline applies to the first send of the initial cycle, including after restart. |
 
+### Independent confirmation of an upsert
+
+A nonoptimistic operation can be confirmed by a matching server row, independent of its own answer. Add the four options `confirm_by:`, `author:`, `account:` and `where:` to its `upsert` line. One `upsert` of an operation can declare them, and a partial set is an error.
+
+```ruby
+operation :publish do
+  mutation "PublishEvent"
+  optimistic false
+  parameter :text, :string
+  upsert Event, from: "publish.event", confirm_by: :clientKey, author: :ownerId, account: Viewer, where: { kind: "NOTICE" }
+end
+```
+
+- `confirm_by:` is a string field of `Event` that holds the key of the write. `author:` is an `:id` field. `account:` is a model with a singleton relation, and its current row `id` must equal the author. `where:` lists string or enum fields of `Event` and the value each must have.
+- A row that arrives from the server confirms an `unconfirmed` write only when its key is the current key of that write, or any previous key of that operation after a consented replacement, its author is the current account and every `where:` value matches. A row with another author or kind is ignored.
+- Writes with the same text are independent. A row confirms only the write whose key it carries, and the others stay in the queue.
+- The confirmed write leaves the queue and its row lands as a server row. A `sendAgain` for that write that comes after the confirmation is refused.
+- The outcome that an earlier receipt already reported, such as `Unconfirmed`, never changes. A matching row that arrives during an admitted request does not replace the outcome of that request.
+
 ### Inferred input
 
 Each input field (a document variable, or a field of the input object) takes its value by name: the parameter, then the attribute of the model (`create`, `update`), then the row `id` (the name `id` or the model name plus `Id`). A field that is not null, has no default and no source is an error. A nullable field without a source is not sent. When the document has exactly one variable, an input object that the root field takes and no source of its own, the body goes under that variable and its fields bind by name. `wrap` is not a word of the language. A parameter named like the variable takes the whole input object, keeping omitted, null and set nested fields. An `:id` that holds a whole number goes as a JSON number.

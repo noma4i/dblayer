@@ -19,6 +19,7 @@
 - Read string and ID arguments of unconfirmed writes through generated models.
 - Add `OperationInfo.repeatRowIds` with the rows of one unconfirmed write.
 - Return a `RepeatReceipt` from `sendAgain` whose `confirmed()` reports the final outcome.
+- Confirm a nonoptimistic write from a matching server row with `confirm_by` on `upsert`.
 
 ### Changed
 
