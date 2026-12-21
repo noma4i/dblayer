@@ -127,8 +127,17 @@ fn xfer_removal_waits_for_the_stage() {
             if twin.stage(id) == Mutating {
                 let sent = outs.iter().flat_map(|out| out.outbox.iter()).filter(|input| matches!(input, OutboxInput::DiscardTransfer { .. })).count();
                 let batched = stage == PersistingBatchIntent;
-                let expected = match (batched, cancel) { (true, _) => vec![TransferAnswer::Err(Fault::InFlight)], (false, true) => vec![TransferAnswer::Cancelled(false)], (false, false) => Vec::new() };
-                assert_eq!((answers(&outs, reply), sent), (expected, usize::from(!cancel && !batched)), "{stage:?} cancel {cancel}: the mutation left, the command meets the row of Mutating");
+                let asked = outs.iter().flat_map(|out| out.outbox.iter()).filter(|input| matches!(input, OutboxInput::CancelTransfer { .. })).count();
+                assert_eq!((asked, sent), (usize::from(cancel && !batched), usize::from(!cancel && !batched)), "{stage:?} cancel {cancel}: the requests to Outbox");
+                if cancel && !batched {
+                    let matched = outs.iter().flat_map(|out| out.outbox.iter()).filter(|input| matches!(input, OutboxInput::CancelTransfer { transfer_id, cycle_id: 1, .. } if *transfer_id == id)).count();
+                    assert_eq!((matched, outs.iter().map(Out::all_replies).sum::<usize>()), (1, 0), "{stage:?}: Outbox decides whether the request left");
+                    let out = twin.post(TransferInput::CancelRefused { transfer_id: id, cycle_id: 1 });
+                    assert_eq!((out.replies(reply), twin.stage(id)), (vec![TransferAnswer::Cancelled(false)], Mutating), "{stage:?}: the mutation is already on its way");
+                } else {
+                    let expected = if batched { vec![TransferAnswer::Err(Fault::InFlight)] } else { Vec::new() };
+                    assert_eq!(answers(&outs, reply), expected, "{stage:?} cancel {cancel}: the command meets the row of Mutating");
+                }
                 continue;
             }
             assert_eq!(twin.stage(id), Removing, "{stage:?} cancel {cancel}");
