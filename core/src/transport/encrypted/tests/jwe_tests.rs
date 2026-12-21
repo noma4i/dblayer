@@ -1,6 +1,6 @@
 use serde_json::{json, Value};
 
-use super::fake_server_tests::{open_request};
+use super::fake_server_tests::{open_request, seal_response_plain};
 use super::vectors_tests::*;
 use super::*;
 
@@ -55,6 +55,33 @@ fn a_response_is_refused_when_key_header_or_ciphertext_do_not_match() {
     for (token, response_key) in cases {
         assert!(matches!(open_response(token, response_key), Err(crate::transport::encrypted::jwe::JweError::Invalid(_))), "{token}");
     }
+}
+
+#[test]
+fn malformed_receipt_sequence_is_not_null() {
+    let conflict = json!({
+        "requestId": "11111111-2222-4333-8444-555555555555", "sequence": null,
+        "body": { "error": "SEQUENCE_CONFLICT", "serverSequence": 4, "receipt": "none" }
+    });
+    let open = |plain: &Value| open_response(&seal_response_plain(published_response_key(), plain), published_response_key());
+    assert_eq!(open(&conflict).unwrap().sequence, None);
+
+    let mut omitted = conflict.clone();
+    omitted.as_object_mut().unwrap().remove("sequence");
+    let mut cases = vec![("omitted", omitted)];
+    for (name, sequence) in [("string", json!("4")), ("bool", json!(true)), ("float", json!(4.5)), ("u64::MAX", json!(u64::MAX))] {
+        let mut plain = conflict.clone();
+        plain["sequence"] = sequence;
+        cases.push((name, plain));
+    }
+    let accepted: Vec<String> = cases
+        .iter()
+        .filter_map(|(name, plain)| match open(plain) {
+            Err(crate::transport::encrypted::jwe::JweError::Invalid(_)) => None,
+            other => Some(format!("{name}: {other:?}")),
+        })
+        .collect();
+    assert!(accepted.is_empty(), "a sequence that is not explicit null or an i64 was not refused as Invalid:\n{}", accepted.join("\n"));
 }
 
 #[test]

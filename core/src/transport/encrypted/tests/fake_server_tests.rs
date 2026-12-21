@@ -70,10 +70,15 @@ pub fn open_request(token: &str, path: &str, now: i64) -> Result<Value, String> 
 }
 
 pub fn seal_response(request: &Value, sequence: Option<i64>, body: Value) -> String {
-    let key = URL_SAFE_NO_PAD.decode(request["responseKey"].as_str().expect("responseKey")).expect("responseKey decodes");
+    let plain = json!({ "requestId": request["requestId"], "sequence": sequence, "body": body });
+    seal_response_plain(request["responseKey"].as_str().expect("responseKey"), &plain)
+}
+
+pub fn seal_response_plain(response_key: &str, plain: &Value) -> String {
+    let key = URL_SAFE_NO_PAD.decode(response_key).expect("responseKey decodes");
     let header = URL_SAFE_NO_PAD.encode(r#"{"alg":"dir","enc":"A256GCM"}"#);
     let iv = [7_u8; 12];
-    let plain = json!({ "requestId": request["requestId"], "sequence": sequence, "body": body }).to_string();
+    let plain = plain.to_string();
     let sealed = Aes256Gcm::new_from_slice(&key).expect("key").encrypt(Nonce::from_slice(&iv), Payload { msg: plain.as_bytes(), aad: header.as_bytes() }).expect("seals");
     let (text, tag) = sealed.split_at(sealed.len() - 16);
     format!("{header}..{}.{}.{}", URL_SAFE_NO_PAD.encode(iv), URL_SAFE_NO_PAD.encode(text), URL_SAFE_NO_PAD.encode(tag))
