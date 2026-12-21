@@ -1,4 +1,5 @@
 //! Write receipts: a conflict answered with `none` renumbers the same write, at most 3 times in a row; `done` and `unknown` settle it.
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -36,6 +37,7 @@ struct ConflictHttp {
     configs: Mutex<Vec<Value>>,
     fetched: tokio::sync::Notify,
     held_refresh: OnceLock<(Arc<Gate>, Mutex<Option<oneshot::Sender<()>>>)>,
+    credentials: Arc<crate::ffi::tests::session_guards_tests::WatchedHeld>,
 }
 
 #[async_trait::async_trait]
@@ -91,20 +93,31 @@ async fn signed_in(conflicts: usize) -> (Arc<Database>, Arc<ConflictHttp>) {
 }
 
 async fn answering(conflicts: usize, receipt: &'static str, outer: Option<i64>) -> (Arc<Database>, Arc<ConflictHttp>) {
+    answering_on(None, conflicts, receipt, outer).await
+}
+
+async fn answering_on(path: Option<&Path>, conflicts: usize, receipt: &'static str, outer: Option<i64>) -> (Arc<Database>, Arc<ConflictHttp>) {
     let world = World::new("server", "A", true);
-    let http = Arc::new(ConflictHttp { world: world.clone(), conflicts: conflicts.into(), receipt, outer, spent: Default::default(), sent: Default::default(), refreshed: Default::default(), configs: Default::default(), fetched: Default::default(), held_refresh: Default::default() });
+    let http = Arc::new(ConflictHttp { world, conflicts: conflicts.into(), receipt, outer, spent: Default::default(), sent: Default::default(), refreshed: Default::default(), configs: Default::default(), fetched: Default::default(), held_refresh: Default::default(), credentials: Default::default() });
+    let database = launch(&http, path).await;
+    bound(database.session_call("login_link".into(), json!({"account": "A"}).to_string())).await.unwrap();
+    (database, http)
+}
+
+/// One application start: a fresh clock and config cache over the same server, credential store and database file.
+async fn launch(http: &Arc<ConflictHttp>, path: Option<&Path>) -> Arc<Database> {
     let mut config = crate::transport::encrypted::tests::protocol_tests::config();
     config.endpoints.session_operations.insert("login_link".into(), EncryptedSessionOperation { path: "/api/auth/login_link".into(), class: crate::transport::EncryptedOperationClass::Authenticated });
     let clock = TestClock::new(1_000_000);
     let fetch = FetchPorts { http: http.clone(), retries: None, observers: Some(Arc::new(Online)) };
     bound(crate::ffi::fetch_server_config_with_clock(config.clone(), crate::transport::AppPlatform::Ios, "3.8.0".into(), Some("120".into()), fetch, clock.clone())).await.unwrap();
-    let ports = OpenPorts { partial_operations: true, transport: Some(Switchable::new(Some(world), false)), encrypted: Some(config), credentials: Some(Arc::new(crate::ffi::tests::session_guards_tests::WatchedHeld::default())), http: Some(http.clone()), endpoint: Some(crate::ffi::FAKE_ENDPOINT.into()), ..Default::default() };
+    let ports = OpenPorts { partial_operations: true, transport: Some(Switchable::new(Some(http.world.clone()), false)), encrypted: Some(config), credentials: Some(http.credentials.clone()), http: Some(http.clone()), endpoint: Some(crate::ffi::FAKE_ENDPOINT.into()), ..Default::default() };
     let opener = OpenDatabase::new();
-    let database = bound(opener.open_with_clock(Config { path: None }, crate::ffi::specs(plain_models()), ports, clock, OpenOptions::default(), None)).await.unwrap();
+    let path = path.map(|path| path.to_string_lossy().into_owned());
+    let database = bound(opener.open_with_clock(Config { path }, crate::ffi::specs(plain_models()), ports, clock, OpenOptions::default(), None)).await.unwrap();
     bound(database.register_operations(plain_operations())).await.unwrap();
     bound(database.set_online(true)).await.unwrap();
-    bound(database.session_call("login_link".into(), json!({"account": "A"}).to_string())).await.unwrap();
-    (database, http)
+    database
 }
 
 async fn write(database: &Database) -> Result<String, DbError> {
@@ -294,9 +307,22 @@ async fn receipt_consent_repeats_the_original_key() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn receipt_consent_replaces_key_once() {
-    let (database, http) = answering(3, "unknown", None).await;
+    assert_replaces_key_once(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn receipt_consent_after_reopen_replaces_key_once() {
+    assert_replaces_key_once(true).await;
+}
+
+/// With `reopen` set, the application restarts between the first unknown and the consent.
+async fn assert_replaces_key_once(reopen: bool) {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("receipts.sqlite");
+    let path = reopen.then_some(file.as_path());
+    let (mut database, http) = answering_on(path, 3, "unknown", None).await;
     http.refreshed.set("server-b").unwrap();
-    let epoch = database.session_epoch();
+    let mut epoch = database.session_epoch();
     let (values, args) = group("g");
     let accepted = bound(database.create(epoch, "Group".into(), values, args)).await.unwrap();
     let unconfirmed = bound(database.confirmed(accepted, false)).await;
@@ -304,6 +330,16 @@ async fn receipt_consent_replaces_key_once() {
     bound(signalled(&http.fetched, "the config refresh after unknown", || http.configs.lock().unwrap().len() == 2)).await;
     bound(crate::ffi::settled(&database)).await.unwrap();
     let original = operations(&database).await.remove(0);
+    if reopen {
+        bound(database.close_database()).await.unwrap();
+        database = launch(&http, path).await;
+        bound(crate::ffi::settled(&database)).await.unwrap();
+        epoch = database.session_epoch();
+        let kept = operations(&database).await;
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!((kept[0].seq, &kept[0].key, &kept[0].row_id, kept[0].status), (original.seq, &original.key, &original.row_id, OperationQueueStatus::Unconfirmed));
+        assert_eq!(sent(&http).len(), 1, "the restart sends nothing");
+    }
     bound(database.send_again(epoch, original.seq, original.key.clone())).await.unwrap();
 
     let stream = database.subscribe_values(epoch, ReadRequest::Operations);
