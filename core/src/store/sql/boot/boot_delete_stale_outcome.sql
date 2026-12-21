@@ -1,1 +1,1 @@
-DELETE FROM outcome WHERE terminal_at < ?1
+DELETE FROM outcome WHERE terminal_at < ?1 AND NOT (kind = 'unconfirmed' AND (owner, id, cycle_id) IN (SELECT 'operation', seq, cycle_id FROM op WHERE status = 'unconfirmed' UNION ALL SELECT 'transfer', transfer_id, cycle_id FROM sync_upload WHERE cycle_id IS NOT NULL))

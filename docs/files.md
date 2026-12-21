@@ -383,6 +383,8 @@ The final content mutation does not hold a file permit.
 | `error`                   | an `OperationFailure`: `kind`, `sessionCode`, `requestSize`, `requestLimit`, `message`, `extensions`, `responseLimit` and `reason`                                                                                                                                           |
 | `localUrl`                | the file URL of the file the transfer reads now, from the first frame of the row: the file of the caller during the call, then the copy of the library; `nil` without a file. Show the preview from it only                                                                  |
 
+An `unconfirmed` upload stays open and keeps its status across restarts. The 7-day cleanup does not remove it.
+
 An upload of a local record starts as `waiting` with `totalBytes` set from the file size and `sentBytes` and `progress` at zero. When the `create` is confirmed the real id replaces the local id in the upload variables and the status moves on through `preparing` or `queued` to `uploading`, `sending` and the end. If the `create` is refused the upload is discarded with the record. Every change of status, stage, bytes or reason reaches observers as a new row.
 
 A finished upload closes its operation and removes its entry from `uploads`, . The record becomes `synced` when no other operation remains open. While `preparing`, `progress` is the share of the preparation. While `uploading`, it counts the bytes of the confirmed parts and the bytes in flight. A retried part, a lost connection and a restart keep the shown value, and it grows again when the real share passes it. It stays below 1 until the server confirmed the whole file.
