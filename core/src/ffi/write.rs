@@ -379,6 +379,7 @@ impl Database {
             OutboxOutcome::Confirmed { result, row_id, .. } => Ok(WireConfirmed { value: self.confirmed_row(receipt.epoch, &receipt.model, row_id).await?, answer_json: result }),
             OutboxOutcome::Rejected { error } => Err(DbError::Rejected { failure: failure_of(&error), kept: false }),
             OutboxOutcome::Failed { error } => Err(DbError::Rejected { failure: failure_of(&error), kept: true }),
+            OutboxOutcome::Unconfirmed => Err(DbError::Unconfirmed),
             OutboxOutcome::Discarded => Err(super::cause_error(&super::EndCause::Discarded)),
             OutboxOutcome::Ended(cause) => Err(super::cause_error(&cause)),
         }

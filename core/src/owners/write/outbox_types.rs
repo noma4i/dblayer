@@ -116,7 +116,8 @@ pub struct StoredOp {
     pub op: NewOp,
     /// The time the operation entered the queue, as its row keeps it.
     pub created_at: u64,
-    pub error_mark: bool,
+    /// The status column of the operation row.
+    pub status: crate::owners::write::operation_status::OperationStatus,
     pub pending: Option<(RequestId, u64)>,
     /// The durable attempt counter and the cycle of the intent (`0` = a layout without the columns).
     pub attempts: u32,
@@ -145,6 +146,8 @@ pub enum OutboxOutcome {
     Confirmed { revision: i64, result: Option<String>, row_id: Option<String> },
     Rejected { error: String },
     Failed { error: String },
+    /// The server cannot say whether the write ran: the operation stays.
+    Unconfirmed,
     Discarded,
     Ended(crate::owners::read::deliveries::EndCause),
 }
@@ -318,6 +321,7 @@ pub enum CommitKind {
     Land,
     Rollback,
     ErrorMark,
+    Unconfirmed,
     ClearMark,
     Cause,
     Requeue,
@@ -361,6 +365,9 @@ pub enum Stage {
     MarkingFailed,
     MarkingRetry,
     Failed,
+    MarkingUnconfirmed,
+    /// Quiescent: no send, no rollback, no expiry; the row stays blocked.
+    Unconfirmed,
     Done,
 }
 

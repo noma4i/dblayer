@@ -1,6 +1,7 @@
 //! Owner `Outbox`: the opening (`Restored`, `RegisterOperations`, `RestoreReady`) and the phase `Restoring` with the held calls.
 
 
+use super::operation_status::OperationStatus;
 use super::outbox::{Outbox, OutboxState};
 use super::outbox_types::*;
 
@@ -23,6 +24,15 @@ impl OutboxState {
             }
             return self.restored_failed(op_id, "RestoreFailed".into(), fx);
         }
+        if item.status == OperationStatus::Unconfirmed {
+            self.add_operation(op_id, item.op, Stage::Unconfirmed, item.created_at);
+            if let Some(operation) = self.ops.get_mut(&op_id) {
+                operation.attempts = item.attempts;
+                operation.cycle_id = item.cycle_id.max(1);
+                operation.sent = true;
+            }
+            return;
+        }
         if !self.declarations.contains(&(model.clone(), action.clone())) {
             if self.complete {
                 return self.fail_undeclared(item, pending_lost, fx);
@@ -31,7 +41,7 @@ impl OutboxState {
             self.waiting.insert(op_id, (item, pending_lost));
             return;
         }
-        let StoredOp { answered, op, created_at, error_mark, pending, attempts, cycle_id, cause, .. } = item;
+        let StoredOp { answered, op, created_at, status, pending, attempts, cycle_id, cause, .. } = item;
         self.add_operation(op_id, op, Stage::Queued, created_at);
         if let Some(operation) = self.ops.get_mut(&op_id) {
             operation.attempts = attempts;
@@ -42,7 +52,7 @@ impl OutboxState {
             operation.attempt_unsent = pending.is_none() && attempts >= 1;
             if !pending_lost { if let Some((request_id, _)) = &pending { operation.request_id = *request_id; operation.pending_owned = true; } }
         }
-        if pending_lost {
+        if pending_lost && !matches!(answered, Some((_, crate::owners::session::StoredAnswer::Unconfirmed))) {
             return self.restored_failed(op_id, "StateLost".into(), fx);
         }
         if let Some((request_id, answer)) = answered {
@@ -61,7 +71,7 @@ impl OutboxState {
                 Err(error) => self.answered(now, request_id, crate::owners::session::AuthorOutcome::Error { class: crate::owners::contract::ErrorClass::Permanent, error, pending_retained: false }, fx),
             };
         }
-        if error_mark {
+        if status == OperationStatus::Failed {
             return self.restored_failed(op_id, "refused".into(), fx);
         }
         if attempts >= ATTEMPT_LIMIT {

@@ -217,7 +217,7 @@ fn out_failed_pair_direct_replacement_requires_terminal_failure() {
         raw(&mut twin, OutboxInput::Online(Online(false)));
         raw(&mut twin, OutboxInput::Restored {
             ops: vec![crate::owners::write::outbox::StoredOp {
-                op: model_op("r", Policy::Keep, true), error_mark: true, pending, ..stored(4, "r")
+                op: model_op("r", Policy::Keep, true), status: crate::owners::write::operation_status::OperationStatus::Failed, pending, ..stored(4, "r")
             }],
             pending_lost: false,
         });

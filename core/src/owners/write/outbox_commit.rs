@@ -180,6 +180,14 @@ impl OutboxState {
                 let error = self.ops[&op_id].error.clone().unwrap_or_else(|| "refused".into());
                 self.failed(op_id, error, fx);
             }
+            (CommitKind::Unconfirmed, Stage::MarkingUnconfirmed) => {
+                if let Some(operation) = self.ops.get_mut(&op_id) {
+                    operation.stage = Stage::Unconfirmed;
+                    operation.failed_errors.remove(&operation.cycle_id);
+                }
+                self.tell_transfer(op_id, &OutboxOutcome::Unconfirmed, false, fx);
+                self.give_outcome(op_id, &OutboxOutcome::Unconfirmed, fx);
+            }
             (CommitKind::ClearMark, Stage::MarkingRetry) => {
                 let mut transfer_ids = Vec::new();
                 if let Some(operation) = self.ops.get_mut(&op_id) {
@@ -303,6 +311,7 @@ impl OutboxState {
                 | (CommitKind::Land, Stage::Landing)
                 | (CommitKind::Rollback, Stage::RollingBack(_))
                 | (CommitKind::ErrorMark, Stage::MarkingFailed)
+                | (CommitKind::Unconfirmed, Stage::MarkingUnconfirmed)
                 | (CommitKind::ClearMark, Stage::MarkingRetry)
         );
         if !ours {
@@ -320,7 +329,7 @@ impl OutboxState {
             }
             RejectReason::Storage(_) => self.storage_retry(op_id, fx),
             RejectReason::NoSession | RejectReason::Closed if stage == Stage::Submitting => self.submit_refused(op_id, reason, fx),
-            RejectReason::NoSession | RejectReason::Closed => {
+            RejectReason::NoSession | RejectReason::Closed | RejectReason::Invalid(_) if !matches!(reason, RejectReason::Invalid(_)) || stage == Stage::MarkingUnconfirmed => {
                 if self.ops[&op_id].cancels == Some(op_id) {
                     let following: Vec<OpId> = self.ops.values().filter(|other| other.op_id != op_id && other.cancels == Some(op_id) && other.stage != Stage::Done).map(|other| other.op_id).collect();
                     for id in following {

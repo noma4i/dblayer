@@ -453,6 +453,7 @@ impl OutboxState {
                 .chain(((operation.pending_owned || operation.pair_in_flight) && operation.stage == Stage::RollingBack(Why::Discarded)).then_some(StoreOp::ReleasePendingOwner { request_id: operation.request_id }))
                 .collect(),
             CommitKind::ErrorMark => vec![StoreOp::MarkError { op_id, error: Some(operation.error.clone().unwrap_or_else(|| "refused".into())) }, StoreOp::RemoveAnswer { request_id: operation.request_id }],
+            CommitKind::Unconfirmed => vec![StoreOp::MarkUnconfirmed { op_id }, StoreOp::RemoveAnswer { request_id: operation.request_id }],
             CommitKind::ClearMark => std::iter::once(StoreOp::MarkError { op_id, error: None }).chain(std::iter::once(attempt)).chain(operation.retry_uploads.iter().cloned().map(|row| StoreOp::Upload { row, kind: crate::owners::store::UploadKind::Retrying })).collect(),
             CommitKind::Requeue => vec![StoreOp::Requeue { op_id }],
             CommitKind::Cause => vec![StoreOp::Cause { op_id, cause: operation.cause }],
@@ -463,6 +464,7 @@ impl OutboxState {
             CommitKind::Land => Some(OutboxOutcome::Confirmed { revision: 0, result: operation.result.clone(), row_id: Some(operation.landed.clone().unwrap_or_else(|| operation.op.row_id.clone())) }),
             CommitKind::Rollback => Some(if operation.stage == Stage::RollingBack(Why::Discarded) { OutboxOutcome::Discarded } else { OutboxOutcome::Rejected { error: operation.reject_error.clone().unwrap_or_else(|| "refused".into()) } }),
             CommitKind::ErrorMark => Some(OutboxOutcome::Failed { error: operation.error.clone().unwrap_or_else(|| "refused".into()) }),
+            CommitKind::Unconfirmed => Some(OutboxOutcome::Unconfirmed),
             _ => None,
         };
         if kind == CommitKind::Rollback && operation.stage == Stage::RollingBack(Why::Discarded) {
@@ -964,7 +966,7 @@ impl OutboxState {
         match input {
             OutboxInput::CloudRowsErased { rows } => {
                 let ids: Vec<_> = self.ops.values().filter(|operation| {
-                    !matches!(operation.stage, Stage::Landing | Stage::RollingBack(_) | Stage::MarkingFailed | Stage::Failed | Stage::Done)
+                    !matches!(operation.stage, Stage::Landing | Stage::RollingBack(_) | Stage::MarkingFailed | Stage::Failed | Stage::MarkingUnconfirmed | Stage::Unconfirmed | Stage::Done)
                         && Self::addresses_matching_row(operation, |row| rows.contains(&(operation.op.model.clone(), row.into())))
                 }).map(|operation| operation.op_id).collect();
                 for id in ids {

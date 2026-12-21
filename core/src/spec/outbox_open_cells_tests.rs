@@ -17,7 +17,7 @@ fn ready(twin: &mut Twin) -> Vec<OutboxEffect> { twin.post(OutboxInput::RestoreR
 fn out_open_restores_failed() {
     let mut twin = Twin::bare();
     declare(&mut twin);
-    restore(&mut twin, vec![StoredOp { error_mark: true, ..stored(7, "r") }, stored(8, "r")]);
+    restore(&mut twin, vec![StoredOp { status: crate::owners::write::operation_status::OperationStatus::Failed, ..stored(7, "r") }, stored(8, "r")]);
     let readied = ready(&mut twin);
     assert_eq!((twin.stage(7), twin.stage(8), sends(&readied)), (Some(St::Failed), Some(St::Queued), 0), "a marked intent is Failed, the later operation of the row waits behind it");
 }

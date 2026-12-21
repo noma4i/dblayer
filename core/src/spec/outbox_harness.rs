@@ -16,7 +16,7 @@ use crate::spec::support::committed_at;
 pub(super) enum RWhy { Rejected, Discarded }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum St { None, WaitingDeclaration, Submitting, Queued, PersistingAttempt, Sending, Landing, RollingBack(RWhy), MarkingFailed, MarkingRetry, Failed, Done }
+pub(super) enum St { None, WaitingDeclaration, Submitting, Queued, PersistingAttempt, Sending, Landing, RollingBack(RWhy), MarkingFailed, MarkingRetry, Failed, MarkingUnconfirmed, Unconfirmed, Done }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RReason { Storage }
@@ -43,7 +43,7 @@ impl Ctx {
 pub(super) enum In { EpochEnded(End), Closing }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Out { Confirmed, Rejected, Failed, Discarded, Ended(End) }
+pub(super) enum Out { Confirmed, Rejected, Failed, Unconfirmed, Discarded, Ended(End) }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum End { SessionEnded, Closed }
@@ -159,7 +159,7 @@ impl StateOwner for OutboxSpy {
 /// The op id of the first write of the batch that names one.
 fn op_id_of(op: &StoreOp) -> Option<OpId> {
     match op {
-        StoreOp::Intent { op_id, .. } | StoreOp::IntentOrigin { op_id, .. } | StoreOp::Effects { op_id, .. } | StoreOp::Attempt { op_id, .. } | StoreOp::Cause { op_id, .. } | StoreOp::Requeue { op_id } | StoreOp::RollBack { op_id } | StoreOp::RemoveIntent { op_id } | StoreOp::MarkError { op_id, .. } => Some(*op_id),
+        StoreOp::Intent { op_id, .. } | StoreOp::IntentOrigin { op_id, .. } | StoreOp::Effects { op_id, .. } | StoreOp::Attempt { op_id, .. } | StoreOp::Cause { op_id, .. } | StoreOp::Requeue { op_id } | StoreOp::RollBack { op_id } | StoreOp::RemoveIntent { op_id } | StoreOp::MarkError { op_id, .. } | StoreOp::MarkUnconfirmed { op_id } => Some(*op_id),
         _ => None,
     }
 }
@@ -173,6 +173,7 @@ pub(super) fn kind_of(ops: &[StoreOp]) -> CommitKind {
     }
     if ops.iter().any(|op| matches!(op, StoreOp::MarkError { error: Some(_), .. })) { CommitKind::ErrorMark }
     else if ops.iter().any(|op| matches!(op, StoreOp::MarkError { .. })) { CommitKind::ClearMark }
+    else if ops.iter().any(|op| matches!(op, StoreOp::MarkUnconfirmed { .. })) { CommitKind::Unconfirmed }
     else if ops.iter().any(|op| matches!(op, StoreOp::Attempt { .. })) { CommitKind::Attempt }
     else {
         match ops.first() {
@@ -195,7 +196,7 @@ pub(super) fn lower(seen: Seen, state: Option<&OutboxState>) -> Option<OutboxEff
         Seen::Run(Run::Decode(_) | Run::Stale { .. }) => return None,
         Seen::Sent(Sent::Store(batch)) => {
             let kind = kind_of(&batch.ops);
-            let op_id = matches!(kind, CommitKind::Intent | CommitKind::Attempt | CommitKind::Land | CommitKind::Rollback | CommitKind::ErrorMark | CommitKind::ClearMark | CommitKind::Requeue).then(|| batch.ops.iter().find_map(op_id_of)).flatten();
+            let op_id = matches!(kind, CommitKind::Intent | CommitKind::Attempt | CommitKind::Land | CommitKind::Rollback | CommitKind::ErrorMark | CommitKind::Unconfirmed | CommitKind::ClearMark | CommitKind::Requeue).then(|| batch.ops.iter().find_map(op_id_of)).flatten();
             OutboxEffect::Store { op_id, batch: batch.id, kind }
         }
         Seen::Sent(Sent::Session(SessionInput::Cancel { .. })) => OutboxEffect::CancelRequest,
@@ -276,6 +277,8 @@ pub(super) fn stage_of(stage: Stage) -> St {
         Stage::MarkingFailed => St::MarkingFailed,
         Stage::MarkingRetry => St::MarkingRetry,
         Stage::Failed => St::Failed,
+        Stage::MarkingUnconfirmed => St::MarkingUnconfirmed,
+        Stage::Unconfirmed => St::Unconfirmed,
         Stage::Done => St::Done,
     }
 }
@@ -285,6 +288,7 @@ pub(super) fn out_of(outcome: &o::OutboxOutcome) -> Out {
         o::OutboxOutcome::Confirmed { .. } => Out::Confirmed,
         o::OutboxOutcome::Rejected { .. } => Out::Rejected,
         o::OutboxOutcome::Failed { .. } => Out::Failed,
+        o::OutboxOutcome::Unconfirmed => Out::Unconfirmed,
         o::OutboxOutcome::Discarded => Out::Discarded,
         o::OutboxOutcome::Ended(crate::ffi::EndCause::Closed) => Out::Ended(End::Closed),
         o::OutboxOutcome::Ended(_) => Out::Ended(End::SessionEnded),
@@ -482,7 +486,7 @@ pub(super) fn reach(state: St, ctx: &Ctx) -> (Twin, OpId) {
     }
     if state == St::WaitingDeclaration {
         let mut twin = Twin::bare();
-        let stored = StoredOp { answered: None, op_id: 7, op: model_op("r", ctx.policy, ctx.transfer), created_at: 0, error_mark: false, pending: None, attempts: 1, cycle_id: 1, cause: None, restore_failed: None, restore_element: None, removed_rows: Vec::new() };
+        let stored = StoredOp { answered: None, op_id: 7, op: model_op("r", ctx.policy, ctx.transfer), created_at: 0, status: crate::owners::write::operation_status::OperationStatus::Pending, pending: None, attempts: 1, cycle_id: 1, cause: None, restore_failed: None, restore_element: None, removed_rows: Vec::new() };
         twin.post(OutboxInput::Restored { ops: vec![stored], pending_lost: false });
         twin.post(OutboxInput::RestoreReady { epoch: EPOCH });
         assert_eq!(twin.stage(7), Some(St::WaitingDeclaration), "the owner reached WaitingDeclaration");
@@ -610,7 +614,7 @@ pub(super) fn answers(effects: &[OutboxEffect], reply: u64) -> Vec<OutboxAnswer>
 pub(super) fn drained(effects: &[OutboxEffect]) -> usize { effects.iter().filter(|effect| matches!(effect, OutboxEffect::Drained)).count() }
 
 pub(super) fn stored(op_id: u64, row: &str) -> StoredOp {
-    StoredOp { answered: None, op_id, op: model_op(row, Policy::Rollback, false), created_at: 0, error_mark: false, pending: None, attempts: 1, cycle_id: 1, cause: None, restore_failed: None, restore_element: None, removed_rows: Vec::new() }
+    StoredOp { answered: None, op_id, op: model_op(row, Policy::Rollback, false), created_at: 0, status: crate::owners::write::operation_status::OperationStatus::Pending, pending: None, attempts: 1, cycle_id: 1, cause: None, restore_failed: None, restore_element: None, removed_rows: Vec::new() }
 }
 
 pub(super) fn declare(twin: &mut Twin) -> Vec<OutboxEffect> { twin.post(OutboxInput::RegisterOperations { declarations: vec![("Moment".into(), "update".into())], complete: false }) }

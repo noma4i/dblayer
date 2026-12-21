@@ -2,7 +2,7 @@ CREATE TABLE IF NOT EXISTS outcome (
   owner TEXT NOT NULL CHECK (owner IN ('operation', 'transfer')),
   id INTEGER NOT NULL,
   cycle_id INTEGER NOT NULL,
-  kind TEXT NOT NULL CHECK (kind IN ('confirmed', 'rejected', 'failed', 'discarded')),
+  kind TEXT NOT NULL CHECK (kind IN ('confirmed', 'rejected', 'failed', 'unconfirmed', 'discarded')),
   revision INTEGER,
   value TEXT,
   model TEXT,

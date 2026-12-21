@@ -221,6 +221,8 @@ pub enum StoreOp {
     OweReread { model: String, id: String, relation: String },
     /// Set or clear the error shown on the row of the operation (`on_failure: keep`).
     MarkError { op_id: u64, error: Option<String> },
+    /// The server cannot say whether the write of the operation ran: its status says so, without a failure.
+    MarkUnconfirmed { op_id: u64 },
     /// Rows of the server answer of `model`.
     Rows { model: String, rows: Vec<RowValue> },
     /// Rows of a local model (`set_local`, `set_ephemeral`, `attach`, `detach`).

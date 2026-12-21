@@ -38,7 +38,7 @@ fn out_retry_waits_for_the_failure_mark_and_joins_the_same_new_cycle() {
 fn out_failed_retry_restore_failed() {
     let mut twin = Twin::bare();
     declare(&mut twin);
-    let stored = crate::owners::write::outbox::StoredOp { answered: None, op_id: 7, op: model_op("r", Policy::Rollback, false), created_at: 0, error_mark: false, pending: None, attempts: 1, cycle_id: 1, cause: None, restore_failed: Some("layout".into()), restore_element: None, removed_rows: Vec::new() };
+    let stored = crate::owners::write::outbox::StoredOp { answered: None, op_id: 7, op: model_op("r", Policy::Rollback, false), created_at: 0, status: crate::owners::write::operation_status::OperationStatus::Pending, pending: None, attempts: 1, cycle_id: 1, cause: None, restore_failed: Some("layout".into()), restore_element: None, removed_rows: Vec::new() };
     twin.post(OutboxInput::Restored { ops: vec![stored], pending_lost: false });
     twin.post(OutboxInput::RestoreReady { epoch: EPOCH });
     let effects = retry(&mut twin);

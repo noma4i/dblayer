@@ -35,12 +35,17 @@ pub(super) fn apply_transitions(
                 result.operations.insert(*seq);
                 wrote = true;
             }
-            OperationTransition::Fail { seq, status, failure } => {
+            OperationTransition::Fail { seq, .. } | OperationTransition::Unconfirmed { seq } => {
+                let (status, failure) = match transition {
+                    OperationTransition::Fail { status, failure, .. } => (*status, Some(failure)),
+                    _ => (OperationStatus::Unconfirmed, None),
+                };
                 synced.extend(op_keys_of(connection, *seq)?);
-                if set_open_status(connection, *seq, *status, failure, now_ms)? == 0 {
+                if set_open_status(connection, *seq, status, failure, now_ms)? == 0 {
                     result.unknown_operation_acks += 1;
                     continue;
                 }
+                if failure.is_none() { connection.execute(include_str!("../sql/batch_common/op_cause.sql"), params![seq, None::<String>, None::<i64>])?; }
                 result.operations.insert(*seq);
                 wrote = true;
             }
@@ -157,15 +162,15 @@ pub(crate) fn operation_guard(event: OperationEvent) -> Result<String, StoreErro
     event.guard_sql().ok_or_else(|| StoreError::Constraint(format!("the operation machine accepts {event:?} from no status")))
 }
 
-pub(super) fn set_open_status(connection: &Connection, seq: i64, status: OperationStatus, error: &OperationFailure, now_ms: i64) -> Result<usize, StoreError> {
+pub(super) fn set_open_status(connection: &Connection, seq: i64, status: OperationStatus, error: Option<&OperationFailure>, now_ms: i64) -> Result<usize, StoreError> {
     let dedupe = if status == OperationStatus::Failed { ", dedupe_key = NULL" } else { "" };
-    let [kind, message] = failure_cells(Some(error));
+    let [kind, message] = failure_cells(error);
     let changed = connection.execute(
         &format!(include_str!("../sql/apply_transitions/set_open_status.sql"), operation_guard(OperationEvent::Fail(status))?, dedupe = dedupe),
         params![status.as_sql(), kind, message, now_ms, seq],
     )?;
     if changed > 0 {
-        write_operation_error(connection, seq, Some(error))?;
+        write_operation_error(connection, seq, error)?;
     }
     Ok(changed)
 }

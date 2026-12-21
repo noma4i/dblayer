@@ -85,6 +85,7 @@ pub(super) fn put_outcome(connection: &Connection, (owner, id, cycle_id): (crate
         OutboxOutcome::Confirmed { result, row_id, .. } => ("confirmed", Some(revision), result.as_deref(), row_id.as_deref()),
         OutboxOutcome::Rejected { error } => ("rejected", None, Some(error.as_str()), None),
         OutboxOutcome::Failed { error } => ("failed", None, Some(error.as_str()), None),
+        OutboxOutcome::Unconfirmed => ("unconfirmed", None, None, None),
         OutboxOutcome::Discarded => ("discarded", None, None, None),
         OutboxOutcome::Ended(_) => return Err(StoreError::Constraint("interrupted outcome is not durable".into())),
     };
@@ -97,6 +98,7 @@ pub(super) fn outcome_of(kind: &str, revision: Option<i64>, value: Option<String
         ("confirmed", Some(revision), result) => OutboxOutcome::Confirmed { revision, result, row_id },
         ("rejected", None, Some(error)) => OutboxOutcome::Rejected { error },
         ("failed", None, Some(error)) => OutboxOutcome::Failed { error },
+        ("unconfirmed", None, None) => OutboxOutcome::Unconfirmed,
         ("discarded", None, None) => OutboxOutcome::Discarded,
         _ => return None,
     })

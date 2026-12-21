@@ -115,6 +115,7 @@ impl OutboxState {
             Some(Stage::Landing) => self.store(op_id, CommitKind::Land, fx),
             Some(Stage::RollingBack(_)) => self.store(op_id, CommitKind::Rollback, fx),
             Some(Stage::MarkingFailed) => self.store(op_id, CommitKind::ErrorMark, fx),
+            Some(Stage::MarkingUnconfirmed) => self.store(op_id, CommitKind::Unconfirmed, fx),
             _ => {}
         }
     }
@@ -178,7 +179,7 @@ impl OutboxState {
         self.retry_op(op_id, reply, fx);
     }
 
-    pub(super) fn defers_retry(stage: Stage) -> bool { matches!(stage, Stage::RollingBack(_) | Stage::MarkingFailed) }
+    pub(super) fn defers_retry(stage: Stage) -> bool { matches!(stage, Stage::RollingBack(_) | Stage::MarkingFailed | Stage::MarkingUnconfirmed) }
 
     pub(super) fn run_waiting_commands(&mut self, fx: &mut Effects<Outbox>) {
         let mut blocked: Vec<OpId> = Vec::new();
@@ -210,9 +211,9 @@ impl OutboxState {
         let receipt = self.receipt(op_id, 0);
         match self.ops[&op_id].stage {
             Stage::Submitting | Stage::MarkingRetry => self.retry_waiters.push((op_id, reply)),
-            Stage::RollingBack(_) | Stage::MarkingFailed => self.discard_waiting.push((op_id, reply, Held::Retry)),
+            Stage::RollingBack(_) | Stage::MarkingFailed | Stage::MarkingUnconfirmed => self.discard_waiting.push((op_id, reply, Held::Retry)),
             Stage::Queued | Stage::PersistingAttempt | Stage::Sending | Stage::Landing => Self::reply(fx, reply, OutboxAnswer::Receipt(receipt)),
-            Stage::WaitingDeclaration => Self::reply(fx, reply, OutboxAnswer::Err(Fault::InFlight)),
+            Stage::WaitingDeclaration | Stage::Unconfirmed => Self::reply(fx, reply, OutboxAnswer::Err(Fault::InFlight)),
             Stage::Failed => match self.ops[&op_id].error.as_deref() {
                 Some("RestoreFailed") => Self::reply(fx, reply, OutboxAnswer::Err(Fault::RestoreFailed)),
                 Some("StateLost") => Self::reply(fx, reply, OutboxAnswer::Err(Fault::StateLost)),
@@ -243,13 +244,13 @@ impl OutboxState {
     }
 
     /// The stages of the internal steps of the library: a `Discard` waits in them for the stage the operation leaves to (D-392).
-    pub(super) fn defers_discard(stage: Stage) -> bool { matches!(stage, Stage::Submitting | Stage::PersistingAttempt | Stage::MarkingFailed | Stage::MarkingRetry) }
+    pub(super) fn defers_discard(stage: Stage) -> bool { matches!(stage, Stage::Submitting | Stage::PersistingAttempt | Stage::MarkingFailed | Stage::MarkingRetry | Stage::MarkingUnconfirmed) }
 
     pub(super) fn discard_op(&mut self, op_id: OpId, reply: ReplyId, fx: &mut Effects<Outbox>) {
         if self.replacements.values().any(|old| *old == Some(op_id)) || self.active.values().any(|active| active.op_id == op_id) { return Self::reply(fx, reply, OutboxAnswer::Err(Fault::InFlight)); }
         match self.ops[&op_id].stage {
-            Stage::Submitting | Stage::PersistingAttempt | Stage::MarkingFailed | Stage::MarkingRetry => self.discard_waiting.push((op_id, reply, Held::Discard)),
-            Stage::Sending | Stage::Landing | Stage::WaitingDeclaration => Self::reply(fx, reply, OutboxAnswer::Err(Fault::InFlight)),
+            Stage::Submitting | Stage::PersistingAttempt | Stage::MarkingFailed | Stage::MarkingRetry | Stage::MarkingUnconfirmed => self.discard_waiting.push((op_id, reply, Held::Discard)),
+            Stage::Sending | Stage::Landing | Stage::WaitingDeclaration | Stage::Unconfirmed =>Self::reply(fx, reply, OutboxAnswer::Err(Fault::InFlight)),
             Stage::Queued | Stage::Failed => {
                 self.discard_waiters.push((op_id, reply));
                 self.start_discard(op_id, fx);
@@ -410,6 +411,7 @@ impl OutboxState {
                 self.discard_failed_outcome(receipt.op_id, receipt.cycle_id, error, fx);
             }
             Stage::Failed => Self::reply(fx, reply, OutboxAnswer::Outcome(OutboxOutcome::Failed { error: operation.error.clone().unwrap_or_else(|| "refused".into()) })),
+            Stage::Unconfirmed => Self::reply(fx, reply, OutboxAnswer::Outcome(OutboxOutcome::Unconfirmed)),
             _ => self.outcome_waiters.push((receipt.op_id, receipt.cycle_id, reply, discard_on_failure)),
         }
     }
@@ -721,6 +723,7 @@ impl OutboxState {
                 self.decode_answer(op_id, body, fx);
                 self.drain(now, fx);
             }
+            AuthorOutcome::Error { error: crate::owners::session::SessionError::Unconfirmed, .. } => self.mark_unconfirmed(op_id, fx),
             AuthorOutcome::Error { class, error, pending_retained } => {
                 if let Some(operation) = self.ops.get_mut(&op_id) {
                     operation.pending_owned = pending_retained;
@@ -753,19 +756,32 @@ impl OutboxState {
                 self.decode_answer(op_id, body, fx);
                 self.drain(now, fx);
             }
+            AuthorOutcome::Error { error: crate::owners::session::SessionError::Unconfirmed, .. } => self.mark_unconfirmed(op_id, fx),
             AuthorOutcome::Error { pending_retained, .. } => {
                 if let Some(operation) = self.ops.get_mut(&op_id) { operation.pending_owned = pending_retained; }
             }
         }
     }
 
+    /// The server cannot say whether the write ran: the intent and its rows stay, the pair is spent.
+    fn mark_unconfirmed(&mut self, op_id: OpId, fx: &mut Effects<Outbox>) {
+        if let Some(operation) = self.ops.get_mut(&op_id) {
+            operation.stage = Stage::MarkingUnconfirmed;
+            operation.pending_owned = false;
+            operation.pair_in_flight = false;
+            operation.error = None;
+            operation.reject_error = None;
+        }
+        self.store(op_id, CommitKind::Unconfirmed, fx);
+    }
+
     /// No operation is being written, sent, landed or rolled back, and no local write is on its way.
     #[cfg(test)]
     fn is_quiet(&self) -> bool {
         self.writes_active() == 0 && self.ops.values().all(|operation| match operation.stage {
-            Stage::Submitting | Stage::PersistingAttempt | Stage::Landing | Stage::RollingBack(_) | Stage::MarkingFailed | Stage::MarkingRetry => false,
+            Stage::Submitting | Stage::PersistingAttempt | Stage::Landing | Stage::RollingBack(_) | Stage::MarkingFailed | Stage::MarkingRetry | Stage::MarkingUnconfirmed => false,
             Stage::Sending => operation.waiting_retry || !self.eligible(&operation.op.origin),
-            Stage::WaitingDeclaration | Stage::Queued | Stage::Failed | Stage::Done => true,
+            Stage::WaitingDeclaration | Stage::Queued | Stage::Failed | Stage::Unconfirmed | Stage::Done => true,
         })
     }
 

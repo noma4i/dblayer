@@ -16,10 +16,10 @@ fn out_restore_discards_only_orphaned_transfer_intents() {
     declare(&mut twin);
     twin.post(OutboxInput::OrphanTransfers { op_ids: vec![1] });
     let mut orphan = stored(1, "r");
-    orphan.error_mark = true;
+    orphan.status = crate::owners::write::operation_status::OperationStatus::Failed;
     orphan.op.origin = OpSource::Transfer { transfer_id: 1, cycle_id: 1 };
     let mut live = stored(2, "other");
-    live.error_mark = true;
+    live.status = crate::owners::write::operation_status::OperationStatus::Failed;
     live.op.origin = OpSource::Transfer { transfer_id: 2, cycle_id: 1 };
     restore(&mut twin, vec![orphan, live]);
     let effects = ready(&mut twin);

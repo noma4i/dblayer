@@ -69,7 +69,7 @@ fn out_queued_expired() {
         declare(&mut twin);
         let op = NewOp { expires_after: Some(Duration::from_secs(10)), ..model_op("r", Policy::Rollback, false) };
         twin.det.tick(Time(11_000));
-        let restored = twin.post(OutboxInput::Restored { ops: vec![StoredOp { answered: None, op_id: 1, op, created_at: 0, error_mark: false, pending: None, attempts, cycle_id: 1, cause: None, restore_failed: None, restore_element: None, removed_rows: Vec::new() }], pending_lost: false });
+        let restored = twin.post(OutboxInput::Restored { ops: vec![StoredOp { answered: None, op_id: 1, op, created_at: 0, status: crate::owners::write::operation_status::OperationStatus::Pending, pending: None, attempts, cycle_id: 1, cause: None, restore_failed: None, restore_element: None, removed_rows: Vec::new() }], pending_lost: false });
         let mut ready = restored;
         ready.extend(twin.post(OutboxInput::RestoreReady { epoch: EPOCH }));
         assert_eq!((kinds(&ready) == vec![o_rollback()], sends(&ready)), (expect_rollback, usize::from(!expect_rollback)), "attempts {attempts}: the recorded attempt leaves without a new write: {ready:?}");

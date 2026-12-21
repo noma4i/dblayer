@@ -110,6 +110,7 @@ pub enum OperationTransition {
     Begin(Box<OperationRecord>),
     Close { seq: i64, status: OperationStatus },
     Fail { seq: i64, status: OperationStatus, failure: OperationFailure },
+    Unconfirmed { seq: i64 },
     Retry { seq: i64 },
     Attempt { seq: i64, attempts: i64, cycle_id: i64, cause: Option<crate::value::sync::FailureKind> },
     Sending { seq: i64 },
