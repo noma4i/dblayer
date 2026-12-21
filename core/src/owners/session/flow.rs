@@ -8,12 +8,21 @@ impl SessionState {
     }
 
     pub fn with_operations(operations: Vec<SessionOperation>, online: Option<bool>) -> Self {
-        Self { phase: SessionPhase::Idle, direct: Withdrawal::None, credential: None, answer_kind: None, queue: VecDeque::new(), online, ordinary: true, epoch: 0, published: PublishedState::Session, published_pending: false, after_publish: None, external_revoked: Default::default(), restored_direct: None, restored_detached: None, restored_transfer: None, released: BTreeSet::new(), restored: false, restored_active: None, restored_answer: None, resume_taking: None, resume_saving: None, resume_landing_saved: false, restore_error: None, resume_waiters: Vec::new(), resume_published: None, resume_clearing: None, failed_batch: None, write_failures: 0, write_session: None, detach_error: None, unresolved: None, operations, actions: Default::default(), next_batch: 1, next_attempt: 1, next_secret: 1, restore_ready: false, restore_floor: 0, adopt: false, held: None }
+        Self { phase: SessionPhase::Idle, direct: Withdrawal::None, credential: None, answer_kind: None, queue: VecDeque::new(), online, ordinary: true, epoch: 0, published: PublishedState::Session, published_pending: false, after_publish: None, external_revoked: Default::default(), restored_direct: None, restored_detached: None, restored_transfer: None, released: BTreeSet::new(), restored: false, restored_active: None, restored_answer: None, resume_taking: None, resume_saving: None, resume_landing_saved: false, restore_error: None, resume_waiters: Vec::new(), resume_published: None, resume_clearing: None, failed_batch: None, write_failures: 0, write_session: None, detach_error: None, unresolved: None, operations, actions: Default::default(), rate_pause: None, next_batch: 1, next_attempt: 1, next_secret: 1, restore_ready: false, restore_floor: 0, adopt: false, held: None }
     }
 
     pub fn with_actions(mut self, actions: std::collections::HashMap<String, AuthenticationAction>) -> Self {
         self.actions = actions;
         self
+    }
+
+    pub fn with_rate_pause(mut self, rate_pause: impl Fn(Epoch) -> Option<Duration> + Send + Sync + 'static) -> Self {
+        self.rate_pause = Some(Arc::new(rate_pause));
+        self
+    }
+
+    pub(super) fn rate_wait(&self) -> Option<(AttemptId, Time)> {
+        match self.phase { SessionPhase::Calling { phase: AttemptPhase::WaitingRate(attempt_id, at), .. } => Some((attempt_id, at)), _ => None }
     }
 
     pub fn phase(&self) -> &SessionPhase { &self.phase }
@@ -197,6 +206,14 @@ impl SessionState {
 
     pub(super) fn request_http(&mut self, pending: PendingCall, attempts: u64, fx: &mut Vec<SessionEffect>) {
         let attempt_id = self.attempt();
+        // A fresh operation stays unsent, so withdrawable, while the rate pause holds its epoch.
+        if self.direct == Withdrawal::OperationBeforeSend(pending.request_id) {
+            if let Some(until) = self.rate_pause.as_ref().and_then(|rate_pause| rate_pause(pending.epoch)) {
+                let at = Time(u64::try_from(until.as_nanos().div_ceil(1_000_000)).unwrap_or(u64::MAX));
+                self.phase = SessionPhase::Calling { pending, attempts, phase: AttemptPhase::WaitingRate(attempt_id, at) };
+                return;
+            }
+        }
         let first = match self.direct {
             Withdrawal::BeforeSend(id) | Withdrawal::Withdrawing(id) => pending.reply == Some(id),
             Withdrawal::OperationBeforeSend(req_id) => pending.request_id == req_id,

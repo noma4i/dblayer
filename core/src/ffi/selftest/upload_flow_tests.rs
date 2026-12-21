@@ -1,3 +1,4 @@
+use std::future::Future;
 use std::sync::Arc;
 
 use serde_json::{json, Value};
@@ -124,6 +125,56 @@ async fn offline_cached_cancel_before_transport() {
     bound(crate::ffi::settled(&reopened.database)).await.unwrap();
     assert_eq!(blob_requests(&reopened), (1, 1, 1), "no final request after reopen");
     reopened.database.close_now();
+}
+
+/// P-XFER and D-479: a single upload held by the rate pause of its epoch is still unsent: cancel takes it back, and a second identical upload that is not cancelled goes out once when the pause ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn rate_pause_cached_withdraw() {
+    let rig = Rig::signed_as(World::new("server", "A", true), false, singleton_photo_model).await;
+    let database = &rig.database;
+    let epoch = database.session_epoch();
+    bound(database.refresh(epoch, "User".into(), Some("profile".into()), "{}".into())).await.unwrap();
+    let upload = |path: &str| database.upload(epoch, "User".into(), crate::schema::SINGLETON.into(), "photo".into(), request(path, json!({})));
+    let (_first_directory, first_path) = source("first.jpg", b"jpeg");
+    let prime = bound(upload(&first_path)).await.unwrap();
+    bound(database.confirmed(prime, false)).await.unwrap();
+    rig.settle().await;
+    assert_eq!(blob_requests(&rig), (1, 1, 1));
+
+    rig.world.fail_next("Thread", Fault::Answer(json!({"error": "RATE_LIMITED", "retryAfter": 120})));
+    let refused = bound(database.load(epoch, "Message".into(), "thread".into(), json!({"chatId": "c1"}).to_string())).await;
+    assert!(matches!(refused, Err(crate::ffi::DbError::Session { code: crate::ffi::SessionCode::RateLimited, .. })), "rate refusal: {refused:?}");
+
+    let (_second_directory, second_path) = source("second.jpg", b"jpeg");
+    let armed = rig.clock.armed();
+    let receipt = bound(upload(&second_path)).await.unwrap();
+    let mut pending = std::pin::pin!(database.confirmed(receipt, false));
+    assert!(std::future::poll_fn(|cx| std::task::Poll::Ready(pending.as_mut().poll(cx).is_pending())).await);
+    bound(rig.clock.await_armed(armed)).await;
+    rig.clock.advance(60_000);
+    // The writes are not quiet while the pause holds one, so only the owners are drained here.
+    bound(crate::ffi::owners_drained(database)).await.unwrap();
+    assert!(std::future::poll_fn(|cx| std::task::Poll::Ready(pending.as_mut().poll(cx).is_pending())).await, "the receipt is pending during the pause");
+    assert_eq!(blob_requests(&rig), (1, 1, 1), "no request during the pause");
+
+    assert!(bound(database.cancel_upload(epoch, "User".into(), crate::schema::SINGLETON.into(), "photo".into())).await.unwrap(), "no final request was handed to the transport");
+    assert!(matches!(bound(pending).await, Err(crate::ffi::DbError::Interrupted { .. })));
+
+    let (_third_directory, third_path) = source("third.jpg", b"jpeg");
+    let armed = rig.clock.armed();
+    let fresh = bound(upload(&third_path)).await.unwrap();
+    let mut held = std::pin::pin!(database.confirmed(fresh, false));
+    assert!(std::future::poll_fn(|cx| std::task::Poll::Ready(held.as_mut().poll(cx).is_pending())).await);
+    bound(rig.clock.await_armed(armed)).await;
+    bound(crate::ffi::owners_drained(database)).await.unwrap();
+    assert!(std::future::poll_fn(|cx| std::task::Poll::Ready(held.as_mut().poll(cx).is_pending())).await, "the new upload is held until the pause ends");
+    assert_eq!(blob_requests(&rig), (1, 1, 1), "no request before the pause ends");
+
+    rig.clock.advance(61_000);
+    bound(held).await.unwrap();
+    rig.settle().await;
+    assert_eq!(blob_requests(&rig), (1, 1, 2), "only the new upload is sent");
+    database.close_now();
 }
 
 /// A singleton upload that failed on its PUT, then `discard` or `retry` by `row_id`: the answer is accepted, the status after, the PUTs sent after the failure.

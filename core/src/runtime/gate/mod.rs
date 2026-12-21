@@ -174,12 +174,16 @@ impl EpochGate {
         }
     }
 
+    /// The deadline of `hold` while it still holds requests.
+    pub(crate) fn held_until(&self, hold: Hold) -> Option<Duration> {
+        let deadline = self.deadline(hold)?;
+        (self.clock.get()?.now() < deadline).then_some(deadline)
+    }
+
     /// Waits until the pause of `hold` ends: a request that waits here is not on the way yet. `None` waits for nothing.
     pub(crate) async fn paused(&self, hold: Option<Hold>) {
         let (Some(clock), Some(hold)) = (self.clock.get(), hold) else { return };
-        loop {
-            match self.deadline(hold) { Some(deadline) if clock.now() < deadline => clock.sleep_until(deadline).await, _ => return }
-        }
+        while let Some(deadline) = self.held_until(hold) { clock.sleep_until(deadline).await }
     }
 
     pub fn has_transport(&self) -> bool { self.transport.get().is_some() }

@@ -1,10 +1,12 @@
 //! Owner `SessionCalls`: the credential, `sequence`, `encrypted_session` and `encrypted_pending`.
 
 use std::collections::{BTreeSet, VecDeque};
+use std::sync::Arc;
+use std::time::Duration;
 
 use super::contract::{BatchId, Committed, CredentialCommitted, Drained, EpochEnded, ErrorClass, Online, Published, PublishedState, RejectReason, Rejected, ReplyId, RequestId, ServerEnded};
 pub use crate::store::session_state::StoredAnswer;
-use crate::runtime::{Cause, Effect, EffectId, Effects, Epoch, ScheduleId, StateOwner};
+use crate::runtime::{Cause, Effect, EffectId, Effects, Epoch, ScheduleId, StateOwner, Time};
 
 pub type Digest = u64;
 pub type AuthorId = u64;
@@ -166,6 +168,8 @@ pub enum AttemptPhase {
     WaitingRetry,
     WaitingNetwork,
     WaitingSecret,
+    /// A fresh operation before its first request waits for the rate pause of its epoch: the wake of this attempt at this time.
+    WaitingRate(AttemptId, Time),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -289,6 +293,8 @@ pub enum SessionInput {
     Committed(Committed),
     Rejected(Rejected),
     Tick,
+    /// The rate pause that the wait of `attempt_id` saw is over.
+    RateDue { attempt_id: AttemptId },
     /// The physical path and the ordinary access moved together: `Reading { physical: online, ordinary: online }`.
     Online(Online),
     /// The first online value that Network addresses to Session for `epoch`; one of an ended epoch is dropped.
@@ -368,6 +374,8 @@ pub struct SessionState {
     unresolved: Option<RequestId>,
     operations: Vec<SessionOperation>,
     actions: std::collections::HashMap<String, AuthenticationAction>,
+    /// The deadline of the rate pause that holds an epoch, read from the store of the gate.
+    rate_pause: Option<Arc<dyn Fn(Epoch) -> Option<Duration> + Send + Sync>>,
     next_batch: BatchId,
     next_attempt: AttemptId,
     next_secret: SecretOpId,
@@ -441,6 +449,8 @@ fn refuse(fx: &mut Vec<SessionEffect>, queued: Queued, error: SessionError) {
 
 /// The only retry timer of Session: a new `Schedule` replaces the previous one.
 const RETRY_TICK: ScheduleId = ScheduleId(1);
+/// The wake of the only rate wait of Session.
+const RATE_WAKE: ScheduleId = ScheduleId(2);
 
 pub struct SessionCalls;
 
@@ -458,13 +468,22 @@ impl StateOwner for SessionCalls {
 
     fn step(state: &mut SessionState, input: SessionInput, _now: crate::runtime::Time) -> Effects<Self> {
         let mut fx = Vec::new();
+        let waited = state.rate_wait();
         state.run(input, &mut fx);
         state.drain_refused(&mut fx);
         state.answer_stored_transfer(&mut fx);
-        fx.into_iter().map(|effect| match effect {
+        let mut effects: Effects<Self> = fx.into_iter().map(|effect| match effect {
             SessionEffect::ScheduleTick { attempts } => Effect::Backoff { id: RETRY_TICK, policy: crate::runtime::RetryPolicy::Http, attempt: u32::try_from(attempts.max(1)).unwrap_or(u32::MAX), floor: std::time::Duration::ZERO, input: SessionInput::Tick },
             other => Effect::Run(other),
-        }).collect()
+        }).collect();
+        let waits = state.rate_wait();
+        if waits != waited {
+            effects.push(match waits {
+                Some((attempt_id, at)) => Effect::ScheduleAt { id: RATE_WAKE, at, input: SessionInput::RateDue { attempt_id } },
+                None => Effect::Cancel(RATE_WAKE),
+            });
+        }
+        effects
     }
 
     fn epoch_ended(epoch: Epoch, cause: Cause) -> SessionInput { SessionInput::EpochEnded(EpochEnded { epoch, cause }) }

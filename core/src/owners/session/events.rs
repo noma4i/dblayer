@@ -455,7 +455,7 @@ impl SessionState {
                 }
             }
             SessionPhase::Calling { pending, attempts, phase: AttemptPhase::WaitingNetwork } if self.sendable(&pending) => self.request_http(pending, attempts, fx),
-            SessionPhase::Calling { pending, attempts, phase: AttemptPhase::WaitingRetry } if !self.sendable(&pending) => self.phase = SessionPhase::Calling { pending, attempts, phase: AttemptPhase::WaitingNetwork },
+            SessionPhase::Calling { pending, attempts, phase: AttemptPhase::WaitingRetry | AttemptPhase::WaitingRate(..) } if !self.sendable(&pending) => self.phase = SessionPhase::Calling { pending, attempts, phase: AttemptPhase::WaitingNetwork },
             other => self.phase = other,
         }
         if matches!(self.phase, SessionPhase::Idle) { self.drain(fx); }
@@ -917,6 +917,8 @@ impl SessionState {
                 }
             }
             SessionInput::Tick if phase == AttemptPhase::WaitingRetry && self.sendable(&pending) => self.request_http(pending, attempts, fx),
+            // `request_http` reads the deadline again, so an extended pause waits again.
+            SessionInput::RateDue { attempt_id } if matches!(phase, AttemptPhase::WaitingRate(waiting, _) if waiting == attempt_id) => self.start_calling(pending, fx),
             SessionInput::Foreground { .. } if phase == AttemptPhase::WaitingSecret => {
                 if self.sendable(&pending) {
                     self.request_http(pending, attempts, fx);

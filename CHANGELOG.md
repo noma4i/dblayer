@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- Cancel a single upload whose final mutation has not left the device.
+- Cancel a single upload with an unsent final mutation, also during rate limits.
 
 ## 6.60.0 - 2026-12-21
 

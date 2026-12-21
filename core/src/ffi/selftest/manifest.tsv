@@ -172,3 +172,4 @@ C65606	cable-apple-send-failure	swift	UrlSessionCableTests.aSendFailureDoesNotHi
 C65701	kotlin-i8-future-completion	core	a_boolean_answer_reaches_the_future_through_its_signed_byte	regression	both Boolean values survive a signed-byte native completion	foreign future callback
 D405	cold-foreground-window	core	a_foreground_refresh_window_reads_once_after_process_restart	regression	a saved foreground window reloads once while ordinary and same-process windows reuse freshness	public API
 D521	offline-cached-cancel	core	offline_cached_cancel_before_transport	regression	offline cancel before the final request is handed to the transport	public API
+D479	rate-pause-cached-withdraw	core	rate_pause_cached_withdraw	regression	cancel while a rate limit holds the first request of the final mutation; an uncancelled upload goes out once	public API
