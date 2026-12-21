@@ -374,6 +374,79 @@ async fn receipt_file_consent_album() {
     }
 }
 
+/// The shared entries of `albums`, each found by its model and the rows it lists: 1 per album, a member entry lists none.
+async fn album_entries(database: &Database, albums: &[Vec<String>]) -> Vec<OperationInfo> {
+    let queue = open_operations(database).await;
+    let (members, joint): (Vec<_>, Vec<_>) = queue.iter().partition(|item| item.action == "create_file");
+    assert!(members.len() == 2 * albums.len() && members.iter().all(|item| item.repeat_row_ids.is_empty()), "{queue:?}");
+    assert_eq!(joint.len(), albums.len(), "{queue:?}");
+    assert!(queue.iter().all(|item| item.status == OperationQueueStatus::Unconfirmed), "{queue:?}");
+    albums.iter().map(|ids| {
+        let own: Vec<_> = joint.iter().filter(|item| item.model == "Asset" && item.repeat_row_ids == *ids).collect();
+        assert_eq!(own.len(), 1, "1 entry of {ids:?}: {queue:?}");
+        (*own[0]).clone()
+    }).collect()
+}
+
+/// 2 albums of 1 model and action wait in 1 queue after a restart: the consent for 1 of them repeats only its final write.
+#[tokio::test(flavor = "multi_thread")]
+async fn receipt_two_albums_after_reopen() {
+    let (stand, clock) = timed_stand();
+    announce_receipts(clock.clone()).await;
+    let directory = tempfile::tempdir().unwrap();
+    let live = directory.path().join("live.sqlite");
+    let files: Vec<_> = (0..4).flat_map(|index| album_files(directory.path(), &[&format!("{index}.jpg")], &format!("image-{index}"))).collect();
+    let database = stand.open_with(Some(&live), &ALBUM_OPERATIONS, Some(clock.clone())).await;
+
+    let (mut albums, mut sequences) = (Vec::new(), Vec::new());
+    for (first, keys) in [(0, ["key-0", "key-1"]), (2, ["key-2", "key-3"])] {
+        stand.script.data("CreateBlob", &blob(first));
+        let held = stand.script.hold("CreateBlob", &blob(first + 1));
+        let receipt = upload_batch(&database, items(&[&files[first], &files[first + 1]], &keys, 2)).await;
+        held.entered().await;
+        let sequence = last_sequence(&stand, "CreateBlob");
+        stand.script.enqueue("CreateAssets", unknown_answer(sequence));
+        held.release();
+        for item in &receipt.items {
+            let outcome = bound(database.confirmed(item.receipt.clone(), false)).await;
+            assert!(matches!(outcome, Err(DbError::Unconfirmed)), "{outcome:?}");
+        }
+        bound(crate::ffi::settled(&database)).await.unwrap();
+        albums.push(receipt.items.iter().map(|item| item.optimistic_value.id.clone()).collect::<Vec<_>>());
+        sequences.push(sequence);
+    }
+    let keys: Vec<String> = album_entries(&database, &albums).await.into_iter().map(|item| item.key).collect();
+    assert_ne!(keys[0], keys[1]);
+    bound(database.close_database()).await.unwrap();
+
+    let reopened = stand.open_ordered(Some(&live), &ALBUM_OPERATIONS, Some(clock), OpenOrder::RegisterFirst).await;
+    bound(crate::ffi::settled(&reopened)).await.unwrap();
+    let restored = album_entries(&reopened, &albums).await;
+    assert_eq!(restored.iter().map(|item| item.key.clone()).collect::<Vec<_>>(), keys);
+
+    stand.script.data("CreateAssets", &format!(r#"{{"receipt":"done","serverSequence":{},"receiptIds":["a2","a3"]}}"#, sequences[1] + 2));
+    let stream = reopened.subscribe_values(reopened.session_epoch(), ReadRequest::Operations);
+    bound(reopened.send_again(reopened.session_epoch(), restored[1].seq, restored[1].key.clone())).await.unwrap();
+    bound(async {
+        loop {
+            match stream.pull_next().await {
+                Some(ReadValue::Operations { items, .. }) if items.len() == 3 => break,
+                Some(ReadValue::Operations { .. }) => {}
+                other => panic!("the operation queue ended: {other:?}"),
+            }
+        }
+    }).await;
+    bound(stream.cancel()).await;
+    bound(crate::ffi::settled(&reopened)).await.unwrap();
+
+    let left = album_entries(&reopened, &albums[..1]).await;
+    assert_eq!((&left[0].key, &left[0].repeat_row_ids), (&keys[0], &albums[0]));
+    let pair = |key: &String, repeat: bool| serde_json::json!({"id": key, "epoch": "server-a", "repeat": repeat});
+    assert_eq!(stand.script.receipts("CreateAssets"), [pair(&keys[0], false), pair(&keys[1], false), pair(&keys[1], true)]);
+    assert_eq!((stand.script.count("CreateBlob"), stand.puts.seen.lock().unwrap().len(), stand.script.count("CreateAssets"), stand.script.count("CreateAsset")), (4, 4, 3, 0), "{:?}", stand.script.names());
+    bound(reopened.close_database()).await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn uid_access_batch_upload() {
     let stand = Stand::new();
