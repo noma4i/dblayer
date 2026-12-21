@@ -8,6 +8,10 @@ const OPERATIONS: &str = "mutation ConnectionUpdate($input: ConnectionInput!) { 
 const MODEL: &str = "model Sample do\n  attribute :name, :string\n  attribute :connectionStatus, :enum, as: ConnectionStatus, null: true\n  operation :answer_connection do\n    mutation \"ConnectionUpdate\"\n    parameter :decision, ConnectionAction\n    parameter :status, ConnectionStatus\n    parameter :note, NoteInput, null: true\n    variables userId: :id, action: :decision\n    optimistic connectionStatus: :status\n  end\nend\n";
 
 fn compile(source: &str, schema: Option<&str>) -> Result<crate::Declarations, Vec<String>> {
+    compile_documents(source, schema, OPERATIONS)
+}
+
+fn compile_documents(source: &str, schema: Option<&str>, documents: &str) -> Result<crate::Declarations, Vec<String>> {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("sample.dbl");
     fs::write(&path, source).unwrap();
@@ -15,11 +19,39 @@ fn compile(source: &str, schema: Option<&str>) -> Result<crate::Declarations, Ve
         let file = directory.path().join("schema.graphql");
         fs::write(&file, text).unwrap();
         fs::create_dir(directory.path().join("mutations")).unwrap();
-        fs::write(directory.path().join("mutations/connection.graphql"), OPERATIONS).unwrap();
+        fs::write(directory.path().join("mutations/connection.graphql"), documents).unwrap();
         file
     });
     let operations: Vec<PathBuf> = schema_path.iter().map(|_| directory.path().join("mutations")).collect();
     compile_files(&[path], schema_path.as_deref(), &operations).map_err(|errors| errors.into_iter().map(|error| error.error.message).collect())
+}
+
+#[test]
+fn queue_argument_projection() {
+    let source = "model Sample do\n  attribute :name, :string\n  operation :submit_note do\n    mutation \"SubmitNote\"\n    optimistic false\n    parameter :title, :string\n    parameter :note, :string, null: true\n    parameter :targetId, :id\n  end\nend\n";
+    let schema = "type Query { a: Int }\ntype Mutation { submitNote(title: String!, note: String, targetId: ID!): Int }\n";
+    let documents = "mutation SubmitNote($title: String!, $note: String, $targetId: ID!) { submitNote(title: $title, note: $note, targetId: $targetId) }\n";
+    let declared = compile_documents(source, Some(schema), documents).unwrap();
+
+    let swift = emit_swift(&declared.models, &declared.operations, &declared.inputs);
+    let fields = swift.split_once("struct SubmitNoteArguments").and_then(|(_, rest)| rest.split_once('}')).map(|(body, _)| body);
+    let fields = fields.unwrap_or_else(|| panic!("swift lacks struct SubmitNoteArguments\n{swift}"));
+    for line in ["let title: String\n", "let note: String?\n", "let targetId: String\n"] {
+        assert!(fields.contains(line), "swift arguments lack {line:?}\n{fields}");
+    }
+    let accessor = "static func submitNoteArguments(_ operation: OperationInfo) -> SubmitNoteArguments?";
+    assert!(swift.contains(accessor), "swift lacks {accessor}\n{swift}");
+
+    let kotlin = emit_kotlin(&declared.models, &declared.operations, &declared.inputs);
+    let fields = kotlin.split_once("data class SubmitNoteArguments(").and_then(|(_, rest)| rest.split_once(')')).map(|(body, _)| body);
+    let fields = fields.unwrap_or_else(|| panic!("kotlin lacks data class SubmitNoteArguments\n{kotlin}"));
+    let declarations: Vec<&str> = fields.split(',').map(|field| field.split('=').next().unwrap_or(field).trim()).collect();
+    for field in ["val title: String", "val note: String?", "val targetId: String"] {
+        assert!(declarations.contains(&field), "kotlin arguments lack {field}\n{fields}");
+    }
+    let accessor = "fun submitNoteArguments(operation: OperationInfo): SubmitNoteArguments?";
+    let companion = kotlin.split_once("companion object").map(|(_, rest)| rest);
+    assert!(companion.is_some_and(|rest| rest.contains(accessor)), "kotlin companion lacks {accessor}\n{kotlin}");
 }
 
 #[test]
