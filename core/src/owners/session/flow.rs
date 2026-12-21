@@ -143,6 +143,10 @@ impl SessionState {
             refuse(fx, queued, error);
             return;
         }
+        if let Queued::Mutate { author, owner, req_id, .. } = &queued {
+            let operation = *author == OUTBOX_AUTHOR && matches!(owner, Some(MutateOwner::Operation { .. }));
+            self.direct = if operation { Withdrawal::OperationBeforeSend(*req_id) } else { Withdrawal::None };
+        }
         match queued {
             Queued::Call { operation, body, reply: id } => {
                 if self.epoch_ended() { self.queue.push_back(Queued::Call { operation, body, reply: id }); return; }
@@ -193,7 +197,12 @@ impl SessionState {
 
     pub(super) fn request_http(&mut self, pending: PendingCall, attempts: u64, fx: &mut Vec<SessionEffect>) {
         let attempt_id = self.attempt();
-        if let Withdrawal::BeforeSend(id) | Withdrawal::Withdrawing(id) = self.direct { if pending.reply == Some(id) { self.direct = Withdrawal::None; } }
+        let first = match self.direct {
+            Withdrawal::BeforeSend(id) | Withdrawal::Withdrawing(id) => pending.reply == Some(id),
+            Withdrawal::OperationBeforeSend(req_id) => pending.request_id == req_id,
+            _ => false,
+        };
+        if first { self.direct = Withdrawal::None; }
         fx.push(SessionEffect::HttpRequest { pending: pending.clone(), attempt_id });
         self.phase = SessionPhase::Calling { pending, attempts, phase: AttemptPhase::InFlight(attempt_id) };
     }
@@ -378,7 +387,8 @@ impl SessionState {
     /// The landing write of an answer; a repeat after a refused write carries the same `authentication`.
     pub(super) fn commit_landing(&mut self, pending: PendingCall, answer: SessionAnswer, identity: Option<Digest>, sequence: Option<u64>, server_ended: bool, authentication: Option<bool>, fx: &mut Vec<SessionEffect>) {
         let batch = self.batch();
-        let record = pending.author.map(|_| (pending.request_id, answer.clone()));
+        let taken_back = matches!(self.direct, Withdrawal::OperationWithdrawing { req_id, .. } if req_id == pending.request_id);
+        let record = pending.author.filter(|_| !taken_back).map(|_| (pending.request_id, answer.clone()));
         let retain = self.retains(&pending);
         let erase_session = !retain && (server_ended || login_failed(&pending, &answer, server_ended));
         self.resume_landing_saved = self.restored_active == Some(pending.request_id) && (self.resume_waiters.is_empty() || pending.class == OperationClass::Login || self.restored_answer.is_some()) && !server_ended;
@@ -386,6 +396,13 @@ impl SessionState {
         let login_body = (pending.class == OperationClass::Login && identity.is_some() && sequence.is_some() && !erase_session).then(|| answer.as_ref().ok().cloned()).flatten();
         fx.push(SessionEffect::CommitLanding { batch, request_id: pending.request_id, epoch: pending.epoch, digest: identity, sequence, answer: record, resume_answer, login_body, authentication, erase_session, end_journal: server_ended && pending.class != OperationClass::Login, retain });
         self.phase = SessionPhase::Landing { pending, batch, writing: true, answer, identity, sequence, server_ended, authentication };
+    }
+
+    /// The deferred answer of a taken back operation, once: whatever ends the wait takes it.
+    pub(super) fn answer_withdrawal(&mut self, withdrawn: bool, fx: &mut Vec<SessionEffect>) {
+        let Withdrawal::OperationWithdrawing { epoch, op_id, req_id, transfer } = self.direct else { return };
+        self.direct = Withdrawal::None;
+        fx.push(SessionEffect::Withdrawn { epoch, op_id, req_id, transfer, withdrawn });
     }
 
     /// The store refused the write of the pair or the landing with `Storage`: the same write repeats on the `Tick` of this timer.

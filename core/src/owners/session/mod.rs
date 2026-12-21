@@ -47,7 +47,7 @@ pub enum SessionError {
     /// The answer was above the limit of the transport: a sent request has an unknown outcome and repeats with its pair.
     ResponseTooLarge { limit: u64 },
     Interrupted,
-    /// The request of a `Mutate` was taken back before its pair existed: it was not sent and will not be.
+    /// The request of a `Mutate` was taken back before its first request: it was not sent and will not be.
     NotSent,
     NoSession,
     Closed,
@@ -246,7 +246,7 @@ pub enum SessionEffect {
     ResumeReply { id: ReplyId, answer: Result<Option<String>, SessionError> },
     ExecutorFailed,
     Answer { author: AuthorId, req_id: RequestId, outcome: AuthorOutcome },
-    /// The single answer to a `Withdraw`: `withdrawn` is true only when the request was removed before its pair existed.
+    /// The single answer to a `Withdraw`: `withdrawn` is true only when the request was removed before its first `HttpRequest`, after the durable clear of a pair that was written.
     Withdrawn { epoch: Epoch, op_id: u64, req_id: RequestId, transfer: u64, withdrawn: bool },
     Drained(Drained),
 }
@@ -265,7 +265,7 @@ pub enum SessionInput {
     Release { req_id: RequestId },
     /// The caller of a direct call left: a call that is not sent yet is withdrawn, one that may be sent finishes unchanged.
     CallerCancel { reply: ReplyId },
-    /// Outbox asks to take back the `Mutate` of its operation `op_id` before the pair is written for the reservation of `transfer`: the answer is `SessionEffect::Withdrawn` carrying the same identity.
+    /// Outbox asks to take back the `Mutate` of its operation `op_id` before its first request for the reservation of `transfer`: the answer is `SessionEffect::Withdrawn` carrying the same identity.
     Withdraw { epoch: Epoch, op_id: u64, req_id: RequestId, transfer: u64 },
     CredentialGenerated { secret_op_id: SecretOpId, credential: Digest },
     SecretStored { secret_op_id: SecretOpId, ok: bool },
@@ -317,13 +317,16 @@ struct AnswerAfterPublish {
     authentication: bool,
 }
 
-/// The one chance of a fresh direct call to leave before its first request: it ends with the first `HttpRequest` of that call.
+/// The one chance of a fresh direct call or Outbox operation to be taken back before its first request: it ends with the first `HttpRequest` of that pair. A restored pair never gets it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Withdrawal {
     None,
     BeforeSend(ReplyId),
+    OperationBeforeSend(RequestId),
     /// The pair write of the call settles first, then the call lands `NotSent`.
     Withdrawing(ReplyId),
+    /// Outbox took its operation back: the unsent pair is cleared with no answer, and the commit of that write gives the one `Withdrawn`.
+    OperationWithdrawing { epoch: Epoch, op_id: u64, req_id: RequestId, transfer: u64 },
 }
 
 pub struct SessionState {

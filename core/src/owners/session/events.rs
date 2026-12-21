@@ -214,10 +214,7 @@ impl SessionState {
             }
             SessionInput::Release { req_id } => self.release(phase, req_id, fx),
             SessionInput::CallerCancel { reply } => self.caller_cancel(phase, reply, fx),
-            SessionInput::Withdraw { epoch, op_id, req_id, transfer } => {
-                let withdrawn = self.withdraw(phase, epoch, op_id, req_id, fx);
-                fx.push(SessionEffect::Withdrawn { epoch, op_id, req_id, transfer, withdrawn });
-            }
+            SessionInput::Withdraw { epoch, op_id, req_id, transfer } => self.withdraw(phase, (epoch, op_id, req_id, transfer), fx),
             SessionInput::EpochEnded(EpochEnded { epoch, cause }) => {
                 if epoch != self.epoch { self.phase = phase; return; }
                 if cause == Cause::Close { self.phase = phase; return; }
@@ -313,34 +310,50 @@ impl SessionState {
         }
     }
 
-    /// A matching queued request leaves the queue and a matching seal ends: nothing was written, no author hears an outcome. A pair that exists or may exist stays with its author.
-    fn withdraw(&mut self, phase: SessionPhase, epoch: Epoch, op_id: u64, req_id: RequestId, fx: &mut Vec<SessionEffect>) -> bool {
+    /// A matching queued request leaves the queue and a matching seal ends: nothing was written, no author hears an outcome. A live operation before its first request is taken back after the durable clear of its pair: at once in a network wait, after the pair write otherwise. A sent or restored pair stays with its author.
+    fn withdraw(&mut self, phase: SessionPhase, (epoch, op_id, req_id, transfer): (Epoch, u64, RequestId, u64), fx: &mut Vec<SessionEffect>) {
         let ours = |author: Option<AuthorId>, owner: &Option<MutateOwner>, id: RequestId| {
             id == req_id && author == Some(OUTBOX_AUTHOR) && matches!(owner, Some(MutateOwner::Operation { seq }) if u64::try_from(*seq) == Ok(op_id))
         };
+        let answer = |withdrawn| SessionEffect::Withdrawn { epoch, op_id, req_id, transfer, withdrawn };
         if self.admission(Some(epoch)).is_some() {
             self.phase = phase;
-            return false;
+            fx.push(answer(false));
+            return;
         }
         if let Some(at) = self.queue.iter().position(|queued| matches!(queued, Queued::Mutate { author, owner, req_id: id, .. } if ours(Some(*author), owner, *id))) {
             self.phase = phase;
             self.queue.remove(at);
-            return true;
+            fx.push(answer(true));
+            return;
         }
+        let unsent = self.direct == Withdrawal::OperationBeforeSend(req_id);
+        let taking_back = Withdrawal::OperationWithdrawing { epoch, op_id, req_id, transfer };
         match phase {
             SessionPhase::Sealing { pending, .. } if ours(pending.author, &pending.owner, pending.request_id) => {
                 self.idle(fx);
-                true
+                fx.push(answer(true));
+            }
+            SessionPhase::Persisting { pending, batch, writing } if unsent && ours(pending.author, &pending.owner, pending.request_id) => {
+                self.direct = taking_back;
+                self.phase = SessionPhase::Persisting { pending, batch, writing };
+            }
+            SessionPhase::Calling { pending, .. } if unsent && ours(pending.author, &pending.owner, pending.request_id) => {
+                self.direct = taking_back;
+                self.land(pending, Err(SessionError::NotSent), None, None, false, fx);
             }
             phase => {
                 self.phase = phase;
-                false
+                fx.push(answer(false));
             }
         }
     }
 
     pub(super) fn on_epoch_ended(&mut self, phase: SessionPhase, epoch: Epoch, cause: Cause, fx: &mut Vec<SessionEffect>) {
-        if is_ended(cause) { self.direct = Withdrawal::None; }
+        if is_ended(cause) {
+            self.answer_withdrawal(false, fx);
+            self.direct = Withdrawal::None;
+        }
         match phase {
             SessionPhase::Sealing { pending, .. } => {
                 finish(fx, &pending, Err(SessionError::NoSession));
@@ -388,6 +401,7 @@ impl SessionState {
     }
 
     pub(super) fn closing(&mut self, phase: SessionPhase, fx: &mut Vec<SessionEffect>) {
+        self.answer_withdrawal(false, fx);
         let taking = self.resume_taking.take();
         let answer = if taking.is_some() { self.restored_answer.take() } else { None };
         self.end_resume(SessionError::Closed, fx);
@@ -662,7 +676,12 @@ impl SessionState {
             }
             (SessionPhase::Persisting { pending, batch, .. }, SessionInput::Committed(Committed { batch: committed, .. })) if committed == batch => {
                 self.write_settled();
-                if matches!((self.direct, pending.reply), (Withdrawal::Withdrawing(id), Some(reply)) if id == reply) {
+                let taken_back = match self.direct {
+                    Withdrawal::Withdrawing(id) => pending.reply == Some(id),
+                    Withdrawal::OperationWithdrawing { req_id, .. } => pending.request_id == req_id,
+                    _ => false,
+                };
+                if taken_back {
                     self.land(pending, Err(SessionError::NotSent), None, None, false, fx);
                     return;
                 }
@@ -680,6 +699,7 @@ impl SessionState {
                     self.write_settled();
                     self.detach_error = None;
                     self.resume_finish(&pending, Err(SessionError::Invalid), fx);
+                    self.answer_withdrawal(false, fx);
                     self.idle(fx);
                 }
                 RejectReason::Storage(_) => {
@@ -708,6 +728,11 @@ impl SessionState {
             (SessionPhase::Calling { pending, attempts, phase }, input) => self.calling(pending, attempts, phase, input, fx),
             (SessionPhase::Landing { pending, batch, answer, identity, sequence, server_ended, authentication, .. }, SessionInput::Committed(Committed { batch: committed, .. })) if committed == batch => {
                 self.write_settled();
+                if matches!(self.direct, Withdrawal::OperationWithdrawing { req_id, .. } if req_id == pending.request_id) {
+                    self.answer_withdrawal(true, fx);
+                    self.idle(fx);
+                    return;
+                }
                 if sequence.is_some() && self.unresolved == Some(pending.request_id) { self.unresolved = None; }
                 if self.retains(&pending) {
                     self.resume_finish_retained(&pending, answer, true, fx);
@@ -763,6 +788,7 @@ impl SessionState {
                         delivered.author = None;
                     }
                     if !server_ended || self.restored_active != Some(delivered.request_id) { self.resume_finish_retained(&delivered, answer, true, fx); }
+                    self.answer_withdrawal(false, fx);
                     if self.failed_batch == Some(batch) { self.report_failed(fx); }
                     self.phase = SessionPhase::Blocked { pending: Some(PendingCall { reply: None, ..delivered }), reason: Block::Invalid };
                 }
