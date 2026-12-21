@@ -360,7 +360,7 @@ async fn projected_entity_shares_a_pending_node_load_after_the_first_reader_leav
 struct ReceiptHttp {
     world: Arc<super::rig_tests::World>,
     creates: Mutex<Vec<serde_json::Value>>,
-    done_conflict: bool,
+    done_conflict: Option<&'static [&'static str]>,
 }
 
 #[async_trait::async_trait]
@@ -379,9 +379,9 @@ impl crate::ffi::EncryptedHttp for ReceiptHttp {
         }
         if envelope["body"]["operationName"] == "CreateGroup" {
             self.creates.lock().unwrap().push(envelope["body"].clone());
-            if self.done_conflict {
+            if let Some(ids) = self.done_conflict {
                 let sequence = envelope["sequence"].as_i64().unwrap();
-                let body = json!({"error": "SEQUENCE_CONFLICT", "serverSequence": sequence + 2, "receipt": "done", "receiptIds": []});
+                let body = json!({"error": "SEQUENCE_CONFLICT", "serverSequence": sequence + 2, "receipt": "done", "receiptIds": ids});
                 let answer = crate::transport::encrypted::tests::fake_server_tests::seal_response(&envelope, None, body);
                 return crate::transport::RawOutcome::response(200, answer);
             }
@@ -400,7 +400,7 @@ struct AnnouncedCreate {
 }
 
 /// Queues `Group.create` offline, then announces write receipts and returns online.
-async fn announced_offline_create(done_conflict: bool) -> AnnouncedCreate {
+async fn announced_offline_create(done_conflict: Option<&'static [&'static str]>) -> AnnouncedCreate {
     use super::rig_models::{plain_models, plain_operations};
     use super::rig_tests::{Switchable, World};
     use crate::ffi::{Config, EncryptedSessionOperation, FetchPorts, OnlineSink, OpenDatabase, OpenOptions, OpenPorts, PlatformObserver, TestClock};
@@ -452,7 +452,7 @@ async fn announced_offline_create(done_conflict: bool) -> AnnouncedCreate {
 /// A create queued before the server announced write receipts carries the receipt of the announcement when it is first sent.
 #[tokio::test(flavor = "multi_thread")]
 async fn receipt_for_offline_outbox_create_follows_the_config_announced_before_the_send() {
-    let AnnouncedCreate { _directory, database, http, accepted, id, key } = announced_offline_create(false).await;
+    let AnnouncedCreate { _directory, database, http, accepted, id, key } = announced_offline_create(None).await;
     bound(database.confirmed(accepted, false)).await.expect("the queued create succeeds");
 
     let sent = http.creates.lock().unwrap().clone();
@@ -465,7 +465,7 @@ async fn receipt_for_offline_outbox_create_follows_the_config_announced_before_t
 /// A queued create answered with a `done` receipt on a conflict completed without data: it is neither rejected nor kept.
 #[tokio::test(flavor = "multi_thread")]
 async fn receipt_done_queued_create_is_not_rejected() {
-    let AnnouncedCreate { _directory, database, http, accepted, .. } = announced_offline_create(true).await;
+    let AnnouncedCreate { _directory, database, http, accepted, .. } = announced_offline_create(Some(&[])).await;
     let outcome = bound(database.confirmed(accepted, true)).await;
     assert!(matches!(&outcome, Err(DbError::CompletedWithoutData { receipt_ids }) if receipt_ids.is_empty()), "{outcome:?}");
     bound(crate::ffi::settled(&database)).await.unwrap();
@@ -477,6 +477,19 @@ async fn receipt_done_queued_create_is_not_rejected() {
     };
     bound(stream.cancel()).await;
     assert!(items.is_empty(), "the completed create kept an intent: {items:?}");
+    assert_eq!(http.creates.lock().unwrap().len(), 1, "the completed create was sent again");
+    bound(database.close_database()).await.unwrap();
+}
+
+/// The ids of a `done` receipt reach every read of the ticket in the server order, the saved outcome included.
+#[tokio::test(flavor = "multi_thread")]
+async fn receipt_done_visible_queued_ids() {
+    let AnnouncedCreate { _directory, database, http, accepted, .. } = announced_offline_create(Some(&["row-2", "row-1"])).await;
+    for discard_on_failure in [false, true] {
+        let outcome = bound(database.confirmed(accepted.clone(), discard_on_failure)).await;
+        assert!(matches!(&outcome, Err(DbError::CompletedWithoutData { receipt_ids }) if receipt_ids == &["row-2", "row-1"]), "discard {discard_on_failure}: {outcome:?}");
+        bound(crate::ffi::settled(&database)).await.unwrap();
+    }
     assert_eq!(http.creates.lock().unwrap().len(), 1, "the completed create was sent again");
     bound(database.close_database()).await.unwrap();
 }
