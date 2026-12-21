@@ -494,3 +494,27 @@ fn sess_epoch_ended_close_leaves_the_call_to_closing() {
         assert_eq!(twin.replies, vec![(1, Err(Fail::Closed))], "Closing ends the call with Closed");
     }
 }
+
+#[test]
+fn sess_uid_transfer_passes_unsent_ordinary_call() {
+    let mut twin = landing(1);
+    twin.det.post(twin.addr, EpochStamp::Control, SessionInput::Reading { physical: true, ordinary: false });
+    assert!(twin.feed(call(2)).is_empty());
+    let owner = crate::transport::RequestOwner::Operation { seq: 9 };
+    assert!(twin.feed(Input::Mutate { author: OUTBOX_AUTHOR, owner: Some(owner), req_id: 11, epoch: EPOCH, path: OTP.into(), body: "{}".into(), purpose: 1 }).is_empty());
+    let effects = twin.feed(committed());
+    let [RefEffect::SealProbe { seal_id, pending, .. }] = effects.as_slice() else { panic!("{effects:?}") };
+    assert!(pending.request_id == 11 && pending.sequence == 2 && pending.purpose == 1, "the transfer passes the unsent call: {pending:?}");
+    let sealed = twin.feed(Input::Sealed { seal_id: *seal_id, size: 1 });
+    assert!(matches!(&sealed[..], [RefEffect::CommitPending { pending, .. }] if pending.request_id == 11 && pending.sequence == 2 && pending.purpose == 1), "{sealed:?}");
+    let sent = twin.feed(committed());
+    assert!(matches!(&sent[..], [RefEffect::HttpRequest { pending, .. }] if pending.request_id == 11 && pending.sequence == 2 && pending.purpose == 1), "{sent:?}");
+    let input = twin.response(2);
+    twin.feed(input);
+    let after = twin.feed(committed());
+    assert!(!after.iter().any(|effect| matches!(effect, RefEffect::SealProbe { .. } | RefEffect::HttpRequest { .. })), "the ordinary call waits for the access: {after:?}");
+    twin.det.post(twin.addr, EpochStamp::Control, SessionInput::Reading { physical: true, ordinary: true });
+    twin.det.run_until_quiet(100).expect("the owner is quiet");
+    let admitted: Vec<RefEffect> = take(&twin.log).iter().filter_map(effect_of).collect();
+    assert!(matches!(&admitted[..], [RefEffect::SealProbe { pending, .. }] if pending.reply == Some(2) && pending.purpose == 0 && pending.sequence == 3), "the ordinary call is admitted once and the transfer does not repeat: {admitted:?}");
+}
