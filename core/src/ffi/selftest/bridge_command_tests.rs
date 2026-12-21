@@ -600,6 +600,7 @@ async fn receipt_queue_arguments_of_an_unconfirmed_action_without_a_new_row() {
         let waiting = only_queued(&database).await;
         assert_eq!((waiting.action.as_str(), waiting.row_id.as_str(), waiting.status), (action, receiver.as_str(), crate::ffi::OperationQueueStatus::Pending));
         assert_eq!(waiting.arguments, Vec::<crate::ffi::CellEntry>::new(), "{action}: a waiting entry carries parameters");
+        assert_eq!(waiting.repeat_row_ids, Vec::<String>::new(), "{action}: a waiting entry names rows to repeat");
 
         bound(database.set_online(true)).await.unwrap();
         let outcome = bound(database.confirmed(acted, discard_on_failure)).await;
@@ -609,12 +610,14 @@ async fn receipt_queue_arguments_of_an_unconfirmed_action_without_a_new_row() {
         let unknown = only_queued(&database).await;
         assert_eq!((unknown.action.as_str(), unknown.row_id.as_str(), unknown.status), (action, receiver.as_str(), crate::ffi::OperationQueueStatus::Unconfirmed));
         assert_eq!(unknown.arguments, expected, "{action}");
+        assert_eq!(unknown.repeat_row_ids, std::slice::from_ref(&receiver), "{action} {discard_on_failure}");
         bound(database.close_database()).await.unwrap();
 
         let reopened = launch.open().await;
         bound(crate::ffi::settled(&reopened)).await.unwrap();
         let restored = only_queued(&reopened).await;
         assert_eq!((&restored.key, &restored.row_id, restored.status, &restored.arguments), (&unknown.key, &unknown.row_id, unknown.status, &expected), "{action} {discard_on_failure}: after a restart");
+        assert_eq!(restored.repeat_row_ids, std::slice::from_ref(&receiver), "{action} {discard_on_failure}: after a restart");
         assert_eq!(http.announced.lock().unwrap().len(), 1, "{action} {discard_on_failure}: the write was sent again");
         bound(reopened.close_database()).await.unwrap();
     }
