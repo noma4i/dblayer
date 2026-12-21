@@ -102,6 +102,8 @@ Each item of the list is an `OperationInfo`:
 | `createdAt` | when the write was queued |
 | `blockedBy` | the `seq` of the failed or unconfirmed write of the same row that this write waits behind |
 | `upload` | the value of `uploads[action]` of an active file transfer, as the row shows it; `uploadInfo` gives it as `UploadInfo` (nil/null for a write that is no transfer) |
+| `arguments` | the declared parameters that an `unconfirmed` write holds, empty for every other entry; see [parameters of an unconfirmed operation](models.md#parameters-of-an-unconfirmed-operation) |
+| `repeatRowIds` | the ids of the rows that one consent to `sendAgain` covers, empty when the entry cannot take consent; see [repeating an unconfirmed write](#repeating-an-unconfirmed-write) |
 
 An active file transfer is in the list from its acceptance until it ends, also when its row does not exist, and after a restart. An entry that has an operation shows once and carries `upload`.
 
@@ -133,7 +135,20 @@ The library never repeats an `unconfirmed` write by itself. Ask the user first, 
 
 `sendAgain` is that consent. The first repeat sends the same `key` and the saved input. Only if the server answers that repeat with another authenticated unknown, the library gives the same row 1 new `key` and sends it once more, without asking again. The server cannot match a new `key` to the earlier write. A lost network never creates a new `key`. If the server answers unknown again, the write stops as `unconfirmed` and needs a new confirmation.
 
-`sendAgain` returns once the write is queued again; `operations()` shows the outcome. It throws and queues nothing when the app is offline, the write is not `unconfirmed` any more, a repeat is already accepted, or the write is a file transfer.
+`sendAgain` returns once the write is queued again; `operations()` shows the outcome. It throws and queues nothing when the app is offline, the write is not `unconfirmed` any more, a repeat is already accepted, or `repeatRowIds` of the entry is empty.
+
+An entry takes consent only when its `repeatRowIds` is not empty:
+
+| Unconfirmed write | `repeatRowIds` |
+| ----------------- | -------------- |
+| An action without a new row | the receiver |
+| The final write of one upload | the uploaded row |
+| The joint final write of an upload batch | the member rows that are still there |
+| An upload step, or a member that waits for the joint write | empty |
+
+For an upload, the repeat sends only the saved final mutation. The library keeps the completed files and their signed references, and makes no new `PUT`.
+
+To find the entry for a record, match `model` and look for the record id in `repeatRowIds`. Do not match by time or by order in the queue. Show 1 warning for a joint write, not 1 for each member.
 
 Call this from the confirm button of your warning, with the entry the user selected:
 
@@ -141,7 +156,7 @@ Call this from the confirm button of your warning, with the entry the user selec
 func repeatConfirmed(_ selected: OperationInfo, in scope: AccountScope) async throws {
   for await item in scope.operations() {
     guard case let .queue(_, queue) = item else { return }
-    if let current = queue.first(where: { $0.seq == selected.seq && $0.key == selected.key && $0.status == .unconfirmed && $0.upload == nil }) {
+    if let current = queue.first(where: { $0.seq == selected.seq && $0.key == selected.key && $0.status == .unconfirmed && !$0.repeatRowIds.isEmpty }) {
       try await scope.sendAgain(current)
     }
     return
@@ -153,7 +168,7 @@ func repeatConfirmed(_ selected: OperationInfo, in scope: AccountScope) async th
 suspend fun repeatConfirmed(selected: OperationInfo, scope: AccountScope) {
   val item = scope.operations().first() as? OperationQueueItem.Queue ?: return
   val current = item.items.find {
-    it.seq == selected.seq && it.key == selected.key && it.status == OperationQueueStatus.UNCONFIRMED && it.upload == null
+    it.seq == selected.seq && it.key == selected.key && it.status == OperationQueueStatus.UNCONFIRMED && it.repeatRowIds.isNotEmpty()
   } ?: return
   scope.sendAgain(current)
 }
