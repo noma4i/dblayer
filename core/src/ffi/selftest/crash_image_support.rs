@@ -1,4 +1,4 @@
-//! Crash images of a running database: the file and its write-ahead log cut at a commit boundary, with the `<database>.files` directory. A killed process leaves one of these.
+//! Crash images of a running database: the file and its write-ahead log cut at a commit boundary, with the `<database>.files` directory. A killed process leaves one of these; a power cut leaves the cut of the last synchronized commit.
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -41,7 +41,7 @@ impl Capture {
     /// The index of the last cut a log of this length holds whole.
     pub(super) fn cut_at(&self, wal_length: u64) -> usize { self.cuts.iter().rposition(|cut| *cut as u64 <= wal_length).unwrap() }
 
-    fn image(&self, index: usize, files: &Path) -> PathBuf {
+    pub(super) fn image(&self, index: usize, files: &Path) -> PathBuf {
         let image = self.directory.path().join(format!("image-{index}.sqlite"));
         std::fs::copy(&self.base, &image).unwrap();
         std::fs::write(wal_of(&image), &self.wal[..self.cuts[index]]).unwrap();

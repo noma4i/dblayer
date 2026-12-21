@@ -192,8 +192,21 @@ async fn replay(wires: &[Wire], cuts: &[usize], kept: usize, image: usize, accep
     server
 }
 
-/// A process killed at any commit of the exchange leaves a file that, opened against the server that outlives the client (the state at that commit, and the state after it accepted the request the client sent next), settles, takes a new mutation without `SEQUENCE_CONFLICT`, spends no sequence under a new request id, ends on the sequence the server holds, and has every request executed once.
-async fn at_every_commit(exchange: Exchange) {
+/// What a live exchange leaves for its crash images: the log, every request on the wire and the first `kept` of them sent before the capture began.
+struct Recorded {
+    database: Arc<Database>,
+    server: Arc<FakeServer>,
+    clock: Arc<TestClock>,
+    credentials: Arc<WatchedHeld>,
+    capture: Capture,
+    files: PathBuf,
+    wires: Vec<Wire>,
+    kept: usize,
+    _directory: tempfile::TempDir,
+}
+
+/// Drives the exchange on a live database whose log starts empty; `prepare` runs right before the exchange.
+async fn record(exchange: Exchange, prepare: impl FnOnce(&Database)) -> Recorded {
     let clock = TestClock::new(1_000_000);
     let server = server(&clock);
     let directory = tempfile::tempdir().unwrap();
@@ -206,12 +219,43 @@ async fn at_every_commit(exchange: Exchange) {
     super::crash_image_support::checkpoint_live(&database, &live_file).await;
     let kept = recording.wires.lock().unwrap().len();
     let base = Capture::begin(&live_file);
+    prepare(&database);
     let live = Live { database: database.clone(), server: server.clone(), clock: clock.clone(), directory: directory.path().to_path_buf() };
     drive(exchange, &live).await;
     quiet(&database, &clock).await;
     let (capture, files) = base.end(&live_file);
+    let wires = std::mem::take(&mut *recording.wires.lock().unwrap());
+    Recorded { database, server, clock, credentials, capture, files, wires, kept, _directory: directory }
+}
+
+/// The client on an image settles against the server, takes a new mutation and ends on the sequence the server holds; the server saw 1 request id for each sequence and executed each once.
+async fn converges(copy: &Path, server: &FakeServer, http: Arc<dyn crate::ffi::EncryptedHttp>, credentials: Arc<WatchedHeld>, clock: Arc<TestClock>, refuse_logout: bool, at: &str) {
+    let database = open(copy, http, credentials, clock.clone()).await;
+    quiet(&database, &clock).await;
+    let epoch = database.session_epoch();
+    let receipt = bound(database.send(plain("Moment", r#"{"text":"next"}"#, epoch))).await.unwrap();
+    advancing(&clock, bound(database.confirmed(receipt, false))).await.unwrap_or_else(|error| panic!("{at}: the new mutation: {error:?}"));
+    quiet(&database, &clock).await;
+    bound(database.close_database()).await.unwrap();
+
+    let seen = server.seen();
+    let mut pairs: BTreeMap<i64, BTreeSet<String>> = BTreeMap::new();
+    for request in &seen {
+        if let Some(sequence) = request["sequence"].as_i64() { pairs.entry(sequence).or_default().insert(request["requestId"].as_str().unwrap().to_string()); }
+    }
+    for (sequence, ids) in &pairs { assert_eq!(ids.len(), 1, "{at}: sequence {sequence} went with {ids:?}"); }
+    let held: i64 = rusqlite::Connection::open(copy).unwrap().query_row("SELECT sequence FROM encrypted_session", [], |row| row.get(0)).unwrap();
+    assert_eq!(pairs.keys().max().copied().unwrap_or(0), held, "{at}: the server and the saved session agree on the sequence");
+    let refused = usize::from(refuse_logout && seen.iter().any(|request| request["path"].as_str().is_some_and(|path| path.ends_with("logout"))));
+    assert_eq!(server.executed().len() + refused, pairs.len(), "{at}: every sequence executed once");
+}
+
+/// A process killed at any commit of the exchange leaves a file that, opened against the server that outlives the client (the state at that commit, and the state after it accepted the request the client sent next), settles, takes a new mutation without `SEQUENCE_CONFLICT`, spends no sequence under a new request id, ends on the sequence the server holds, and has every request executed once.
+async fn at_every_commit(exchange: Exchange) {
+    let refuse_logout = matches!(exchange, Exchange::LogoutRefused);
+    let Recorded { database, credentials, capture, files, wires, kept, _directory, .. } = record(exchange, |_| {}).await;
     let secret = credentials.inner.value().unwrap();
-    let wires: Arc<Vec<Wire>> = Arc::new(std::mem::take(&mut *recording.wires.lock().unwrap()));
+    let wires = Arc::new(wires);
     let cuts: Arc<Vec<usize>> = Arc::new(wires.iter().map(|wire| capture.cut_at(wire.log_length)).collect());
     assert!(wires.len() > kept, "{exchange:?}: the scenario sent a request: {} of {kept}", wires.len());
 
@@ -227,28 +271,46 @@ async fn at_every_commit(exchange: Exchange) {
                 let http = Arc::new(Recording { server: server.clone(), live: None, wires: Mutex::default(), refuse_logout });
                 let credentials = Arc::new(WatchedHeld::default());
                 CredentialStore::set(credentials.as_ref(), secret.clone()).unwrap();
-                let database = open(&copy, http, credentials, clock.clone()).await;
-                quiet(&database, &clock).await;
-                let epoch = database.session_epoch();
-                let receipt = bound(database.send(plain("Moment", r#"{"text":"next"}"#, epoch))).await.unwrap();
-                advancing(&clock, bound(database.confirmed(receipt, false))).await.unwrap_or_else(|error| panic!("{exchange:?} cut {index} accepted={accepted}: the new mutation: {error:?}"));
-                quiet(&database, &clock).await;
-                bound(database.close_database()).await.unwrap();
-
-                let seen = server.seen();
-                let mut pairs: BTreeMap<i64, BTreeSet<String>> = BTreeMap::new();
-                for request in &seen {
-                    if let Some(sequence) = request["sequence"].as_i64() { pairs.entry(sequence).or_default().insert(request["requestId"].as_str().unwrap().to_string()); }
-                }
-                for (sequence, ids) in &pairs { assert_eq!(ids.len(), 1, "{exchange:?} cut {index} accepted={accepted}: sequence {sequence} went with {ids:?}"); }
-                let held: i64 = rusqlite::Connection::open(&copy).unwrap().query_row("SELECT sequence FROM encrypted_session", [], |row| row.get(0)).unwrap();
-                assert_eq!(pairs.keys().max().copied().unwrap_or(0), held, "{exchange:?} cut {index} accepted={accepted}: the server and the saved session agree on the sequence");
-                let refused = usize::from(refuse_logout && seen.iter().any(|request| request["path"].as_str().is_some_and(|path| path.ends_with("logout"))));
-                assert_eq!(server.executed().len() + refused, pairs.len(), "{exchange:?} cut {index} accepted={accepted}: every sequence executed once");
+                converges(&copy, &server, http, credentials, clock, refuse_logout, &format!("{exchange:?} cut {index} accepted={accepted}")).await;
             }
         }
     }).await;
     database.close_now();
+}
+
+/// Notes on the writer connection every pair saved from now on, with whether its commit reaches the disk: `synchronous` FULL, on Apple with `fullfsync`. TEMP objects write nothing to the log of the database.
+fn trace_pairs(database: &Database) {
+    let flushed = if cfg!(target_vendor = "apple") { " AND (SELECT fullfsync FROM pragma_fullfsync) = 1" } else { "" };
+    let trace = format!("CREATE TEMP TABLE traced_pair (request_id TEXT NOT NULL, durable INTEGER NOT NULL);
+        CREATE TEMP TRIGGER trace_pair AFTER INSERT ON main.encrypted_pending BEGIN INSERT INTO traced_pair VALUES (NEW.request_id, (SELECT synchronous FROM pragma_synchronous) >= 2{flushed}); END;");
+    database.db.lock().connection.execute_batch(&trace).unwrap();
+}
+
+/// The traced pairs in the order of their saves: the request id and whether its commit was durable.
+fn traced_pairs(database: &Database) -> Vec<(String, bool)> {
+    let writer = database.db.lock();
+    let mut statement = writer.connection.prepare("SELECT request_id, durable FROM traced_pair ORDER BY rowid").unwrap();
+    let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+    rows.map(Result::unwrap).collect()
+}
+
+/// Requirement (`specs/machines/store.md`, Power loss): the commit that saves a pending pair is synchronized before its first send. Observable: after a power cut that loses the unsynchronized tail of the log, the client on the server that accepted both mutations takes a new one and spends no sequence twice.
+#[tokio::test(flavor = "multi_thread")]
+async fn power_loss_after_two_mutations() {
+    let recorded = record(Exchange::TwoMutations, trace_pairs).await;
+    let traced = traced_pairs(&recorded.database);
+    bound(recorded.database.close_database()).await.unwrap();
+    let Recorded { server, clock, credentials, capture, files, wires, kept, .. } = recorded;
+    assert!(wires.len() >= kept + 2, "both mutations went to the server: {} of {kept}", wires.len());
+    assert!(traced.len() >= 2, "the trace saw the saved pairs: {traced:?}");
+    let seen = server.seen();
+    assert_eq!(seen.len(), wires.len(), "the server saw every wire");
+    let durable = |index: &usize| traced.iter().any(|(id, durable)| *durable && seen[*index]["requestId"] == id.as_str());
+    let cut = (0..wires.len()).rev().find(durable).map_or(0, |index| capture.cut_at(wires[index].log_length));
+
+    let image = capture.image(cut, &files);
+    let http = Arc::new(ThroughServer(server.clone()));
+    converges(&image, &server, http, credentials, clock, false, &format!("power loss at cut {cut}, {traced:?}")).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
