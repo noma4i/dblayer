@@ -14,7 +14,9 @@ mod nodes;
 mod edges;
 mod names;
 mod upload;
+mod queue;
 pub(crate) use names::name_clashes;
+use queue::{kotlin_queue_accessors, kotlin_queue_types, swift_queue_arguments};
 use upload::{kotlin_upload_params, kotlin_upload_puts, kotlin_upload_values, stage_name, swift_upload_params, swift_upload_values, swift_upload_variables};
 use dblayer::schema::{ESTIMATED_BYTES, LAYOUT, MODEL_NAME, ROW_REVISION, SINGLETON, SYNC, UPLOADS, WIRE_LAYOUT};
 use edges::{kotlin_accessors, swift_accessors};
@@ -441,6 +443,7 @@ pub fn emit_swift(models: &[ModelSpec], operations: &[OperationCall], schema_typ
             writeln!(out, "    nonisolated(nonsending) public static func {}(source: String, prepare: Data? = nil, maxBytes: UInt64? = nil, in scope_: AccountScope) async throws -> StagedUpload<Self> {{\n        try await scope_.stage(Self.self, action: \"{}\", UploadRequest(path: source, prepare: prepare, maxBytes: maxBytes))\n    }}", stage_name(&action.name, true), action.name).unwrap();
         }
         swift_upload_values(&mut out, model);
+        swift_queue_arguments(&mut out, model);
         out.push_str("}\n\n");
         for action in model.actions.iter().filter(|action| (action.upload && action.batch.is_none()) || action.returns.is_some()) {
             match &action.returns {
@@ -583,7 +586,9 @@ pub fn emit_kotlin(models: &[ModelSpec], operations: &[OperationCall], schema_ty
             out.push_str("            }\n");
         }
         writeln!(out, "            MutationReceipt(database_, {class}, ordered_.create(epoch_, \"{class}\", {values}.jsonText(), {}))\n        }}", if create_args.is_empty() { "\"{}\"".to_string() } else { format!("{args}.jsonText()") }).unwrap();
+        kotlin_queue_accessors(&mut out, model);
         out.push_str("    }\n");
+        kotlin_queue_types(&mut out, model);
         let update_args = standard_args(model, "update");
         let params = fields.iter().map(|field| kotlin_patch_param(field)).chain(update_args.iter().map(|(name, kind)| format!("{}: {}? = null", identifier(name, false), arg_type(kind, false)))).collect::<Vec<_>>().join(", ");
         let params = kotlin_scope(&params, &account);

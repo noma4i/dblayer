@@ -348,7 +348,7 @@ end
 | Line                                    | Meaning                                                                                                                              |
 | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
 | `mutation "Name"`                       | the GraphQL mutation. The generator needs `--schema` and the document of every named operation                                       |
-| `parameter :note, :string, null: true`  | a value that is sent and never stored. Types: `:string`, `:int`, `:num`, `:bool`, `:id`, `[:id]`, a schema enum or input object      |
+| `parameter :note, :string, null: true`  | a value that is sent and saved with the queued write, never as a model attribute. Types: `:string`, `:int`, `:num`, `:bool`, `:id`, `[:id]`, a schema enum or input object |
 | `variables a: :b`                       | only renames: the input field `a` takes the source `b`. Repeating the name is an error                                               |
 | `optimistic ...` / `optimistic false`   | the whole local change, or none                                                                                                      |
 | `response from: "a.b"` / `:ignore`      | the row in the answer, by default the first field of the operation. `:ignore` skips the answer                                       |
@@ -393,6 +393,23 @@ end
 - `{ from: :param, map: {...} }` writes the literal of an enum value. The map names every value of the schema enum.
 - `include:` puts the id of a row (a singleton, or `row: :parameter`) at the front of a list when the flag is true and takes it out when false. `at_least:` raises a number when the flag is true.
 - `by:` and `element:` change one element of an array attribute by its key and keep the others. An element whose attributes other than the key are all empty is removed. A nested object declared with `ref: User, id: :userId` is built from the local row of that model.
+
+### Parameters of an unconfirmed operation
+
+A named operation whose parameters are all `:string` or `:id`, optional ones included, also generates a typed read of the parameters that a queue entry keeps. It does not apply to `create`, `update`, `destroy` or an upload. For `share` above:
+
+```swift
+func queuedNote(_ entry: OperationInfo) -> String? {   // entry is an OperationInfo of `operations()`
+    Moment.shareArguments(entry)?.note
+}
+```
+
+```kotlin
+fun queuedNote(entry: OperationInfo): String? =        // entry is an OperationInfo of `operations()`
+    Moment.shareArguments(entry)?.note
+```
+
+The result is `nil` or `null` when the entry belongs to another model or operation, is not `unconfirmed`, carries an upload, lacks a required parameter or holds a value of another type.
 
 ### Effects of an operation before the answer
 
