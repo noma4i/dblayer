@@ -327,10 +327,17 @@ The list holds actual root field names, so an alias does not change the result. 
 A server can answer `SEQUENCE_CONFLICT` with `receipt: "none"` and its `serverSequence`: it never ran the mutation.
 The mutation is then sent again as the number after `serverSequence`, with the same id and `repeat: true`.
 After 3 such conflicts in a row the next one stops writes, as any sequence conflict does.
+Such a conflict must have an explicit `null` response `sequence`.
+A response with a missing `sequence`, or one that is neither `null` nor an integer, is refused and never authorizes a new pair.
 A server can also answer a conflict, or the repeated mutation, with `receipt: "done"` or `receipt: "unknown"`.
 Nothing is sent again and later writes go on. A direct write has no GraphQL result then:
 `done` throws `DbError.CompletedWithoutData(receiptIds)` with the ids you may see, possibly none,
 and `unknown` throws `DbError.Unconfirmed`. Neither error permits a new write.
+After `unknown` is committed, the open database asks once for updated receipt settings, using the last accepted release.
+The refresh requires a config that was previously accepted in this process.
+It asks when the network is available for ordinary requests and leaves saved requests unchanged.
+Later writes need not wait for the refresh.
+At most one such refresh is in flight, and closing the database cancels it.
 An eligible queued mutation carries a receipt too. Its id is the key stored with the operation when you queued it.
 The config in effect when the request is first prepared decides the receipt, so an offline write can receive one.
 A request that is already saved is never changed. If the key cannot be read, the write fails with a storage error and nothing is sent.
