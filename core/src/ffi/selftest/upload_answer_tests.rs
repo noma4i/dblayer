@@ -3,11 +3,13 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 
 use super::rig_tests::bound;
-use super::upload_stand::{clip, plain, request, Stand, BLOB, CREATE_MOMENT};
+use super::upload_stand::{clip, plain, request, Answer, Stand, BLOB, CREATE_MOMENT, STEPS};
 use crate::ffi::wire::WireUploadStatus;
-use crate::ffi::{DbError, EncryptedHttp, FetchPorts, OnlineSink, PlatformObserver, TestClock};
+use crate::ffi::tests::encrypted_tests::ThroughServer;
+use crate::ffi::{Config, Database, DbError, EncryptedConfig, EncryptedHttp, FetchPorts, OnlineSink, OpenPorts, PlatformObserver, TestClock};
 use crate::transport::encrypted::tests::bootstrap_tests::reply_with;
 use crate::transport::encrypted::tests::fake_server_tests::decrypt_request;
+use crate::transport::encrypted::tests::vectors_tests::{origin, pin, public_key_der_b64};
 
 const ROW: &str = r#""__typename":"Moment","id":"m77","uuid":"u","likedByMe":false,"media":{},"createdAt":"2026-10-08T00:00:00.000Z""#;
 
@@ -72,6 +74,44 @@ async fn receipt_upload_steps() {
     let last = json!({"id": stored, "epoch": "server-a", "repeat": false});
     assert_eq!(stand.script.receipts("CreateMoment"), [last.clone(), last]);
     database.close_now();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn receipt_unknown_queued_write_survives_restart() {
+    let (stand, clock) = super::crash_image_support::timed_stand();
+    let fetch = FetchPorts { http: Arc::new(ReceiptBootstrap), retries: None, observers: Some(Arc::new(Online)) };
+    let config = crate::transport::encrypted::tests::protocol_tests::config();
+    bound(crate::ffi::fetch_server_config_with_clock(config, crate::transport::AppPlatform::Ios, "3.8.0".into(), None, fetch, clock.clone())).await.unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let live = directory.path().join("live.sqlite");
+    let database = stand.open_with(Some(&live), &[CREATE_MOMENT], Some(clock.clone())).await;
+    stand.script.enqueue("CreateMoment", Answer::Unconfirmed(r#"{"error":"SEQUENCE_CONFLICT","serverSequence":4,"receipt":"unknown"}"#.into()));
+    let epoch = database.session_epoch();
+
+    let sent = bound(database.send(plain("Moment", r#"{"text":"intro"}"#, epoch))).await.unwrap();
+    let temporary = sent.optimistic_value.as_ref().unwrap().id.clone();
+    let operation = sent.operation;
+    let outcome = bound(database.confirmed(sent, true)).await;
+    assert!(matches!(outcome, Err(DbError::Unconfirmed)), "{outcome:?}");
+    assert!(bound(database.peek_row(epoch, "Moment".into(), temporary.clone())).await.unwrap().is_some(), "the optimistic row stays");
+    let retained = |database: &Database| crate::ffi::tests::queue_view_tests::queued(database).iter().any(|held| Some(held.id.0) == operation);
+    assert!(retained(&database), "the operation stays in the queue");
+    assert_eq!(stand.script.count("CreateMoment"), 1);
+    bound(database.close_database()).await.unwrap();
+
+    let requests = stand.rig.server.seen().len();
+    let ports = OpenPorts { partial_operations: true, transport: Some(stand.puts.clone()), encrypted: Some(EncryptedConfig { origin: origin().into(), server_key: public_key_der_b64().into(), pin: pin().into(), ..crate::transport::encrypted::tests::protocol_tests::config() }), credentials: Some(stand.rig.credentials.clone()), http: Some(Arc::new(ThroughServer(stand.rig.server.clone()))), endpoint: Some(crate::ffi::FAKE_ENDPOINT.into()), ..Default::default() };
+    let reopened = bound(Database::open_with_clock(Config { path: Some(live.to_string_lossy().into_owned()) }, crate::ffi::specs(include_str!("upload_wrapper_models.json").to_string()), ports, clock)).await.unwrap();
+    bound(reopened.set_online(false)).await.unwrap();
+    let declared: Vec<Value> = STEPS.iter().chain([&CREATE_MOMENT]).map(|(name, document)| json!({"name": name, "document": document})).collect();
+    bound(reopened.register_operations(Value::Array(declared).to_string())).await.unwrap();
+    crate::ffi::owners_drained(&reopened).await.unwrap();
+
+    let epoch = reopened.session_epoch();
+    assert!(bound(reopened.peek_row(epoch, "Moment".into(), temporary)).await.unwrap().is_some(), "the optimistic row survives the restart");
+    assert!(retained(&reopened), "the operation survives the restart");
+    assert_eq!(stand.rig.server.seen().len(), requests, "the reopened database sends nothing");
+    bound(reopened.close_database()).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
