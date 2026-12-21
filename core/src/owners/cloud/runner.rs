@@ -273,29 +273,34 @@ async fn send_pass(
     crate::task::spawn_blocking_on(&executor, Some(counted.launch()), move || -> Result<_, DbError> {
       let mut progress = blocked;
       let mut retry = false;
+      let mut failure = None;
       for record in valid {
         let mut matching = results.iter().filter(|result| result.key == record.key && result.version == record.version);
         let Some(result) = matching.next() else { retry = true; continue; };
         if matching.next().is_some() { retry = true; continue; }
-        match &result.status {
-            CloudSendStatus::Saved { system_fields } => { db.confirm_cloud_send(&scope, &record, system_fields.as_deref())?; progress = true; }
-            CloudSendStatus::Failed { .. } => {
-                db.block_cloud_send(&scope, &record, CloudIssueCause::Rejected)?;
-                progress = true;
+        let applied = (|| -> Result<(), DbError> {
+            match &result.status {
+                CloudSendStatus::Saved { system_fields } => { db.confirm_cloud_send(&scope, &record, system_fields.as_deref())?; progress = true; }
+                CloudSendStatus::Failed { .. } => {
+                    db.block_cloud_send(&scope, &record, CloudIssueCause::Rejected)?;
+                    progress = true;
+                }
+                CloudSendStatus::Retryable { .. } => retry = true,
+                CloudSendStatus::Conflict { record: incoming } if incoming.key != record.key => retry = true,
+                CloudSendStatus::Conflict { record: incoming } => {
+                    let body = crate::cloud::decode(&incoming.key, &incoming.payload).map_err(|_| DbError::Invalid { detail: "invalid cloud record".into() })?;
+                    db.land_local_cloud(&scope, vec![(body, incoming.system_fields.clone())], None)?;
+                    retry = true;
+                }
             }
-            CloudSendStatus::Retryable { .. } => retry = true,
-            CloudSendStatus::Conflict { record: incoming } => {
-                if incoming.key != record.key { retry = true; continue; }
-                let body = crate::cloud::decode(&incoming.key, &incoming.payload).map_err(|_| DbError::Invalid { detail: "invalid cloud record".into() })?;
-                db.land_local_cloud(&scope, vec![(body, incoming.system_fields.clone())], None)?;
-                retry = true;
-            }
-        }
+            Ok(())
+        })();
+        if let Err(error) = applied { failure.get_or_insert(error); }
       }
-      let issues = db.cloud_issues(&scope)?;
-      Ok((replay_full || (full && progress), retry, issues))
-    }).await.map_err(|error| DbError::Runtime { detail: error.to_string() })?.map(|(more, retry, issues)| {
+      let issues = db.cloud_issues(&scope).map_err(|error| failure.take().unwrap_or_else(|| error.into()))?;
+      Ok((replay_full || (full && progress), retry, issues, failure))
+    }).await.map_err(|error| DbError::Runtime { detail: error.to_string() })?.and_then(|(more, retry, issues, failure)| {
         back.reply(EpochStamp::Control, CloudInput::Issues { generation, issues });
-        (more, retry)
+        failure.map_or(Ok((more, retry)), Err)
     })
 }

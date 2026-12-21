@@ -18,7 +18,7 @@ struct RecordingCloudPort {
     release: tokio::sync::Notify,
     release_unobserve: tokio::sync::Notify,
     signals: Mutex<Option<Arc<CloudSignals>>>,
-    conflict: std::sync::Mutex<Option<CloudInbound>>,
+    conflict: std::sync::Mutex<Vec<(String, CloudSendStatus)>>,
 }
 
 impl RecordingCloudPort {
@@ -57,12 +57,9 @@ impl CloudPort for RecordingCloudPort {
     async fn stop(&self, generation: u64) { self.calls.send(PortCall::Stop(generation)).unwrap(); }
 
     async fn send(&self, scope: CloudWireScope, records: Vec<CloudOutbound>) -> Result<Vec<CloudSendResult>, DbError> {
-        let conflict = self.conflict.lock().unwrap().take();
+        let scripted = std::mem::take(&mut *self.conflict.lock().unwrap());
         let results = records.iter().map(|record| {
-            let status = match conflict.as_ref().filter(|remote| remote.key == record.key) {
-                Some(remote) => CloudSendStatus::Conflict { record: remote.clone() },
-                None => CloudSendStatus::Saved { system_fields: None },
-            };
+            let status = scripted.iter().find(|(key, _)| *key == record.key).map_or(CloudSendStatus::Saved { system_fields: None }, |(_, status)| status.clone());
             CloudSendResult { key: record.key.clone(), version: record.version, status }
         }).collect();
         self.calls.send(PortCall::Send(scope, records)).unwrap();
@@ -331,7 +328,8 @@ async fn cloud_conflict_keeps_both_edits_and_retries_the_same_version() {
     };
     let key = crate::cloud::record_key("notes", &row.id);
     let tag = b"remote-system".to_vec();
-    *port.conflict.lock().unwrap() = Some(CloudInbound { key: key.clone(), payload: crate::cloud::encode(&remote).unwrap(), system_fields: Some(tag.clone()) });
+    let incoming = CloudInbound { key: key.clone(), payload: crate::cloud::encode(&remote).unwrap(), system_fields: Some(tag.clone()) };
+    *port.conflict.lock().unwrap() = vec![(key.clone(), CloudSendStatus::Conflict { record: incoming })];
 
     db.set_online(true).await.unwrap();
     let Some(PortCall::Start(scope, None)) = within(received.recv()).await else { panic!("cloud did not start") };
@@ -348,6 +346,53 @@ async fn cloud_conflict_keeps_both_edits_and_retries_the_same_version() {
     let merged = crate::cloud::decode(&key, &retried[0].payload).unwrap();
     assert_eq!((&merged.fields[0].data.value, merged.fields[0].data.stamp), (&serde_json::json!("right edit"), stamp));
     assert_eq!(merged.fields[1].data.value, "left edit");
+
+    port.release_unobserve.notify_one();
+    within(db.close_database()).await.unwrap();
+}
+
+#[tokio::test]
+async fn cloud_mixed_results_keep_independent_outcomes() {
+    use crate::ffi::{CloudIssue, CloudIssueCause, CloudRecordStatus as Status};
+    use crate::schema::{FieldSpec, ModelSpec, Storage};
+    use crate::test_wait::{settled, within};
+    use crate::value::ScalarKind;
+
+    let clock = crate::ffi::TestClock::new(0);
+    let model = ModelSpec { storage: Storage::Local, ..ModelSpec::new("notes", vec![FieldSpec::scalar("id", ScalarKind::Id), FieldSpec::scalar("text", ScalarKind::Str)]) };
+    let (calls, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let port = Arc::new(RecordingCloudPort { calls, hold_first: false.into(), release: Default::default(), release_unobserve: Default::default(), signals: Default::default(), conflict: Default::default() });
+    let db = Database::open_with_clock(Config { path: None }, crate::ffi::specs(serde_json::to_string(&[model]).unwrap()), OpenPorts {
+        cloud: Some(CloudConfig { backend: CloudBackend::CloudKit, application: CloudApplication::Standalone { namespace: "notes".into() }, port: port.clone(), initially_enabled: true }),
+        ..Default::default()
+    }, clock.clone()).await.unwrap();
+    assert_eq!(received.try_recv().unwrap(), PortCall::Observe);
+    let mut ids = Vec::new();
+    for text in ["conflicting", "saved", "rejected"] {
+        ids.push(db.create(db.session_epoch(), "notes".into(), serde_json::json!({"text": text}).to_string(), "{}".into()).await.unwrap().optimistic_value.unwrap().id);
+    }
+    let keys: Vec<String> = ids.iter().map(|id| crate::cloud::record_key("notes", id)).collect();
+    let incoming = CloudInbound { key: keys[0].clone(), payload: b"{".to_vec(), system_fields: Some(b"invalid".to_vec()) };
+    *port.conflict.lock().unwrap() = vec![(keys[0].clone(), CloudSendStatus::Conflict { record: incoming }), (keys[2].clone(), CloudSendStatus::Failed { detail: "refused".into() })];
+    let statuses = || async { let mut all = Vec::new(); for id in &ids { all.push(within(db.cloud_record_status("notes".into(), id.clone())).await.unwrap()); } all };
+    let refused = [CloudIssue { model: "notes".into(), row_id: ids[2].clone(), cause: CloudIssueCause::Rejected }];
+
+    db.set_online(true).await.unwrap();
+    let Some(PortCall::Start(scope, None)) = within(received.recv()).await else { panic!("cloud did not start") };
+    within(port.signals().fetched(CloudFetched { scope, records: Vec::new(), progress: None, initial_complete: true })).await.unwrap();
+    let Some(PortCall::Send(_, first)) = within(received.recv()).await else { panic!("cloud did not send") };
+    assert_eq!(first.iter().map(|record| &record.key).collect::<Vec<_>>(), keys.iter().collect::<Vec<_>>());
+    within(clock.await_armed(0)).await;
+    settled(&db, "the first send results", || true).await;
+    assert_eq!(statuses().await, [Status::Queued, Status::Synchronized, Status::Rejected]);
+    assert_eq!(db.cloud_status().issues, refused);
+
+    clock.advance(2_000);
+    let Some(PortCall::Send(_, retried)) = within(received.recv()).await else { panic!("cloud did not retry") };
+    assert_eq!(retried.iter().map(|record| (&record.key, record.version, &record.system_fields)).collect::<Vec<_>>(), [(&keys[0], first[0].version, &None)]);
+    settled(&db, "the retry result", || true).await;
+    assert_eq!(statuses().await, [Status::Synchronized, Status::Synchronized, Status::Rejected]);
+    assert_eq!(db.cloud_status().issues, refused);
 
     port.release_unobserve.notify_one();
     within(db.close_database()).await.unwrap();

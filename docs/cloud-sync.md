@@ -91,6 +91,8 @@ Use the phase for the overall state and activity for work such as an initial rea
 A configured database continues to emit status changes while disabled.
 TooLarge affects only the record whose serialized payload exceeds 900,000 bytes.
 Other records continue syncing. A newer version clears the issue and can be sent.
+If one cloud send result fails to apply, its record stays queued and the other send results still apply.
+This does not apply to fetched records.
 
 | Activity | Meaning |
 | --- | --- |

@@ -216,6 +216,7 @@ DBlayer.open(context, modelsJson = modelsJson, uploadNotification = notification
 
 Set `initiallyEnabled` to false when users opt in from app settings. The database saves later changes.
 See the [cloud sync guide](docs/cloud-sync.md) for the toggle, sync state, and record status.
+A cloud send result that fails to apply does not discard the other send results. Fetched records are not covered by this.
 
 Opening files, WAL and format checks runs on the library's worker pool.
 Open the database once at app start. A second `open` while it is open throws, whatever its parameters. Failed opens allow retry.
