@@ -197,12 +197,18 @@ impl SessionRunner {
 
 }
 
-/// The bodies of a new pair of an offline operation with its write receipt; `None` when the pair keeps its bytes.
+/// The bodies of a new pair of an offline operation or an upload step with its write receipt; `None` when the pair keeps its bytes.
 fn receipted_bodies(exchange: &Exchange, store: &Store, pending: &PendingCall) -> Result<Option<(String, Option<String>)>, SessionError> {
-    let Some(crate::transport::RequestOwner::Operation { seq }) = pending.owner else { return Ok(None) };
+    use crate::transport::RequestOwner;
+    let operation = match pending.owner {
+        Some(RequestOwner::Operation { seq }) => Some(seq),
+        Some(RequestOwner::Transfer { .. } | RequestOwner::Orphan { .. }) => None,
+        _ => return Ok(None),
+    };
     let failed = |detail: String| SessionError::Storage(detail);
     let mut body: Value = serde_json::from_str(pending.document.as_ref().unwrap_or(&pending.body)).map_err(|error| failed(error.to_string()))?;
     let inserted = exchange.receipted(&mut body, || {
+        let Some(seq) = operation else { return Ok(uuid::Uuid::new_v4().to_string()) };
         let id = store.read_disk(|connection| Ok(crate::store::operation::client_mutation_id(connection, seq)?)).map_err(|error| failed(error.to_string()))?;
         if id.is_empty() { return Err(failed(format!("the operation {seq} has no idempotency key"))); }
         Ok(id)

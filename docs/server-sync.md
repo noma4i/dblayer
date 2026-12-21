@@ -334,7 +334,9 @@ and `unknown` throws `DbError.Unconfirmed`. Neither error permits a new write.
 An eligible queued mutation carries a receipt too. Its id is the key stored with the operation when you queued it.
 The config in effect when the request is first prepared decides the receipt, so an offline write can receive one.
 A request that is already saved is never changed. If the key cannot be read, the write fails with a storage error and nothing is sent.
-Queries, sign-in, logout and upload steps send no receipt.
+Each eligible new GraphQL step of an upload, including a multipart abort, carries a receipt with its own new UUID.
+The final mutation of the upload keeps the key stored with its operation. Storage `PUT` requests carry no receipt.
+Queries, sign-in and logout send no receipt.
 
 ```swift
 do {
