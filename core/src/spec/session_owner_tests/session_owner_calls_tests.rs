@@ -542,3 +542,14 @@ fn sess_uid_transfer_waits_for_numbered_call() {
     let sent = twin.feed(committed());
     assert!(matches!(&sent[..], [RefEffect::HttpRequest { pending, .. }] if pending.request_id == 11 && pending.purpose == 1), "exactly one transfer request: {sent:?}");
 }
+
+#[test]
+fn sess_held_mutate_stale_epoch() {
+    let mut twin = held();
+    let pending = twin.pending();
+    let stale = Input::Mutate { author: 7, owner: None, req_id: 11, epoch: EPOCH - 1, path: OTP.into(), body: "{}".into(), purpose: 0 };
+    let effects = twin.feed(stale);
+    assert_eq!(effects, vec![answer(7, 11, permanent(Fail::NoSession))], "a stale epoch gets one permanent NoSession and no HTTP: {effects:?}");
+    let current = twin.feed(mutate(7, 11));
+    assert!(matches!(&current[..], [RefEffect::HttpRequest { pending: sent, .. }] if sent.request_id == pending.request_id && sent.sequence == pending.sequence), "the stored pair goes again once: {current:?}");
+}
