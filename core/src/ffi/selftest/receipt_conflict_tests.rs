@@ -293,6 +293,52 @@ async fn receipt_consent_repeats_the_original_key() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn receipt_consent_replaces_key_once() {
+    let (database, http) = answering(3, "unknown", None).await;
+    http.refreshed.set("server-b").unwrap();
+    let epoch = database.session_epoch();
+    let (values, args) = group("g");
+    let accepted = bound(database.create(epoch, "Group".into(), values, args)).await.unwrap();
+    let unconfirmed = bound(database.confirmed(accepted, false)).await;
+    assert!(matches!(unconfirmed, Err(DbError::Unconfirmed)), "{unconfirmed:?}");
+    bound(signalled(&http.fetched, "the config refresh after unknown", || http.configs.lock().unwrap().len() == 2)).await;
+    bound(crate::ffi::settled(&database)).await.unwrap();
+    let original = operations(&database).await.remove(0);
+    bound(database.send_again(epoch, original.seq, original.key.clone())).await.unwrap();
+
+    let stream = database.subscribe_values(epoch, ReadRequest::Operations);
+    bound(async {
+        loop {
+            match stream.pull_next().await {
+                Some(ReadValue::Operations { items, .. }) if items.iter().any(|item| item.status == OperationQueueStatus::Unconfirmed) => break,
+                Some(ReadValue::Operations { .. }) => {}
+                other => panic!("the operation queue ended: {other:?}"),
+            }
+        }
+    })
+    .await;
+    bound(stream.cancel()).await;
+    bound(crate::ffi::settled(&database)).await.unwrap();
+
+    let items = operations(&database).await;
+    assert_eq!(items.len(), 1, "{items:?}");
+    let item = &items[0];
+    let pairs = sent(&http);
+    let receipts: Vec<Value> = pairs.iter().map(|pair| pair["body"]["receipt"].clone()).collect();
+    let expected = [(&original.key, "server-a", false), (&original.key, "server-a", true), (&item.key, "server-b", false)].map(|(id, epoch, repeat)| json!({"id": id, "epoch": epoch, "repeat": repeat}));
+    assert_eq!(receipts, expected, "original key {}, key now {}", original.key, item.key);
+    assert_ne!(item.key, original.key);
+    assert_eq!((item.seq, &item.row_id, item.status), (original.seq, &original.row_id, OperationQueueStatus::Unconfirmed));
+    assert!(pairs.iter().all(|pair| pair["body"]["variables"] == pairs[0]["body"]["variables"]), "{pairs:?}");
+
+    let stale = bound(database.send_again(epoch, original.seq, original.key.clone())).await;
+    assert!(stale.is_err(), "{stale:?}");
+    bound(crate::ffi::settled(&database)).await.unwrap();
+    bound(database.close_database()).await.unwrap();
+    assert_eq!(sent(&http).len(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_held_config_refresh_holds_no_write_and_ends_with_close() {
     let (database, http) = answering(2, "unknown", None).await;
     let gate = Gate::new();
