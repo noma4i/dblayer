@@ -384,7 +384,7 @@ The final content mutation does not hold a file permit.
 | `error`                   | an `OperationFailure`: `kind`, `sessionCode`, `requestSize`, `requestLimit`, `message`, `extensions`, `responseLimit` and `reason`                                                                                                                                           |
 | `localUrl`                | the file URL of the file the transfer reads now, from the first frame of the row: the file of the caller during the call, then the copy of the library; `nil` without a file. Show the preview from it only                                                                  |
 
-An `unconfirmed` upload stays open and keeps its status across restarts. The 7-day cleanup does not remove it.
+An `unconfirmed` upload stays open and keeps its status across restarts. The 7-day cleanup does not remove it. Its `sentBytes` counts only what the server confirmed: 0 when the unknown answer arrives before any `PUT`, the confirmed parts of a multipart upload, and `totalBytes` once every part is confirmed, as with an unknown final mutation. A file below the multipart threshold is 1 part.
 
 An upload of a local record starts as `waiting` with `totalBytes` set from the file size and `sentBytes` and `progress` at zero. When the `create` is confirmed the real id replaces the local id in the upload variables and the status moves on through `preparing` or `queued` to `uploading`, `sending` and the end. If the `create` is refused the upload is discarded with the record. Every change of status, stage, bytes or reason reaches observers as a new row.
 
