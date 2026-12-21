@@ -1,0 +1,135 @@
+//! Write receipts: a conflict answered with `receipt: none` renumbers the same logical write, at most 3 times in a row.
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use serde_json::{json, Value};
+
+use super::rig_models::{plain_models, plain_operations};
+use super::rig_tests::{bound, Switchable, World};
+use crate::ffi::{Config, Database, DbError, EncryptedHttp, EncryptedSessionOperation, FetchPorts, OnlineSink, OpenDatabase, OpenOptions, OpenPorts, PlatformObserver, TestClock};
+use crate::transport::encrypted::tests::bootstrap_tests::reply_with;
+use crate::transport::encrypted::tests::fake_server_tests::{decrypt_request, seal_response};
+
+const WRITE: &str = "UnregisterDevice";
+
+struct Online;
+impl PlatformObserver for Online {
+    fn start(&self, sink: Arc<OnlineSink>) { sink.set_online(true); }
+    fn stop(&self) {}
+}
+
+/// Announces receipts at bootstrap and refuses the first `conflicts` pairs of the write with a cursor 2 ahead of the pair.
+struct ConflictHttp {
+    world: Arc<World>,
+    conflicts: AtomicUsize,
+    sent: Mutex<Vec<Value>>,
+}
+
+#[async_trait::async_trait]
+impl EncryptedHttp for ConflictHttp {
+    fn app_headers(&self) -> std::collections::HashMap<String, String> { Default::default() }
+    fn rotate_connections(&self) {}
+
+    async fn send(&self, request: crate::transport::HttpRequest) -> crate::transport::RawOutcome {
+        if request.author == crate::transport::Author::Bootstrap {
+            let answer = reply_with(&decrypt_request(&request.body).unwrap(), |response| {
+                response["body"]["writeReceipts"] = json!(1);
+                response["body"]["epoch"] = json!("server-a");
+            });
+            return crate::transport::RawOutcome::response(answer.status, answer.body);
+        }
+        if request.operation != WRITE {
+            return EncryptedHttp::send(self.world.as_ref(), request).await;
+        }
+        let envelope = decrypt_request(&request.body).unwrap();
+        self.sent.lock().unwrap().push(envelope.clone());
+        let sequence = envelope["sequence"].as_i64().unwrap();
+        let conflict = self.conflicts.try_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1)).is_ok();
+        let answer = if conflict {
+            seal_response(&envelope, None, json!({"error": "SEQUENCE_CONFLICT", "serverSequence": sequence + 2, "receipt": "none"}))
+        } else {
+            seal_response(&envelope, Some(sequence), json!({"data": {"unregisterDevice": {"ok": true}}}))
+        };
+        crate::transport::RawOutcome::response(200, answer)
+    }
+}
+
+async fn signed_in(conflicts: usize) -> (Arc<Database>, Arc<ConflictHttp>) {
+    let world = World::new("server", "A", true);
+    let http = Arc::new(ConflictHttp { world: world.clone(), conflicts: conflicts.into(), sent: Default::default() });
+    let mut config = crate::transport::encrypted::tests::protocol_tests::config();
+    config.endpoints.session_operations.insert("login_link".into(), EncryptedSessionOperation { path: "/api/auth/login_link".into(), class: crate::transport::EncryptedOperationClass::Authenticated });
+    let clock = TestClock::new(1_000_000);
+    let fetch = FetchPorts { http: http.clone(), retries: None, observers: Some(Arc::new(Online)) };
+    bound(crate::ffi::fetch_server_config_with_clock(config.clone(), crate::transport::AppPlatform::Ios, "3.8.0".into(), None, fetch, clock.clone())).await.unwrap();
+    let ports = OpenPorts { partial_operations: true, transport: Some(Switchable::new(Some(world), false)), encrypted: Some(config), credentials: Some(Arc::new(crate::ffi::tests::session_guards_tests::WatchedHeld::default())), http: Some(http.clone()), endpoint: Some(crate::ffi::FAKE_ENDPOINT.into()), ..Default::default() };
+    let opener = OpenDatabase::new();
+    let database = bound(opener.open_with_clock(Config { path: None }, crate::ffi::specs(plain_models()), ports, clock, OpenOptions::default(), None)).await.unwrap();
+    bound(database.register_operations(plain_operations())).await.unwrap();
+    bound(database.set_online(true)).await.unwrap();
+    bound(database.session_call("login_link".into(), json!({"account": "A"}).to_string())).await.unwrap();
+    (database, http)
+}
+
+async fn write(database: &Database) -> Result<String, DbError> {
+    bound(database.run(database.session_epoch(), WRITE.into(), "{}".into())).await
+}
+
+fn sent(http: &ConflictHttp) -> Vec<Value> { http.sent.lock().unwrap().clone() }
+
+fn receipt_id(envelope: &Value) -> String {
+    let id = envelope["body"]["receipt"]["id"].as_str().unwrap_or_else(|| panic!("the write carries no receipt: {}", envelope["body"]));
+    assert_eq!(uuid::Uuid::parse_str(id).map(|uuid| uuid.get_version_num()), Ok(4), "{id}");
+    id.into()
+}
+
+/// The next pair of the same write: number after the server cursor, new wire identity, same receipt id, epoch and body.
+fn assert_renumbered(before: &Value, after: &Value) {
+    assert_eq!(after["sequence"].as_i64(), before["sequence"].as_i64().map(|sequence| sequence + 3));
+    assert_ne!(after["requestId"], before["requestId"]);
+    let mut expected = before["body"].clone();
+    expected["receipt"]["repeat"] = json!(true);
+    assert_eq!(after["body"], expected);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conflict_without_a_receipt_renumbers_the_same_write() {
+    let (database, http) = signed_in(1).await;
+    let first = write(&database).await;
+    assert!(first.is_ok(), "{first:?}");
+    let pairs = sent(&http);
+    assert_eq!(pairs.len(), 2);
+    let id = receipt_id(&pairs[0]);
+    assert_eq!(pairs[0]["body"]["receipt"], json!({"id": id, "epoch": "server-a", "repeat": false}));
+    assert_renumbered(&pairs[0], &pairs[1]);
+
+    let next = write(&database).await;
+    assert!(next.is_ok(), "{next:?}");
+    let pairs = sent(&http);
+    assert_eq!(pairs.len(), 3);
+    assert_eq!(pairs[2]["sequence"].as_i64(), pairs[1]["sequence"].as_i64().map(|sequence| sequence + 1));
+    let next_id = receipt_id(&pairs[2]);
+    assert_ne!(next_id, id);
+    assert_eq!(pairs[2]["body"]["receipt"], json!({"id": next_id, "epoch": "server-a", "repeat": false}));
+    bound(database.close_database()).await.unwrap();
+    assert_eq!(sent(&http).len(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_fourth_conflict_in_a_row_stops_the_writes() {
+    let (database, http) = signed_in(usize::MAX).await;
+    let stopped = write(&database).await;
+    assert!(stopped.is_err(), "{stopped:?}");
+    let pairs = sent(&http);
+    assert_eq!(pairs.len(), 4, "the write and 3 renumberings: {stopped:?}");
+    let id = receipt_id(&pairs[0]);
+    assert_eq!(pairs[0]["body"]["receipt"], json!({"id": id, "epoch": "server-a", "repeat": false}));
+    assert_renumbered(&pairs[0], &pairs[1]);
+    for step in pairs[1..].windows(2) { assert_renumbered(&step[0], &step[1]); }
+
+    let refused = write(&database).await;
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(sent(&http).len(), 4);
+    bound(database.close_database()).await.unwrap();
+    assert_eq!(sent(&http).len(), 4);
+}
