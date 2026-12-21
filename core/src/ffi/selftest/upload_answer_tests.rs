@@ -205,32 +205,28 @@ pub(super) async fn open_operations(database: &Database) -> Vec<OperationInfo> {
     items
 }
 
-/// The user consents to 1 repeat of the reopened unconfirmed write `action`; the server gives `answers` to its next pairs and the queue empties.
-pub(super) async fn consent_reopened(stand: &Stand, database: &Database, action: &str, final_operation: &str, answers: &[String]) {
-    let epoch = database.session_epoch();
-    let items = open_operations(database).await;
-    let named: Vec<&OperationInfo> = items.iter().filter(|item| item.action == action).collect();
-    assert_eq!(named.len(), 1, "1 entry of {action}: {items:?}");
-    let item = named[0];
-    assert_eq!(item.status, OperationQueueStatus::Unconfirmed, "{items:?}");
-    for answer in answers { stand.script.data(final_operation, answer); }
-
-    let accepted = bound(database.send_again(epoch, item.seq, item.key.clone())).await;
+/// The user consents to 1 repeat of the reopened unconfirmed write `action`; returns its entry.
+async fn consented(database: &Database, action: &str) -> OperationInfo {
+    let mut items = open_operations(database).await;
+    items.retain(|item| item.action == action);
+    assert!(items.len() == 1 && items[0].status == OperationQueueStatus::Unconfirmed, "1 unconfirmed entry of {action}: {items:?}");
+    let item = items.remove(0);
+    let accepted = bound(database.send_again(database.session_epoch(), item.seq, item.key.clone())).await;
     assert!(accepted.is_ok(), "send_again of {action} after reopen: {accepted:?}");
+    item
+}
 
-    let stream = database.subscribe_values(epoch, ReadRequest::Operations);
-    bound(async {
-        loop {
-            match stream.pull_next().await {
-                Some(ReadValue::Operations { items, .. }) if items.is_empty() => break,
-                Some(ReadValue::Operations { .. }) => {}
-                other => panic!("the operation queue ended: {other:?}"),
-            }
-        }
-    })
-    .await;
-    bound(stream.cancel()).await;
+/// Waits until the queue is empty and the database is settled.
+async fn drained(database: &Database) {
+    bound(super::crash_image_support::drained(database)).await;
     bound(crate::ffi::settled(database)).await.unwrap();
+}
+
+/// The consent on the reopened write `action`: the server gives `answers` to its next pairs and the queue empties.
+pub(super) async fn consent_reopened(stand: &Stand, database: &Database, action: &str, final_operation: &str, answers: &[String]) {
+    for answer in answers { stand.script.data(final_operation, answer); }
+    let item = consented(database, action).await;
+    drained(database).await;
     let (receipts, key) = (stand.script.receipts(final_operation), json!(item.key));
     let pair = |id: &Value, repeat: bool| json!({"id": id, "epoch": "server-a", "repeat": repeat});
     let mut expected = vec![pair(&key, false), pair(&key, true)];
@@ -239,33 +235,51 @@ pub(super) async fn consent_reopened(stand: &Stand, database: &Database, action:
 }
 
 /// The consent of the user repeats the final write of a single upload after a restart, without sending its file again.
+/// When the answer of that repeat is lost with the process, the next start sends the saved pair, without a second consent.
 #[tokio::test(flavor = "multi_thread")]
 async fn receipt_file_consent_single() {
-    let (stand, clock) = super::crash_image_support::timed_stand();
-    announce_receipts(clock.clone()).await;
-    let directory = tempfile::tempdir().unwrap();
-    let live = directory.path().join("live.sqlite");
-    let source = directory.path().join("photo.jpg");
-    std::fs::write(&source, b"image").unwrap();
-    let database = stand.open_with(Some(&live), &[CREATE_MOMENT], Some(clock.clone())).await;
-    let blob = stand.script.hold("CreateBlob", BLOB);
+    for lost in [false, true] {
+        let (stand, clock) = super::crash_image_support::timed_stand();
+        announce_receipts(clock.clone()).await;
+        let directory = tempfile::tempdir().unwrap();
+        let live = directory.path().join("live.sqlite");
+        let source = directory.path().join("photo.jpg");
+        std::fs::write(&source, b"image").unwrap();
+        let database = stand.open_with(Some(&live), &[CREATE_MOMENT], Some(clock.clone())).await;
+        let blob = stand.script.hold("CreateBlob", BLOB);
 
-    let sent = bound(database.send(clip("Moment", r#"{"text":"group"}"#, "upload_clip", &source, database.session_epoch()))).await.unwrap();
-    blob.entered().await;
-    let sequence = last_sequence(&stand, "CreateBlob");
-    stand.script.enqueue("CreateMoment", unknown_answer(sequence));
-    blob.release();
-    let outcome = bound(database.confirmed(sent, false)).await;
-    assert!(matches!(outcome, Err(DbError::Unconfirmed)), "{outcome:?}");
-    bound(crate::ffi::settled(&database)).await.unwrap();
-    bound(database.close_database()).await.unwrap();
+        let sent = bound(database.send(clip("Moment", r#"{"text":"group"}"#, "upload_clip", &source, database.session_epoch()))).await.unwrap();
+        blob.entered().await;
+        let sequence = last_sequence(&stand, "CreateBlob");
+        stand.script.enqueue("CreateMoment", unknown_answer(sequence));
+        blob.release();
+        let outcome = bound(database.confirmed(sent, false)).await;
+        assert!(matches!(outcome, Err(DbError::Unconfirmed)), "{outcome:?}");
+        bound(crate::ffi::settled(&database)).await.unwrap();
+        bound(database.close_database()).await.unwrap();
 
-    let reopened = stand.open_ordered(Some(&live), &[CREATE_MOMENT], Some(clock), OpenOrder::RegisterFirst).await;
-    bound(crate::ffi::settled(&reopened)).await.unwrap();
-    consent_reopened(&stand, &reopened, "upload_clip", "CreateMoment", &[json!({"receipt": "done", "serverSequence": sequence + 2, "receiptIds": ["m77"]}).to_string()]).await;
+        let mut reopened = stand.open_ordered(Some(&live), &[CREATE_MOMENT], Some(clock.clone()), OpenOrder::RegisterFirst).await;
+        bound(crate::ffi::settled(&reopened)).await.unwrap();
+        let done = json!({"receipt": "done", "serverSequence": sequence + 2, "receiptIds": ["m77"]}).to_string();
+        if lost {
+            let held = stand.script.hold("CreateMoment", &done);
+            let item = consented(&reopened, "upload_clip").await;
+            held.entered().await;
+            reopened.close_now();
+            held.release();
+            reopened = stand.open_ordered(Some(&live), &[CREATE_MOMENT], Some(clock), OpenOrder::RegisterFirst).await;
+            drained(&reopened).await;
+            let pairs = stand.script.operation_pairs("CreateMoment");
+            assert!(pairs.len() == 3 && pairs[1] == pairs[2] && pairs[1].1 == Some(sequence + 2), "the replay carries the saved pair: {pairs:?}");
+            let expected = [false, true, true].map(|repeat| json!({"id": item.key, "epoch": "server-a", "repeat": repeat}));
+            assert_eq!(stand.script.receipts("CreateMoment"), expected);
+        } else {
+            consent_reopened(&stand, &reopened, "upload_clip", "CreateMoment", &[done]).await;
+        }
 
-    assert_eq!((stand.script.count("CreateBlob"), stand.puts.seen.lock().unwrap().len(), stand.script.count("CreateMoment")), (1, 1, 2), "{:?}", stand.script.names());
-    bound(reopened.close_database()).await.unwrap();
+        assert_eq!((stand.script.count("CreateBlob"), stand.puts.seen.lock().unwrap().len(), stand.script.count("CreateMoment")), (1, 1, 2 + usize::from(lost)), "{:?}", stand.script.names());
+        bound(reopened.close_database()).await.unwrap();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
