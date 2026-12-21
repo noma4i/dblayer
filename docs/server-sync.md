@@ -344,6 +344,18 @@ Later writes need not wait for the refresh.
 At most one such refresh is in flight, and closing the database cancels it.
 An unconfirmed entry of the queue lists in `OperationInfo.arguments` the parameters its action declares and the stored write holds.
 An omitted optional parameter is absent, and the receiver id is `rowId`, not a parameter. Other entries list none.
+`OperationInfo.repeatRowIds` lists the rows that your consent to repeat an unconfirmed final write covers.
+For a write without an upload and for a single upload it holds `rowId`. For a batch it holds the rows of the members of the shared mutation, in their order.
+Only a write that was sent with a receipt lists them. Every other entry lists none, an upload step or a member that waits for the shared mutation included.
+
+```swift
+let rows = entry.repeatRowIds  // entry is an OperationInfo of `operations()`
+```
+
+```kotlin
+val rows = entry.repeatRowIds  // entry is an OperationInfo of `operations()`
+```
+
 An eligible queued mutation carries a receipt too. Its id is the key stored with the operation when you queued it.
 The config in effect when the request is first prepared decides the receipt, so an offline write can receive one.
 A request that is already saved is never changed. If the key cannot be read, the write fails with a storage error and nothing is sent.

@@ -30,7 +30,7 @@ impl Snapshots for DbSnapshots {
     fn read(&self, view: &View, revision: i64, after: i64, mode: ReadMode) -> Result<(ReadVersion, ReadData), String> {
         let from = match mode { ReadMode::Snapshot { from_revision, from_position } | ReadMode::Changes { from_revision, from_position, .. } => (from_revision, from_position) };
         if view.kind == Kind::Operations {
-            let (version, operations, transfers, mut arguments) = self.db.read_queue(revision, from, view).map_err(|error| error.to_string())?;
+            let (version, operations, transfers, mut arguments, mut repeats) = self.db.read_queue(revision, from, view).map_err(|error| error.to_string())?;
             let mut items: Vec<crate::ffi::OperationInfo> = crate::owners::write::operation_queue::queue_of(&operations)?.into_iter().map(Into::into).collect();
             let at: std::collections::HashMap<i64, usize> = items.iter().enumerate().map(|(index, item)| (item.seq, index)).collect();
             for transfer in transfers {
@@ -51,6 +51,7 @@ impl Snapshots for DbSnapshots {
             for (seq, index) in at {
                 let item = &mut items[index];
                 if item.status != crate::ffi::OperationQueueStatus::Unconfirmed { continue; }
+                if let Some(members) = repeats.remove(&seq) { item.repeat_row_ids = members.unwrap_or_else(|| vec![item.row_id.clone()]); }
                 let Some(fields) = arguments.remove(&seq) else { continue };
                 item.arguments = fields.iter().map(|(key, value)| crate::ffi::CellEntry { key: key.clone(), value: crate::ffi::wire::free_cell(value) }).collect();
             }

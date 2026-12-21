@@ -2,7 +2,7 @@ use super::*;
 use crate::ffi::{OperationInfo, OperationQueueStatus};
 
 fn info(seq: i64, status: OperationQueueStatus) -> OperationInfo {
-    OperationInfo { seq, model: "Moment".into(), row_id: "r".into(), action: "update".into(), status, attempts: 0, error: None, created_at: 1, blocked_by: None, upload: None, key: format!("op-{seq}"), arguments: Vec::new() }
+    OperationInfo { seq, model: "Moment".into(), row_id: "r".into(), action: "update".into(), status, attempts: 0, error: None, created_at: 1, blocked_by: None, upload: None, key: format!("op-{seq}"), arguments: Vec::new(), repeat_row_ids: Vec::new() }
 }
 
 fn queue_view() -> d::View {

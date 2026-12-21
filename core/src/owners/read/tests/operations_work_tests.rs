@@ -39,7 +39,7 @@ fn queue_work(n: usize, m: usize) -> (usize, usize) {
     SQL.with(|count| count.set(0));
     take_comparisons();
     db.lock().connection.trace_v2(rusqlite::trace::TraceEventCodes::SQLITE_TRACE_STMT, Some(count_sql));
-    let (_, operations, transfers, _) = db.read_queue(0, (0, 0), &crate::store::fixtures::operations_view()).unwrap();
+    let (_, operations, transfers, _, _) = db.read_queue(0, (0, 0), &crate::store::fixtures::operations_view()).unwrap();
     assert_eq!((operations.len(), transfers.len()), (n, m));
     queue_of(&operations).unwrap();
     db.lock().connection.trace_v2(rusqlite::trace::TraceEventCodes::empty(), None);

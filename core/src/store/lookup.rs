@@ -218,8 +218,25 @@ impl Store {
         Ok(found)
     }
 
-    /// The open operations, the active transfers and the parameters of the unconfirmed operations in one snapshot not older than `floor`. A transfer is addressed by its key and linked to its operation by identity: its row may not exist.
-    pub(crate) fn read_queue(&self, floor: i64, from: (i64, u64), view: &crate::owners::read::deliveries::View) -> Result<(crate::owners::read::deliveries::ReadVersion, Vec<crate::owners::write::operation_status::Operation>, Vec<ActiveTransfer>, HashMap<i64, Map<String, Value>>), CoreError> {
+    /// The rows that consent repeats for each stored unconfirmed operation with a frozen receipt, by `seq`, read in one statement. `None` names the receiver, a joint action names the rows of its members in order.
+    fn repeat_rows(connection: &rusqlite::Connection, operations: &[crate::owners::write::operation_status::Operation]) -> Result<HashMap<i64, Option<Vec<String>>>, CoreError> {
+        use crate::owners::write::operation_status::OperationStatus;
+        let unconfirmed: Vec<i64> = operations.iter().filter(|operation| operation.status == OperationStatus::Unconfirmed).map(|operation| operation.id.0).collect();
+        let mut found: HashMap<i64, Option<Vec<String>>> = HashMap::new();
+        if unconfirmed.is_empty() {
+            return Ok(found);
+        }
+        let mut statement = connection.prepare_cached(include_str!("sql/operation/repeat_rows.sql"))?;
+        for row in statement.query_map([serde_json::json!(unconfirmed).to_string()], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, bool>(1)?, row.get::<_, Option<String>>(2)?)))? {
+            let (seq, joint, row_id) = row?;
+            let members = found.entry(seq).or_insert_with(|| joint.then(Vec::new));
+            if let (Some(members), Some(row_id)) = (members.as_mut(), row_id) { members.push(row_id); }
+        }
+        Ok(found)
+    }
+
+    /// The open operations, the active transfers, the parameters of the unconfirmed operations and the rows consent repeats in one snapshot not older than `floor`. A transfer is addressed by its key and linked to its operation by identity: its row may not exist.
+    pub(crate) fn read_queue(&self, floor: i64, from: (i64, u64), view: &crate::owners::read::deliveries::View) -> Result<(crate::owners::read::deliveries::ReadVersion, Vec<crate::owners::write::operation_status::Operation>, Vec<ActiveTransfer>, HashMap<i64, Map<String, Value>>, HashMap<i64, Option<Vec<String>>>), CoreError> {
         let models: Vec<String> = self.read_models(&[], |reader| {
             let mut statement = reader.connection().prepare_cached("SELECT DISTINCT model FROM sync_upload WHERE transfer_id IS NOT NULL")?;
             let found = statement.query_map([], |row| row.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -260,6 +277,8 @@ impl Store {
                     transfers.push(ActiveTransfer { model: model.into(), row_id: row_id.into(), action: action.into(), transfer_id, op_id, info: None, restore_error: Some(transfer.error.clone()) });
                 }
             }
+            // Consent reads the stored status: the status an upload gives below is for display.
+            let repeats = Self::repeat_rows(connection, &operations)?;
             // An operation whose upload is unconfirmed is unconfirmed itself.
             let unconfirmed: std::collections::HashSet<i64> = transfers.iter().filter(|transfer| transfer.info.as_ref().is_some_and(|info| info.status == crate::owners::write::upload::UploadStatus::Unconfirmed)).filter_map(|transfer| transfer.op_id).collect();
             for operation in operations.iter_mut().filter(|operation| unconfirmed.contains(&operation.id.0)) {
@@ -267,7 +286,7 @@ impl Store {
                 operation.error = None;
             }
             let arguments = self.unconfirmed_arguments(connection, &operations)?;
-            Ok((version, operations, transfers, arguments))
+            Ok((version, operations, transfers, arguments, repeats))
         })
     }
 
