@@ -356,3 +356,76 @@ async fn projected_entity_shares_a_pending_node_load_after_the_first_reader_leav
         db.close_now();
     }
 }
+
+struct ReceiptHttp {
+    world: Arc<super::rig_tests::World>,
+    creates: Mutex<Vec<serde_json::Value>>,
+}
+
+#[async_trait::async_trait]
+impl crate::ffi::EncryptedHttp for ReceiptHttp {
+    fn app_headers(&self) -> std::collections::HashMap<String, String> { Default::default() }
+    fn rotate_connections(&self) {}
+
+    async fn send(&self, request: crate::transport::HttpRequest) -> crate::transport::RawOutcome {
+        let envelope = crate::transport::encrypted::tests::fake_server_tests::decrypt_request(&request.body).unwrap();
+        if request.author == crate::transport::Author::Bootstrap {
+            let answer = crate::transport::encrypted::tests::bootstrap_tests::reply_with(&envelope, |response| {
+                response["body"]["writeReceipts"] = json!(1);
+                response["body"]["epoch"] = json!("server-a");
+            });
+            return crate::transport::RawOutcome::response(answer.status, answer.body);
+        }
+        if envelope["body"]["operationName"] == "CreateGroup" {
+            self.creates.lock().unwrap().push(envelope["body"].clone());
+        }
+        crate::ffi::EncryptedHttp::send(self.world.as_ref(), request).await
+    }
+}
+
+/// A create queued before the server announced write receipts carries the receipt of the announcement when it is first sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn receipt_for_offline_outbox_create_follows_the_config_announced_before_the_send() {
+    use super::rig_models::{plain_models, plain_operations};
+    use super::rig_tests::{Switchable, World};
+    use crate::ffi::{Config, EncryptedSessionOperation, FetchPorts, OnlineSink, OpenDatabase, OpenOptions, OpenPorts, PlatformObserver, TestClock};
+    struct Online;
+    impl PlatformObserver for Online {
+        fn start(&self, sink: Arc<OnlineSink>) { sink.set_online(true); }
+        fn stop(&self) {}
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("receipts.sqlite").to_string_lossy().into_owned();
+    let world = World::new("server", "A", true);
+    let http = Arc::new(ReceiptHttp { world: world.clone(), creates: Default::default() });
+    let mut config = crate::transport::encrypted::tests::protocol_tests::config();
+    config.endpoints.session_operations.insert("login_link".into(), EncryptedSessionOperation { path: "/api/auth/login_link".into(), class: crate::transport::EncryptedOperationClass::Authenticated });
+    let clock = TestClock::new(1_000_000);
+    let ports = OpenPorts { partial_operations: true, transport: Some(Switchable::new(Some(world.clone()), false)), encrypted: Some(config.clone()), credentials: Some(Arc::new(crate::ffi::tests::session_guards_tests::WatchedHeld::default())), http: Some(http.clone()), endpoint: Some(crate::ffi::FAKE_ENDPOINT.into()), ..Default::default() };
+    let opener = OpenDatabase::new();
+    let database = bound(opener.open_with_clock(Config { path: Some(path) }, crate::ffi::specs(plain_models()), ports, clock.clone(), OpenOptions::default(), None)).await.unwrap();
+    bound(database.register_operations(plain_operations())).await.unwrap();
+    bound(database.set_online(true)).await.unwrap();
+    bound(database.session_call("login_link".into(), json!({"account": "A"}).to_string())).await.unwrap();
+    bound(database.set_online(false)).await.unwrap();
+    bound(crate::ffi::settled(&database)).await.unwrap();
+
+    let (values, args) = group("g");
+    let accepted = bound(database.create(database.session_epoch(), "Group".into(), values, args)).await.unwrap();
+    bound(crate::ffi::settled(&database)).await.unwrap();
+    let queued = crate::ffi::tests::queue_view_tests::queued(&database);
+    let operation = queued.iter().find(|held| Some(held.id.0) == accepted.operation).expect("the accepted create is in the queue");
+    let id = operation.client_mutation_id.clone();
+    assert!(!id.is_empty());
+    assert!(http.creates.lock().unwrap().is_empty(), "the create went out without the network");
+
+    let fetch = crate::ffi::fetch_server_config_with_clock(config, crate::transport::AppPlatform::Ios, "3.8.0".into(), None, FetchPorts { http: http.clone(), retries: None, observers: Some(Arc::new(Online)) }, clock);
+    bound(fetch).await.unwrap();
+    bound(database.set_online(true)).await.unwrap();
+    bound(database.confirmed(accepted, false)).await.expect("the queued create succeeds");
+
+    let sent = http.creates.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].get("receipt"), Some(&json!({"id": id, "epoch": "server-a", "repeat": false})), "the queued create was sent without its receipt");
+    bound(database.close_database()).await.unwrap();
+}
