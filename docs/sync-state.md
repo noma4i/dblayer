@@ -238,3 +238,5 @@ When a mutation reloads watched lists, its result reports all failed reloads and
 ## Uploads
 
 A file upload is a pending operation of its record. While it runs, `record.sync.state` is `pending` or `sending`, and `record.uploads[action]` adds the stage, the sent bytes and the fraction. `retry(action)` and `discard(action)` work the same way. See [Files](files.md#uploads).
+
+When the server cannot say whether it ran the final write of an upload, `record.sync.state` and `record.uploads[action].status` are `unconfirmed`. The file and the queued write stay, the upload carries no failure, and nothing is sent again. `retry(action)` and `discard(action)` throw `InFlight`. Reading the receipt throws `Unconfirmed`.

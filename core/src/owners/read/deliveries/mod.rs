@@ -219,6 +219,7 @@ impl BlobStatus {
             Shown::Gone | Shown::Copying | Shown::WaitingSource => (0, None),
             Shown::Queued { progress } | Shown::Preparing { progress } | Shown::Uploading { progress } => (u64::from(*progress), None),
             Shown::Failed { error } => (0, Some(error.clone())),
+            Shown::Unconfirmed => (100, None),
         };
         let (status, stage) = shown.status().unwrap_or((crate::owners::write::upload::UploadStatus::Done, None));
         Self { status, stage, wait_reason: shown.wait_reason().and_then(|reason| crate::store::operation::enum_text(&reason)), progress, error, local_url: None, sent_bytes: 0, total_bytes: 0, attempts: 0, batch_progress: None, generation: None }

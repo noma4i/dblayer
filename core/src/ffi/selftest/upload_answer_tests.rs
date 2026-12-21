@@ -4,9 +4,9 @@ use serde_json::{json, Value};
 
 use super::rig_tests::bound;
 use super::upload_stand::{clip, plain, request, Answer, Stand, BLOB, CREATE_MOMENT, STEPS};
-use crate::ffi::wire::WireUploadStatus;
+use crate::ffi::wire::{WireSyncState, WireUploadStatus};
 use crate::ffi::tests::encrypted_tests::ThroughServer;
-use crate::ffi::{Config, Database, DbError, EncryptedConfig, EncryptedHttp, FetchPorts, OnlineSink, OpenPorts, PlatformObserver, TestClock};
+use crate::ffi::{Config, Database, DbError, EncryptedConfig, EncryptedHttp, FetchPorts, OnlineSink, OpenPorts, OperationQueueStatus, PlatformObserver, ReadRequest, ReadValue, TestClock};
 use crate::transport::encrypted::tests::bootstrap_tests::reply_with;
 use crate::transport::encrypted::tests::fake_server_tests::decrypt_request;
 use crate::transport::encrypted::tests::vectors_tests::{origin, pin, public_key_der_b64};
@@ -76,6 +76,20 @@ async fn receipt_upload_steps() {
     database.close_now();
 }
 
+/// The public queue and the row show the kept write as unconfirmed under its stored key.
+async fn assert_unconfirmed(database: &Database, operation: Option<i64>, key: &str, row_id: &str) {
+    let stream = database.subscribe_values(database.session_epoch(), ReadRequest::Operations);
+    let items = match bound(stream.pull_next()).await {
+        Some(ReadValue::Operations { items, .. }) => items,
+        other => panic!("the operation queue ended: {other:?}"),
+    };
+    bound(stream.cancel()).await;
+    let shown = items.iter().find(|item| Some(item.seq) == operation).expect("the operation is in the public queue");
+    assert_eq!((shown.key.as_str(), shown.status), (key, OperationQueueStatus::Unconfirmed));
+    let row = bound(database.peek_row(database.session_epoch(), "Moment".into(), row_id.into())).await.unwrap().expect("the optimistic row stays");
+    assert_eq!(row.sync.state, WireSyncState::Unconfirmed);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn receipt_unknown_queued_write_survives_restart() {
     let (stand, clock) = super::crash_image_support::timed_stand();
@@ -93,9 +107,10 @@ async fn receipt_unknown_queued_write_survives_restart() {
     let operation = sent.operation;
     let outcome = bound(database.confirmed(sent, true)).await;
     assert!(matches!(outcome, Err(DbError::Unconfirmed)), "{outcome:?}");
-    assert!(bound(database.peek_row(epoch, "Moment".into(), temporary.clone())).await.unwrap().is_some(), "the optimistic row stays");
     let retained = |database: &Database| crate::ffi::tests::queue_view_tests::queued(database).iter().any(|held| Some(held.id.0) == operation);
     assert!(retained(&database), "the operation stays in the queue");
+    let key = crate::ffi::tests::queue_view_tests::queued(&database).into_iter().find(|held| Some(held.id.0) == operation).expect("the operation has a stored key").client_mutation_id;
+    assert_unconfirmed(&database, operation, &key, &temporary).await;
     assert_eq!(stand.script.count("CreateMoment"), 1);
     bound(database.close_database()).await.unwrap();
 
@@ -107,9 +122,8 @@ async fn receipt_unknown_queued_write_survives_restart() {
     bound(reopened.register_operations(Value::Array(declared).to_string())).await.unwrap();
     crate::ffi::owners_drained(&reopened).await.unwrap();
 
-    let epoch = reopened.session_epoch();
-    assert!(bound(reopened.peek_row(epoch, "Moment".into(), temporary)).await.unwrap().is_some(), "the optimistic row survives the restart");
     assert!(retained(&reopened), "the operation survives the restart");
+    assert_unconfirmed(&reopened, operation, &key, &temporary).await;
     assert_eq!(stand.rig.server.seen().len(), requests, "the reopened database sends nothing");
     bound(reopened.close_database()).await.unwrap();
 }

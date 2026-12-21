@@ -268,7 +268,7 @@ impl Delivery {
             (Ok(None), Some(transfer)) => BlobStatus { wait_reason: None, ..transfer.clone() },
         };
         let blob = BlobStatus { generation: None, ..blob };
-        let blob = if matches!(blob.status, crate::owners::write::upload::UploadStatus::Done | crate::owners::write::upload::UploadStatus::Failed) && self.blob.is_some() { BlobStatus { progress: self.blob.as_ref().map_or(0, |last| last.progress), ..blob } } else { blob };
+        let blob = if matches!(blob.status, crate::owners::write::upload::UploadStatus::Done | crate::owners::write::upload::UploadStatus::Failed | crate::owners::write::upload::UploadStatus::Unconfirmed) && self.blob.is_some() { BlobStatus { progress: self.blob.as_ref().map_or(0, |last| last.progress), ..blob } } else { blob };
         if !self.sink_open() || self.blob.as_ref() == Some(&blob) {
             return;
         }

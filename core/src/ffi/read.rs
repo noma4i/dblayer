@@ -119,6 +119,7 @@ fn status_upload(blob: crate::owners::read::deliveries::BlobStatus) -> WireUploa
             UploadStatus::Sending => WireUploadStatus::Sending,
             UploadStatus::Done => WireUploadStatus::Done,
             UploadStatus::Failed => WireUploadStatus::Failed,
+            UploadStatus::Unconfirmed => WireUploadStatus::Unconfirmed,
         },
         stage: blob.stage.and_then(|stage| crate::store::operation::enum_text(&stage)).unwrap_or_default(),
         sent_bytes: blob.sent_bytes,

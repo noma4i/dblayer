@@ -97,9 +97,13 @@ fn read_uploads(connection: &Connection, model: &str, ids: &[String]) -> rusqlit
                     info.status = crate::owners::write::upload::UploadStatus::Failed;
                     info.error = Some(crate::owners::write::failure::parse(&row.get::<_, Option<String>>(18)?.unwrap_or_default()));
                 }
+                if outcome.as_deref() == Some("unconfirmed") {
+                    info.status = crate::owners::write::upload::UploadStatus::Unconfirmed;
+                    info.error = None;
+                }
                 let size = row.get::<_, Option<i64>>(10)?.map_or(Ok(0), |size| unsigned(size, 10))?;
                 info.copy_file = crate::owners::write::upload::TransferFile::of(size, crate::owners::write::transfer::file_id(unsigned(row.get(11)?, 11)?), row.get::<_, Option<String>>(15)?, info.status == crate::owners::write::upload::UploadStatus::Failed);
-                if let (None, Some(reason)) = (&info.error, row.get::<_, Option<String>>(13)?) {
+                if let (None, Some(reason), false) = (&info.error, row.get::<_, Option<String>>(13)?, info.status == crate::owners::write::upload::UploadStatus::Unconfirmed) {
                     info.error = Some(crate::value::sync::OperationFailure::new(crate::value::sync::FailureKind::Refused, reason));
                 }
                 info.sent_bytes = crate::owners::write::upload::bytes_sent(info.status, info.total_bytes, info.sent_bytes, size);

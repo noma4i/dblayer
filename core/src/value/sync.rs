@@ -202,6 +202,7 @@ impl SyncInfo {
                 upload.wait_reason = Some(WaitReason::CreateUnconfirmed);
             }
             match upload.status {
+                UploadStatus::Unconfirmed => SyncState::Unconfirmed,
                 UploadStatus::Failed => SyncState::Failed,
                 UploadStatus::Uploading | UploadStatus::Sending => SyncState::Sending,
                 UploadStatus::Waiting => SyncState::Pending,
@@ -211,6 +212,7 @@ impl SyncInfo {
         }).max_by_key(|state| rank(*state));
         let Some(shown) = shown.filter(|shown| rank(*shown) > rank(self.state)) else { return };
         self.state = shown;
+        if shown == SyncState::Unconfirmed { self.error = None; }
         if shown == SyncState::Failed && self.error.is_none() {
             self.error = self.uploads.values().find(|upload| upload.status == UploadStatus::Failed).and_then(|upload| upload.error.clone());
         }

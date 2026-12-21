@@ -146,13 +146,13 @@ scope.uploadStatus(staged).uploadStatus.collect { item -> if (item is TransferIt
 
 ```swift
 switch upload.status {
-case .waiting, .preparing, .queued, .uploading, .sending, .done, .failed: break
+case .waiting, .preparing, .queued, .uploading, .sending, .done, .failed, .unconfirmed: break
 }
 ```
 
 ```kotlin
 when (upload.status) {
-    UploadStatus.Waiting, UploadStatus.Preparing, UploadStatus.Queued, UploadStatus.Uploading, UploadStatus.Sending, UploadStatus.Done, UploadStatus.Failed -> Unit
+    UploadStatus.Waiting, UploadStatus.Preparing, UploadStatus.Queued, UploadStatus.Uploading, UploadStatus.Sending, UploadStatus.Done, UploadStatus.Failed, UploadStatus.Unconfirmed -> Unit
 }
 ```
 

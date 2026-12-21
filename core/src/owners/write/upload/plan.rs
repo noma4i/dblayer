@@ -38,7 +38,7 @@ pub fn part_range(total: u64, part_size: u64, number: u32) -> (u64, u64) {
 
 pub fn bytes_sent(status: super::state::UploadStatus, parts: u64, confirmed: u64, size: u64) -> u64 {
     match status {
-        super::state::UploadStatus::Sending | super::state::UploadStatus::Done => size,
+        super::state::UploadStatus::Sending | super::state::UploadStatus::Done | super::state::UploadStatus::Unconfirmed => size,
         _ if parts > 1 => (1..=confirmed).map(|number| part_range(size, super::config::UploadConfig::default().part_size, u32::try_from(number).unwrap_or(u32::MAX)).1).sum(),
         _ => 0,
     }

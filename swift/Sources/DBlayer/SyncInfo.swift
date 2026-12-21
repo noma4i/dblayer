@@ -33,7 +33,7 @@ public struct SyncInfo: Codable, Sendable, Equatable {
   }
 }
 
-@frozen public enum UploadStatus: String, Codable, Sendable { case waiting, preparing, queued, uploading, sending, done, failed }
+@frozen public enum UploadStatus: String, Codable, Sendable { case waiting, preparing, queued, uploading, sending, done, failed, unconfirmed }
 
 public struct UploadInfo: Codable, Sendable, Equatable {
   public let status: UploadStatus
@@ -81,6 +81,7 @@ extension UploadStatus {
     case .sending: self = .sending
     case .done: self = .done
     case .failed: self = .failed
+    case .unconfirmed: self = .unconfirmed
     }
   }
 }

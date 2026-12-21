@@ -12,6 +12,7 @@
 - Report settled receipted writes as `Unconfirmed` or `CompletedWithoutData` errors.
 - Expose the stored write key in OperationInfo.
 - Add the `unconfirmed` sync state and queue status.
+- Add the `unconfirmed` upload status.
 
 ### Changed
 
@@ -19,6 +20,7 @@
 
 ### Fixed
 
+- Keep a write with an unknown receipt instead of rolling it back.
 - Cancel a single upload with an unsent final mutation, also during rate limits.
 - Keep new batch positions when a member leaves during another file's copy.
 - Withdraw direct session calls cancelled while a rate limit delays them.

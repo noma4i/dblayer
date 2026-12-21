@@ -53,6 +53,7 @@ enum class UploadStatus {
     @SerialName("sending") Sending,
     @SerialName("done") Done,
     @SerialName("failed") Failed,
+    @SerialName("unconfirmed") Unconfirmed,
 }
 
 @Serializable

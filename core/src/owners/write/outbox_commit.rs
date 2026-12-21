@@ -329,24 +329,12 @@ impl OutboxState {
             }
             RejectReason::Storage(_) => self.storage_retry(op_id, fx),
             RejectReason::NoSession | RejectReason::Closed if stage == Stage::Submitting => self.submit_refused(op_id, reason, fx),
-            RejectReason::NoSession | RejectReason::Closed | RejectReason::Invalid(_) if !matches!(reason, RejectReason::Invalid(_)) || stage == Stage::MarkingUnconfirmed => {
-                if self.ops[&op_id].cancels == Some(op_id) {
-                    let following: Vec<OpId> = self.ops.values().filter(|other| other.op_id != op_id && other.cancels == Some(op_id) && other.stage != Stage::Done).map(|other| other.op_id).collect();
-                    for id in following {
-                        self.answer_waiters(id, &OutboxAnswer::Err(Fault::of_reject(reason.clone())), fx);
-                        self.finish(now, id, OutboxOutcome::Ended(end_cause(&reason)), false, fx);
-                    }
-                }
-                self.end_dependents(now, op_id, &reason, fx);
-                let transfer_ids = self.take_retry_uploads(op_id);
-                if !transfer_ids.is_empty() { self.retry_transfer_answer(transfer_ids, Err(Fault::of_reject(reason.clone())), fx); }
-                self.answer_waiters(op_id, &OutboxAnswer::Err(Fault::of_reject(reason.clone())), fx);
-                self.finish(now, op_id, OutboxOutcome::Ended(end_cause(&reason)), false, fx);
-            }
+            RejectReason::NoSession | RejectReason::Closed => self.end_rejected(now, op_id, reason, fx),
             RejectReason::Invalid(_) if stage == Stage::Landing && !self.rows_dropped(op_id) => self.without_rows(op_id, CommitKind::Land, fx),
             RejectReason::Invalid(_) if stage == Stage::RollingBack(Why::Rejected) && !self.rows_dropped(op_id) => self.without_rows(op_id, CommitKind::Rollback, fx),
             RejectReason::Invalid(ref detail) => match stage {
                 Stage::Submitting => self.submit_refused(op_id, reason, fx),
+                Stage::MarkingUnconfirmed => self.end_rejected(now, op_id, reason.clone(), fx),
                 Stage::MarkingRetry => {
                     let transfer_ids = self.take_retry_uploads(op_id);
                     self.revert_retry(op_id, !transfer_ids.is_empty());
@@ -382,6 +370,22 @@ impl OutboxState {
                 }
             },
         }
+    }
+
+    /// The batch can never commit: the operation, the ones that cancel with it and its dependents end with the cause.
+    fn end_rejected(&mut self, now: u64, op_id: OpId, reason: RejectReason, fx: &mut Effects<Outbox>) {
+        if self.ops[&op_id].cancels == Some(op_id) {
+            let following: Vec<OpId> = self.ops.values().filter(|other| other.op_id != op_id && other.cancels == Some(op_id) && other.stage != Stage::Done).map(|other| other.op_id).collect();
+            for id in following {
+                self.answer_waiters(id, &OutboxAnswer::Err(Fault::of_reject(reason.clone())), fx);
+                self.finish(now, id, OutboxOutcome::Ended(end_cause(&reason)), false, fx);
+            }
+        }
+        self.end_dependents(now, op_id, &reason, fx);
+        let transfer_ids = self.take_retry_uploads(op_id);
+        if !transfer_ids.is_empty() { self.retry_transfer_answer(transfer_ids, Err(Fault::of_reject(reason.clone())), fx); }
+        self.answer_waiters(op_id, &OutboxAnswer::Err(Fault::of_reject(reason.clone())), fx);
+        self.finish(now, op_id, OutboxOutcome::Ended(end_cause(&reason)), false, fx);
     }
 
     fn stale_families_of(operation: &QueuedOperation) -> Vec<(String, String)> {

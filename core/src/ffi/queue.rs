@@ -43,6 +43,7 @@ impl OperationInfo {
     pub(crate) fn of_transfer(transfer: crate::store::ActiveTransfer, shown: WireUpload) -> Self {
         let status = match shown.status {
             WireUploadStatus::Failed => OperationQueueStatus::Failed,
+            WireUploadStatus::Unconfirmed => OperationQueueStatus::Unconfirmed,
             WireUploadStatus::Waiting | WireUploadStatus::Preparing | WireUploadStatus::Queued => OperationQueueStatus::Pending,
             _ => OperationQueueStatus::Sending,
         };

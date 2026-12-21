@@ -59,6 +59,7 @@ pub enum WireUploadStatus {
     Sending,
     Done,
     Failed,
+    Unconfirmed,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -303,6 +304,7 @@ pub(crate) fn upload(info: &UploadInfo) -> WireUpload {
             UploadStatus::Sending => WireUploadStatus::Sending,
             UploadStatus::Done => WireUploadStatus::Done,
             UploadStatus::Failed => WireUploadStatus::Failed,
+            UploadStatus::Unconfirmed => WireUploadStatus::Unconfirmed,
         },
         stage: enum_text(&info.stage).unwrap_or_default(),
         sent_bytes: info.sent_bytes,
