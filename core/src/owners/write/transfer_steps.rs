@@ -397,7 +397,9 @@ impl TransferState {
     }
 
     pub(super) fn mutation_outcome(&mut self, now: crate::runtime::Time, id: TransferId, (outcome, row_never_created): (OutboxOutcome, bool), fx: &mut Fx) {
-        if !self.waits_for_discard(id) && !matches!(outcome, OutboxOutcome::Unconfirmed) { return; }
+        // A held pair answers a failed transfer too: a write that ran ends it.
+        let ran_without_data = matches!(outcome, OutboxOutcome::CompletedWithoutData { .. }) && matches!(self.stage_of(id), Some(TransferStage::PersistingFailure | TransferStage::Failed));
+        if !self.waits_for_discard(id) && !ran_without_data && !matches!(outcome, OutboxOutcome::Unconfirmed) { return; }
         if let Some(transfer) = self.transfers.get_mut(&id).filter(|transfer| !transfer.withdraw_waiters.is_empty()) {
             match outcome {
                 // D-496: a cancelled upload keeps its prepared file.
@@ -408,10 +410,10 @@ impl TransferState {
         }
         let waiting = self.transfers.get(&id).is_some_and(|transfer| !transfer.discard_waiters.is_empty() || !transfer.cancel_replies.is_empty());
         let failed_waiting = waiting && self.stage_of(id) == Some(TransferStage::Failed);
-        let next_single = (!matches!(outcome, OutboxOutcome::Ended(_)) && !(failed_waiting && !matches!(outcome, OutboxOutcome::Confirmed { .. } | OutboxOutcome::Discarded | OutboxOutcome::Unconfirmed))).then(|| self.group_entry(id)).flatten().filter(|group| self.phase_of(*group) == Some(BatchPhase::Singles));
+        let next_single = (!matches!(outcome, OutboxOutcome::Ended(_)) && !(failed_waiting && !matches!(outcome, OutboxOutcome::Confirmed { .. } | OutboxOutcome::Discarded | OutboxOutcome::Unconfirmed | OutboxOutcome::CompletedWithoutData { .. }))).then(|| self.group_entry(id)).flatten().filter(|group| self.phase_of(*group) == Some(BatchPhase::Singles));
         match outcome {
             OutboxOutcome::Unconfirmed => self.unconfirmed(id, fx),
-            OutboxOutcome::Confirmed { revision, result, row_id } => {
+            outcome @ (OutboxOutcome::Confirmed { .. } | OutboxOutcome::CompletedWithoutData { .. }) => {
                 for replacement in self.replacements.values_mut().filter(|replacement| replacement.old == id && replacement.direct.is_some()) { replacement.confirmed = true; }
                 if let Some(transfer) = self.transfers.get_mut(&id) {
                     for (waiter, _) in std::mem::take(&mut transfer.cancel_replies) { reply(fx, waiter, TransferAnswer::Cancelled(false)); }
@@ -419,7 +421,7 @@ impl TransferState {
                         reply(fx, waiter, TransferAnswer::Err(Fault::NotFound));
                     }
                 }
-                self.remove_with_batch(id, Removal::Confirmed { revision, result, row_id }, fx)
+                self.remove_with_batch(id, Removal::Confirmed(outcome), fx)
             }
             OutboxOutcome::Discarded => self.remove_with_batch(id, Removal::Discarded, fx),
             OutboxOutcome::Rejected { error } if row_never_created => {

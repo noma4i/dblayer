@@ -461,7 +461,7 @@ impl OutboxState {
             CommitKind::LocalWrite | CommitKind::Record => Vec::new(),
         };
         let terminal = match kind {
-            CommitKind::Land => Some(OutboxOutcome::Confirmed { revision: 0, result: operation.result.clone(), row_id: Some(operation.landed.clone().unwrap_or_else(|| operation.op.row_id.clone())) }),
+            CommitKind::Land => Some(operation.outcome.clone().unwrap_or_else(|| OutboxOutcome::Confirmed { revision: 0, result: operation.result.clone(), row_id: Some(operation.landed.clone().unwrap_or_else(|| operation.op.row_id.clone())) })),
             CommitKind::Rollback => Some(if operation.stage == Stage::RollingBack(Why::Discarded) { OutboxOutcome::Discarded } else { OutboxOutcome::Rejected { error: operation.reject_error.clone().unwrap_or_else(|| "refused".into()) } }),
             CommitKind::ErrorMark => Some(OutboxOutcome::Failed { error: operation.error.clone().unwrap_or_else(|| "refused".into()) }),
             CommitKind::Unconfirmed => Some(OutboxOutcome::Unconfirmed),

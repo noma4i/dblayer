@@ -43,7 +43,7 @@ impl Ctx {
 pub(super) enum In { EpochEnded(End), Closing }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Out { Confirmed, Rejected, Failed, Unconfirmed, Discarded, Ended(End) }
+pub(super) enum Out { Confirmed, Rejected, Failed, Unconfirmed, CompletedWithoutData, Discarded, Ended(End) }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum End { SessionEnded, Closed }
@@ -289,6 +289,7 @@ pub(super) fn out_of(outcome: &o::OutboxOutcome) -> Out {
         o::OutboxOutcome::Rejected { .. } => Out::Rejected,
         o::OutboxOutcome::Failed { .. } => Out::Failed,
         o::OutboxOutcome::Unconfirmed => Out::Unconfirmed,
+        o::OutboxOutcome::CompletedWithoutData { .. } => Out::CompletedWithoutData,
         o::OutboxOutcome::Discarded => Out::Discarded,
         o::OutboxOutcome::Ended(crate::ffi::EndCause::Closed) => Out::Ended(End::Closed),
         o::OutboxOutcome::Ended(_) => Out::Ended(End::SessionEnded),

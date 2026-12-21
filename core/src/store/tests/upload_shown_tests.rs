@@ -51,7 +51,7 @@ fn the_staged_marker_is_written_with_the_row_and_cleared_by_its_own_op() {
     assert_eq!(staged(&db), 0);
 }
 
-/// D-427: an upload whose cycle has a written outcome shows that outcome in the batch of the outcome, before the transfer writes its own row: failed and rejected show failed with the error, confirmed and discarded hide the upload.
+/// D-427: an upload whose cycle has a written outcome shows that outcome in the batch of the outcome, before the transfer writes its own row: failed and rejected show failed with the error, confirmed, completed without data and discarded hide the upload.
 #[test]
 fn the_outcome_of_a_cycle_is_shown_before_the_transfer_writes_its_row() {
     use crate::owners::write::outbox::OutboxOutcome;
@@ -60,6 +60,7 @@ fn the_outcome_of_a_cycle_is_shown_before_the_transfer_writes_its_row() {
         (OutboxOutcome::Rejected { error: "no".into() }, Some(("failed".to_string(), "no".to_string()))),
         (OutboxOutcome::Confirmed { revision: 0, result: None, row_id: None }, None),
         (OutboxOutcome::Discarded, None),
+        (OutboxOutcome::CompletedWithoutData { receipt_ids: vec!["row-1".into()] }, None),
     ];
     for (outcome, expected) in cases {
         let db = Store::open_models(None, all_specs(), std::sync::Arc::new(crate::runtime::SystemClock)).unwrap();

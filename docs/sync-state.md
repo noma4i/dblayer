@@ -27,6 +27,8 @@ For CloudKit and Drive, see [cloud synchronization settings and status](cloud-sy
 
 A record with several open writes shows one state, in this order: `unconfirmed`, `failed`, `sending`, `pending`. Later writes of the same record wait behind an `unconfirmed` write. Other records are not blocked.
 
+When the server ran a queued write and gives no result, the write leaves the queue and is not sent again. Reading its receipt throws `CompletedWithoutData` with the row ids you may see, possibly none, on every read. The local change is not rolled back, and no result row is made up.
+
 The error `kind` is `network`, `server`, `rejected`, `unrecognized` or `session:<CODE>`. A sealed session refusal of the encrypted session gives the wire name of its code, for example `session:UNAUTHENTICATED`, and `message` holds the detail text.
 
 GraphQL `extensions.code` and `extensions.transactionDisposition` use the same types as [operation errors](models.md#graphql-errors) on Swift and Kotlin.
@@ -240,3 +242,5 @@ When a mutation reloads watched lists, its result reports all failed reloads and
 A file upload is a pending operation of its record. While it runs, `record.sync.state` is `pending` or `sending`, and `record.uploads[action]` adds the stage, the sent bytes and the fraction. `retry(action)` and `discard(action)` work the same way. See [Files](files.md#uploads).
 
 When the server cannot say whether it ran the final write of an upload, `record.sync.state` and `record.uploads[action].status` are `unconfirmed`. The file and the queued write stay, the upload carries no failure, and nothing is sent again. `retry(action)` and `discard(action)` throw `InFlight`. Reading the receipt throws `Unconfirmed`.
+
+When the server ran the final write and gives no result, the upload ends and releases its file. Reading the receipt throws `CompletedWithoutData`, for one file and for a batch.

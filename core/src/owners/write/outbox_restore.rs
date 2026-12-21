@@ -52,7 +52,7 @@ impl OutboxState {
             operation.attempt_unsent = pending.is_none() && attempts >= 1;
             if !pending_lost { if let Some((request_id, _)) = &pending { operation.request_id = *request_id; operation.pending_owned = true; } }
         }
-        if pending_lost && !matches!(answered, Some((_, crate::owners::session::StoredAnswer::Unconfirmed))) {
+        if pending_lost && !matches!(answered, Some((_, crate::owners::session::StoredAnswer::Unconfirmed | crate::owners::session::StoredAnswer::CompletedWithoutData { .. }))) {
             return self.restored_failed(op_id, "StateLost".into(), fx);
         }
         if let Some((request_id, answer)) = answered {

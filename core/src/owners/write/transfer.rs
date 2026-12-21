@@ -810,7 +810,7 @@ impl TransferState {
             run(fx, TransferEffect::CancelStep { transfer_id: id });
         }
         let outcome = match removal {
-            Some(Removal::Confirmed { revision, result, row_id }) => OutboxOutcome::Confirmed { revision, result, row_id },
+            Some(Removal::Confirmed(outcome)) => outcome,
             _ => OutboxOutcome::Ended(cause),
         };
         self.settle(id, outcome, fx);

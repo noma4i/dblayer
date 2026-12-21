@@ -148,6 +148,8 @@ pub enum OutboxOutcome {
     Failed { error: String },
     /// The server cannot say whether the write ran: the operation stays.
     Unconfirmed,
+    /// The write ran and the server gives no result: only the ids the caller may see, in the server order.
+    CompletedWithoutData { receipt_ids: Vec<String> },
     Discarded,
     Ended(crate::owners::read::deliveries::EndCause),
 }

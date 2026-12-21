@@ -172,11 +172,11 @@ impl TransferState {
         if self.phase_of(group) != Some(BatchPhase::Mutating) {
             return;
         }
-        let ids: Vec<TransferId> = self.remaining(group).into_iter().filter(|id| outcomes.get(id).is_some_and(|outcome| matches!(outcome, OutboxOutcome::Unconfirmed) || self.stage_of(*id) == Some(TransferStage::Mutating))).collect();
+        let ids: Vec<TransferId> = self.remaining(group).into_iter().filter(|id| outcomes.get(id).is_some_and(|outcome| matches!(outcome, OutboxOutcome::Unconfirmed | OutboxOutcome::CompletedWithoutData { .. }) || self.stage_of(*id) == Some(TransferStage::Mutating))).collect();
         for &id in &ids {
             match &outcomes[&id] {
                 OutboxOutcome::Unconfirmed => self.unconfirmed(id, fx),
-                OutboxOutcome::Confirmed { revision, result, row_id } => self.remove_with(id, Removal::Confirmed { revision: *revision, result: result.clone(), row_id: row_id.clone() }, fx),
+                outcome @ (OutboxOutcome::Confirmed { .. } | OutboxOutcome::CompletedWithoutData { .. }) => self.remove_with(id, Removal::Confirmed(outcome.clone()), fx),
                 OutboxOutcome::Discarded => self.remove_with(id, Removal::Discarded, fx),
                 OutboxOutcome::Rejected { error } | OutboxOutcome::Failed { error } => {
                     self.mark_failure(now, id, error.clone(), fx);

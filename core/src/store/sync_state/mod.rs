@@ -90,7 +90,7 @@ fn read_uploads(connection: &Connection, model: &str, ids: &[String]) -> rusqlit
         let mut rows = statement.query(params![model, ids])?;
         while let Some(row) = rows.next()? {
             let outcome: Option<String> = row.get(17)?;
-            if matches!(outcome.as_deref(), Some("confirmed" | "discarded")) { continue; }
+            if matches!(outcome.as_deref(), Some("confirmed" | "completed_without_data" | "discarded")) { continue; }
             if let Some(mut info) = info_at(row, 2)? {
                 let (id, action): (String, String) = (row.get(0)?, row.get(1)?);
                 if matches!(outcome.as_deref(), Some("failed" | "rejected")) {

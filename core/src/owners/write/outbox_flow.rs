@@ -724,6 +724,7 @@ impl OutboxState {
                 self.drain(now, fx);
             }
             AuthorOutcome::Error { error: crate::owners::session::SessionError::Unconfirmed, .. } => self.mark_unconfirmed(op_id, fx),
+            AuthorOutcome::Error { error: crate::owners::session::SessionError::CompletedWithoutData { receipt_ids }, .. } => self.complete_without_data(now, op_id, receipt_ids, fx),
             AuthorOutcome::Error { class, error, pending_retained } => {
                 if let Some(operation) = self.ops.get_mut(&op_id) {
                     operation.pending_owned = pending_retained;
@@ -757,6 +758,7 @@ impl OutboxState {
                 self.drain(now, fx);
             }
             AuthorOutcome::Error { error: crate::owners::session::SessionError::Unconfirmed, .. } => self.mark_unconfirmed(op_id, fx),
+            AuthorOutcome::Error { error: crate::owners::session::SessionError::CompletedWithoutData { receipt_ids }, .. } => self.complete_without_data(now, op_id, receipt_ids, fx),
             AuthorOutcome::Error { pending_retained, .. } => {
                 if let Some(operation) = self.ops.get_mut(&op_id) { operation.pending_owned = pending_retained; }
             }
@@ -773,6 +775,21 @@ impl OutboxState {
             operation.reject_error = None;
         }
         self.store(op_id, CommitKind::Unconfirmed, fx);
+    }
+
+    /// The write ran without a result: the operation lands with no rows, its outcome is saved with the removal of the intent.
+    fn complete_without_data(&mut self, now: u64, op_id: OpId, receipt_ids: Vec<String>, fx: &mut Effects<Outbox>) {
+        if let Some(operation) = self.ops.get_mut(&op_id) {
+            operation.stage = Stage::Landing;
+            operation.pending_owned = false;
+            operation.pair_in_flight = false;
+            operation.error = None;
+            operation.reject_error = None;
+            operation.failed_errors.remove(&operation.cycle_id);
+            operation.outcome = Some(OutboxOutcome::CompletedWithoutData { receipt_ids });
+        }
+        self.store(op_id, CommitKind::Land, fx);
+        self.drain(now, fx);
     }
 
     /// No operation is being written, sent, landed or rolled back, and no local write is on its way.

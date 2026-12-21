@@ -121,7 +121,8 @@ impl OutboxState {
                 }
                 let result = self.ops.get(&op_id).and_then(|operation| operation.result.clone());
                 let row_id = self.ops.get(&op_id).map(|operation| operation.landed.clone().unwrap_or_else(|| operation.op.row_id.clone()));
-                self.finish(now, op_id, OutboxOutcome::Confirmed { revision, result, row_id }, true, fx);
+                let completed = self.ops.get(&op_id).and_then(|operation| operation.outcome.clone());
+                self.finish(now, op_id, completed.unwrap_or(OutboxOutcome::Confirmed { revision, result, row_id }), true, fx);
             }
             (CommitKind::Rollback, Stage::RollingBack(why)) => {
                 self.transfer_discards.remove(&op_id);

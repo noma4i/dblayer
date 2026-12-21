@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::outbox::{Fault, OutboxInput, ReserveTarget};
+use super::outbox::{Fault, OutboxInput, OutboxOutcome, ReserveTarget};
 use super::transfer::{reply, run, Fx, TransferState};
 use super::transfer_types::*;
 use crate::owners::contract::{RejectReason, ReplyId};
@@ -689,6 +689,8 @@ impl TransferState {
     /// The transfer waits in `Removing` for the batch of its removal.
     pub(super) fn remove_with(&mut self, id: TransferId, removal: Removal, fx: &mut Fx) {
         self.release_step(id, fx);
+        // A write without data replaces an earlier failure of the cycle.
+        if let (Some(transfer), Removal::Confirmed(outcome @ OutboxOutcome::CompletedWithoutData { .. })) = (self.transfers.get_mut(&id), &removal) { transfer.outcomes.insert(transfer.cycle_id, outcome.clone()); }
         self.stage_removal(id, removal);
     }
 

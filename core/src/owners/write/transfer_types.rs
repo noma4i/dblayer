@@ -596,7 +596,8 @@ pub enum TransferStage {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Removal {
     Cancel,
-    Confirmed { revision: i64, result: Option<String>, row_id: Option<String> },
+    /// The final write ran: the outcome of its cycle, with rows or without data.
+    Confirmed(crate::owners::write::outbox::OutboxOutcome),
     Discarded,
     CopyFailed { error: String },
     Storage,

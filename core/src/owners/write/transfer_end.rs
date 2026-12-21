@@ -489,7 +489,7 @@ impl TransferState {
             }
             match removal.clone() {
                 Removal::Cancel | Removal::Discarded => self.settle(id, OutboxOutcome::Discarded, fx),
-                Removal::Confirmed { revision, result, row_id } => self.settle(id, OutboxOutcome::Confirmed { revision, result, row_id }, fx),
+                Removal::Confirmed(outcome) => self.settle(id, outcome, fx),
                 Removal::CopyFailed { .. } | Removal::Storage | Removal::Invalid { .. } => run(fx, TransferEffect::DeleteFile { path: file_id(id) }),
             }
             if let Some((file, _)) = self.transfers.get(&id).and_then(|transfer| transfer.keep_prepared.as_ref()) {
@@ -553,7 +553,7 @@ impl TransferState {
                     self.removal_replies(id, &removal, fx);
                     match removal {
                         Removal::Cancel | Removal::Discarded => self.settle(id, OutboxOutcome::Discarded, fx),
-                        Removal::Confirmed { revision, result, row_id } => self.settle(id, OutboxOutcome::Confirmed { revision, result, row_id }, fx),
+                        Removal::Confirmed(outcome) => self.settle(id, outcome, fx),
                         Removal::CopyFailed { .. } | Removal::Storage | Removal::Invalid { .. } => {}
                     }
                     answered.push(id);

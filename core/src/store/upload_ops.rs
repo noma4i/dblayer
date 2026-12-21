@@ -81,7 +81,12 @@ pub(super) fn put_outcome(connection: &Connection, (owner, id, cycle_id): (crate
     use crate::owners::write::outbox::OutboxOutcome;
     let id = i64::try_from(id).map_err(|_| StoreError::Constraint("outcome id is too large".into()))?;
     let cycle = i64::try_from(cycle_id).map_err(|_| StoreError::Constraint("cycle id is too large".into()))?;
+    let ids;
     let (kind, rev, value, row_id) = match outcome {
+        OutboxOutcome::CompletedWithoutData { receipt_ids } => {
+            ids = serde_json::json!(receipt_ids).to_string();
+            ("completed_without_data", None, Some(ids.as_str()), None)
+        }
         OutboxOutcome::Confirmed { result, row_id, .. } => ("confirmed", Some(revision), result.as_deref(), row_id.as_deref()),
         OutboxOutcome::Rejected { error } => ("rejected", None, Some(error.as_str()), None),
         OutboxOutcome::Failed { error } => ("failed", None, Some(error.as_str()), None),
@@ -99,6 +104,7 @@ pub(super) fn outcome_of(kind: &str, revision: Option<i64>, value: Option<String
         ("rejected", None, Some(error)) => OutboxOutcome::Rejected { error },
         ("failed", None, Some(error)) => OutboxOutcome::Failed { error },
         ("unconfirmed", None, None) => OutboxOutcome::Unconfirmed,
+        ("completed_without_data", None, Some(ids)) => OutboxOutcome::CompletedWithoutData { receipt_ids: serde_json::from_str(&ids).ok()? },
         ("discarded", None, None) => OutboxOutcome::Discarded,
         _ => return None,
     })

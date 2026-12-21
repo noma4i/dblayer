@@ -179,8 +179,8 @@ impl TransferState {
 
     fn restore_completed(&mut self, now: crate::runtime::Time, id: TransferId, row: &StoredTransfer, saved: Option<&OutboxOutcome>, fx: &mut Fx) {
         match saved {
-            Some(OutboxOutcome::Confirmed { revision, result, row_id }) => {
-                self.remove_with(id, Removal::Confirmed { revision: *revision, result: result.clone(), row_id: row_id.clone() }, fx);
+            Some(outcome @ (OutboxOutcome::Confirmed { .. } | OutboxOutcome::CompletedWithoutData { .. })) => {
+                self.remove_with(id, Removal::Confirmed(outcome.clone()), fx);
                 self.store(&[id], StoreKind::Removed, fx);
             }
             Some(OutboxOutcome::Discarded) => {

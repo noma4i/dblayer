@@ -13,6 +13,7 @@
 - Expose the stored write key in OperationInfo.
 - Add the `unconfirmed` sync state and queue status.
 - Add the `unconfirmed` upload status.
+- End settled queued writes and uploads with `CompletedWithoutData`, without resending.
 
 ### Changed
 
