@@ -217,6 +217,14 @@ impl TransferState {
                 if let Some(body) = set_number(&transfer.mutation.body, key, number) {
                     transfer.mutation.body = body;
                 }
+                if let Some(source) = transfer.new_source.as_mut() {
+                    if let Some(body) = set_number(&source.body, key, number) {
+                        source.body = body;
+                    }
+                    if let Some(supplied) = source.request.variables.get_mut(key) {
+                        *supplied = Value::from(number);
+                    }
+                }
             }
             ops.push(StoreOp::Numbers { model: transfer.mutation.model.clone(), row_id: transfer.mutation.row_id.clone(), writes: vec![(renumber.position.clone(), position as i64), (renumber.size.clone(), size as i64)] });
             let kind = if transfer.stage == TransferStage::AwaitingSource { UploadKind::AwaitingSource } else { UploadKind::SyncUpload };

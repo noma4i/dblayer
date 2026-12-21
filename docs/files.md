@@ -261,6 +261,7 @@ Discarding a record removes it from the operation and recalculates the remaining
 Below the declared minimum, the remaining records use the declared single-record mutation. They go one at a time as steps of the same operation, and the batch receipt reports each record.
 An optional `renumber:` option of `batch` rewrites the remaining records' position and size in that same commit after `discard(action)` or `cancelUpload(action)`.
 The same commit updates saved mutation variables declared by `batch input:`, including values used after reopening the cache.
+A file source that is still being copied receives the new position and size too, and keeps its other supplied values.
 Positions follow the original item order, starting at the required `start: 0` or `start: 1`.
 Below the declared minimum, these fields stay unchanged and the application decides how to represent a single record.
 Without `renumber:`, the library preserves these attributes.

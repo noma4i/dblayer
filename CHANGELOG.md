@@ -5,6 +5,7 @@
 ### Fixed
 
 - Cancel a single upload with an unsent final mutation, also during rate limits.
+- Keep new batch positions when a member leaves during another file's copy.
 
 ## 6.60.0 - 2026-12-21
 

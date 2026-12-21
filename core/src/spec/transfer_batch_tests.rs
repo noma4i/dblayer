@@ -436,3 +436,75 @@ fn xfer_batch_member_without_a_row_is_discarded_after_the_batch_confirmed() {
     let out = twin.commit();
     assert_eq!((out.replies(reply), twin.stage(ids[1])), (vec![TransferAnswer::Ok], TransferStage::Done), "a failed member is no `InFlight` once the batch ended");
 }
+
+#[test]
+fn xfer_supply_numbers() {
+    use crate::owners::write::transfer::{Source, Steps, SuppliedSource};
+
+    fn run(remove_during_copy: bool, supplies_numbers: bool, wrapped: bool) -> (Value, Value, Vec<Value>) {
+        let wrap = wrapped.then(|| "input".to_string());
+        let nest = |values: Value| if wrapped { json!({"input": values}) } else { values };
+        let mut twin = Twin::with_slots(4);
+        let items: Vec<BatchItem> = [KEY, OTHER, THIRD].iter().enumerate().map(|(index, key)| {
+            let mut element = fielded(key);
+            element.source = None;
+            element.steps = None;
+            element.fields.insert("position".into(), json!(index + 1));
+            element.fields.insert("size".into(), json!(3));
+            element.mutation.body = json!({"variables": nest(json!({"name": key, "position": index + 1, "size": 3, "signedId": SIGNED_ID_SENTINEL}))}).to_string();
+            element
+        }).collect();
+        let reply = twin.reply();
+        twin.post(TransferInput::AcceptBatch { joint: Box::new(rules(2, true)), epoch: EPOCH, items, reply });
+        let ids: Vec<TransferId> = [KEY, OTHER, THIRD].iter().map(|key| twin.state().open_id(key).expect("an element")).collect();
+        twin.reserve_batch(&ids);
+        twin.commit();
+        let third = ids[2];
+        let mut supplied = json!({"caption": "kept"}).as_object().unwrap().clone();
+        if supplies_numbers {
+            supplied.insert("position".into(), json!(3));
+            supplied.insert("size".into(), json!(3));
+        }
+        let source = SuppliedSource { source: Source { path: "/source".into(), parts: 1 }, prepare: None, steps: Steps { path: "/upload".into(), body: steps_body() }, values: Default::default(), local: String::new(), variables: supplied, wrap, max_bytes: None };
+        let supply = TransferInput::SupplySource { epoch: EPOCH, key: THIRD.into(), source, reply: 9 };
+        let mut batches = Vec::new();
+        let pending_supply = if remove_during_copy {
+            batches.extend(twin.post(supply).rows().into_iter().map(|(row, _)| row.clone()));
+            None
+        } else {
+            Some(supply)
+        };
+        batches.extend(twin.cancel(KEY).1.rows().into_iter().map(|(row, _)| row.clone()));
+        twin.commit();
+        if let Some(supply) = pending_supply {
+            batches.extend(twin.post(supply).rows().into_iter().map(|(row, _)| row.clone()));
+        }
+        batches.extend(twin.copy_done(third).rows().into_iter().map(|(row, _)| row.clone()));
+        while twin.has_pending() {
+            batches.extend(twin.commit().rows().into_iter().map(|(row, _)| row.clone()));
+        }
+        let saved = batches.iter().rev().find(|row| row.key == THIRD).expect("a saved row");
+        let body: Value = serde_json::from_str(&saved.body).unwrap();
+        let fields: Value = serde_json::from_str(saved.fields.as_deref().unwrap()).unwrap();
+        twin.cancel(OTHER);
+        while twin.has_pending() {
+            twin.commit();
+        }
+        let out = file_done(&mut twin, third);
+        (body["variables"].clone(), fields, out.submit_ops().iter().map(|op| variables(op)).collect())
+    }
+
+    for wrapped in [false, true] {
+        for (remove_during_copy, supplies_numbers) in [(true, false), (true, true), (false, false)] {
+            let (body, fields, submitted) = run(remove_during_copy, supplies_numbers, wrapped);
+            let nest = |values: Value| if wrapped { json!({"input": values}) } else { values };
+            let expected = nest(json!({"name": THIRD, "position": 2, "size": 2, "signedId": SIGNED_ID_SENTINEL, "caption": "kept"}));
+            let sent = nest(json!({"name": THIRD, "position": 2, "size": 2, "signedId": "signed", "caption": "kept"}));
+            assert_eq!(
+                (body, fields, submitted),
+                (expected, json!({"name": THIRD, "position": 2, "size": 2, "signedId": SIGNED_ID_SENTINEL, "caption": "kept"}), vec![sent]),
+                "removed during the copy: {remove_during_copy}, supplies numbers: {supplies_numbers}, wrapped: {wrapped}"
+            );
+        }
+    }
+}
