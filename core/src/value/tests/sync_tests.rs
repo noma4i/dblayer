@@ -44,10 +44,11 @@ fn inv_sync_01_dirty_fields_are_the_unique_union_in_queue_order() {
 #[test]
 fn inv_sync_01_inv_sync_04_random_sets_of_open_operations_fold_to_the_state_attempts_since_and_error_of_the_oracle() {
     let rank = |entry: &SyncEntry| match entry.status {
-        OperationStatus::Failed => 0,
-        OperationStatus::Sending => 1,
-        OperationStatus::Pending => 2,
-        OperationStatus::Committed | OperationStatus::RolledBack => 3,
+        OperationStatus::Unconfirmed => 0,
+        OperationStatus::Failed => 1,
+        OperationStatus::Sending => 2,
+        OperationStatus::Pending => 3,
+        OperationStatus::Committed | OperationStatus::RolledBack => 4,
     };
     let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
     let mut next = move |bound: u64| {
@@ -59,7 +60,7 @@ fn inv_sync_01_inv_sync_04_random_sets_of_open_operations_fold_to_the_state_atte
     for round in 0..2000 {
         let entries: Vec<SyncEntry> = (0..next(6))
             .map(|turn| {
-                let status = [OperationStatus::Pending, OperationStatus::Sending, OperationStatus::Failed][next(3) as usize];
+                let status = [OperationStatus::Pending, OperationStatus::Sending, OperationStatus::Failed, OperationStatus::Unconfirmed][next(4) as usize];
                 SyncEntry { attempts: next(5) as u32, error: failure(&format!("e{turn}")), ..entry(&format!("a{turn}"), status, 10 + turn as i64) }
             })
             .collect();
@@ -69,7 +70,7 @@ fn inv_sync_01_inv_sync_04_random_sets_of_open_operations_fold_to_the_state_atte
         };
         let best = entries.iter().map(&rank).min().unwrap();
         let decisive = entries.iter().find(|entry| rank(entry) == best).unwrap();
-        let expected = [SyncState::Failed, SyncState::Sending, SyncState::Pending][best];
+        let expected = [SyncState::Unconfirmed, SyncState::Failed, SyncState::Sending, SyncState::Pending][best];
         assert_eq!((info.state, info.attempts, info.since, info.error.clone()), (expected, decisive.attempts, decisive.since, decisive.error.clone()), "round {round}: {entries:?}");
     }
 }
