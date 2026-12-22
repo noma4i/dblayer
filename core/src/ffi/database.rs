@@ -450,12 +450,12 @@ impl Database {
         }
         uploads.check(|name| self.reads.get(name).is_some()).map_err(|detail| DbError::Invalid { detail })
     }
-    pub async fn call(&self, epoch: u64, operation: String, variables_json: String) -> Result<String, DbError> { let this_db = self.clone(); super::database::on_core(self.scope(), async move {
+    pub async fn call(&self, epoch: u64, operation: String, variables_json: String) -> Result<String, DbError> { let this_db = self.clone(); let (departure, admitted) = super::encrypted::Departure::shared(); super::encrypted::cancellable(departure, super::database::on_core(self.scope(), async move {
         this_db.account_call(epoch)?;
         let Some(declared) = this_db.returns.get(&operation).cloned() else {
             return Err(DbError::Invalid { detail: format!("operation {operation} is not declared in the specs") });
         };
-        let root = this_db.run(epoch, operation, variables_json).await?;
+        let root = this_db.run_departing(&admitted, epoch, operation, variables_json).await?;
         if !declared.lands.is_empty() {
             let (db, text, lands) = (this_db.db.clone(), root.clone(), declared.lands.clone());
             let rows = this_db.offload(move || crate::owners::write::answer::landed_rows(&db, &text, &lands).map_err(|detail| DbError::Invalid { detail })).await?;
@@ -466,7 +466,7 @@ impl Database {
             this_db.life.refetch(declared.refetch.iter().filter_map(|name| name.split_once('.')).map(|(model, relation)| (model.to_string(), relation.to_string())).collect());
         }
         this_db.offload(move || crate::value::call_result::normalize(&root, &declared.returns).map_err(|detail| DbError::Invalid { detail })).await
-    }).await? }
+    })).await? }
     pub async fn retry(&self, epoch: u64, model: String, row_id: String, action: Option<String>, source: Option<super::upload_wire::WireUploadSource>) -> Result<WireOperationReceipt, DbError> { let this_db = self.clone(); super::database::on_core(self.scope(), async move {
         let (row_id, transfer) = this_db.operation_target(epoch, &model, &row_id, action.as_deref(), source.is_some()).await?;
         if source.is_some() || transfer {
@@ -514,11 +514,13 @@ impl Database {
 }
 
 impl Database {
-    pub(crate) async fn run(&self, epoch: u64, operation: String, variables_json: String) -> Result<String, DbError> {
+    #[cfg(test)]
+    pub(crate) async fn run(&self, epoch: u64, operation: String, variables_json: String) -> Result<String, DbError> { self.run_departing(&Default::default(), epoch, operation, variables_json).await }
+    async fn run_departing(&self, departure: &super::encrypted::Departure, epoch: u64, operation: String, variables_json: String) -> Result<String, DbError> {
         self.remote()?;
         let variables_json = self.offload(move || Ok(parse_json::<Value>(&variables_json)?.to_string())).await?;
         let waiter = self.life.run(epoch, operation, variables_json);
-        match self.await_call(waiter, crate::owners::life::Life::cancel_call).await? {
+        match self.await_call(departure, waiter, crate::owners::life::Life::cancel_call).await? {
             LifeReply::Call(Ok(answer)) => Ok(answer),
             LifeReply::Call(Err(error)) => Err(call_failure(error)),
             _ => Err(foreign_reply()),
@@ -531,18 +533,6 @@ impl Database {
         crate::runtime::release_holds();
         drop(kept);
         value
-    }
-
-    /// Waits for the answer of a call. A caller that leaves before the answer runs `cancel` with the reply id; an answer disarms it.
-    pub(super) async fn await_call(&self, waiter: crate::runtime::Waiter<LifeReply>, cancel: fn(&crate::owners::life::Life, u64)) -> Result<LifeReply, DbError> {
-        struct CancelOnDrop { life: Arc<crate::owners::life::Life>, reply: u64, cancel: fn(&crate::owners::life::Life, u64), armed: bool }
-        impl Drop for CancelOnDrop {
-            fn drop(&mut self) { if self.armed { (self.cancel)(&self.life, self.reply); } }
-        }
-        let mut guard = CancelOnDrop { life: self.life.clone(), reply: waiter.id().raw(), cancel, armed: true };
-        let result = self.await_life(waiter).await;
-        guard.armed = false;
-        result
     }
 
     /// Waits for the answer of an owner. An answer other than a value ends the call with the end of its epoch.

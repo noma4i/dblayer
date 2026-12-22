@@ -102,28 +102,109 @@ impl RetrySubscription {
     pub fn cancel(&self) { self.0.cancel(); }
 }
 
+/// The cancellable wait of one bridge call (D-241): the drop of the caller or the end of the work takes it, whichever is first.
+#[derive(Default)]
+pub(super) struct Departure(std::sync::Mutex<WaitState>);
+
+#[derive(Default)]
+enum WaitState {
+    #[default]
+    Idle,
+    Pending(PendingWait),
+    Left,
+}
+
+struct PendingWait { life: Arc<crate::owners::life::Life>, reply: u64, cancel: fn(&crate::owners::life::Life, u64) }
+
+impl PendingWait {
+    /// The input of the cancellation passes no place of a call that this thread polls.
+    fn publish(self) { crate::runtime::polling_place(None, || (self.cancel)(&self.life, self.reply)); }
+}
+
+impl Departure {
+    /// The place of one call: one end for the caller, one for the work.
+    pub(super) fn shared() -> (Arc<Self>, Arc<Self>) {
+        let caller = Arc::new(Self::default());
+        (caller.clone(), caller)
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, WaitState> { self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) }
+
+    fn admit(&self, wait: PendingWait) {
+        let late = {
+            let mut state = self.state();
+            if matches!(*state, WaitState::Left) { Some(wait) } else { *state = WaitState::Pending(wait); None }
+        };
+        if let Some(wait) = late { wait.publish(); }
+    }
+
+    /// Takes the admitted wait out of its place; a departed caller stays departed.
+    fn take(&self) -> Option<PendingWait> {
+        let mut state = self.state();
+        match std::mem::take(&mut *state) {
+            WaitState::Pending(wait) => Some(wait),
+            other => {
+                *state = other;
+                None
+            }
+        }
+    }
+
+    fn leave(&self) {
+        let before = std::mem::replace(&mut *self.state(), WaitState::Left);
+        if let WaitState::Pending(wait) = before { wait.publish(); }
+    }
+}
+
+/// Guards the `on_core` future of a call with a cancellable wait: the drop of the public future publishes the cancellation before it returns.
+pub(super) async fn cancellable<F: std::future::Future>(departure: Arc<Departure>, call: F) -> F::Output {
+    struct Leaves(Arc<Departure>);
+    impl Drop for Leaves {
+        fn drop(&mut self) { self.0.leave(); }
+    }
+    let mut call = std::pin::pin!(call);
+    // Declared after the call, so it drops first: the abort of the task cannot take the notification from the caller.
+    let _leaves = Leaves(departure);
+    call.as_mut().await
+}
+
+impl Database {
+    /// Waits for the answer of a call. A caller that leaves before the answer runs `cancel` with the reply id once; an answer disarms it.
+    pub(super) async fn await_call(&self, departure: &Departure, waiter: crate::runtime::Waiter<LifeReply>, cancel: fn(&crate::owners::life::Life, u64)) -> Result<LifeReply, DbError> {
+        struct CancelOnDrop<'a>(&'a Departure);
+        impl Drop for CancelOnDrop<'_> {
+            fn drop(&mut self) { if let Some(wait) = self.0.take() { wait.publish(); } }
+        }
+        departure.admit(PendingWait { life: self.life.clone(), reply: waiter.id().raw(), cancel });
+        let guard = CancelOnDrop(departure);
+        let result = self.await_life(waiter).await;
+        drop(guard.0.take());
+        result
+    }
+}
+
 #[uniffi::export]
 impl Database {
     pub fn retry_progress(&self) -> Arc<RetryProgress> { RetryProgress::new() }
 
-    pub async fn session_call(&self, operation: String, body_json: String) -> Result<String, DbError> { let this_db = self.clone(); super::database::on_core(self.scope(), async move {
+    pub async fn session_call(&self, operation: String, body_json: String) -> Result<String, DbError> { let this_db = self.clone(); let (departure, admitted) = Departure::shared(); cancellable(departure, super::database::on_core(self.scope(), async move {
         this_db.not_closed()?;
         let body_json = this_db.offload(move || { parse_json::<Value>(&body_json)?; Ok(body_json) }).await?;
-        match this_db.await_call(this_db.life.session_call(operation, body_json), crate::owners::life::Life::cancel_session_call).await? {
+        match this_db.await_call(&admitted, this_db.life.session_call(operation, body_json), crate::owners::life::Life::cancel_session_call).await? {
             LifeReply::Session(Ok(body)) => Ok(body),
             LifeReply::Session(Err(error)) => Err(session_failure(error)),
             _ => Err(super::database::foreign_reply()),
         }
-    }).await? }
+    })).await? }
 
-    pub async fn interrupted_session_answer(&self) -> Result<Option<String>, DbError> { let this_db = self.clone(); super::database::on_core(self.scope(), async move {
-        match this_db.await_call(this_db.life.interrupted_session_answer(), crate::owners::life::Life::cancel_session_call).await? {
+    pub async fn interrupted_session_answer(&self) -> Result<Option<String>, DbError> { let this_db = self.clone(); let (departure, admitted) = Departure::shared(); cancellable(departure, super::database::on_core(self.scope(), async move {
+        match this_db.await_call(&admitted, this_db.life.interrupted_session_answer(), crate::owners::life::Life::cancel_session_call).await? {
             LifeReply::SessionResume(Ok(Some(body))) => Ok(Some(body)),
             LifeReply::SessionResume(Ok(None)) => Ok(None),
             LifeReply::SessionResume(Err(error)) => Err(session_failure(error)),
             _ => Err(super::database::foreign_reply()),
         }
-    }).await? }
+    })).await? }
 
     /// Ends the session: the old work ends, the credential and the data of the account go. Returns after the clearing. The same call ends a plain or local database too.
     pub async fn session_reset(&self) -> Result<(), DbError> { let this_db = self.clone(); super::database::on_core(self.scope(), async move {
