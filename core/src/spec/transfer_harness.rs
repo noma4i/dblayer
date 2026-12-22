@@ -688,18 +688,21 @@ impl Twin {
     pub fn accepted_batch(&mut self, keys: &[&str], parts: u32) -> Vec<TransferId> { self.accepted_items(keys.iter().map(|key| item(key, parts)).collect(), joint()) }
 
     /// The same for ready made elements and the rules of the batch.
-    pub fn accepted_items(&mut self, items: Vec<BatchItem>, joint: Joint) -> Vec<TransferId> {
+    pub fn accepted_items(&mut self, items: Vec<BatchItem>, joint: Joint) -> Vec<TransferId> { self.accepted_items_with_outputs(items, joint).0 }
+
+    /// The same with the outputs of the acceptance kept.
+    pub fn accepted_items_with_outputs(&mut self, items: Vec<BatchItem>, joint: Joint) -> (Vec<TransferId>, Vec<Out>) {
         let reply = self.reply();
         let keys: Vec<String> = items.iter().map(|item| item.key.clone()).collect();
-        self.post(TransferInput::AcceptBatch { joint: Box::new(joint), epoch: EPOCH, items, reply });
+        let mut outs = vec![self.post(TransferInput::AcceptBatch { joint: Box::new(joint), epoch: EPOCH, items, reply })];
         let ids: Vec<TransferId> = keys.iter().map(|key| self.state().open_id(key).expect("an element")).collect();
-        self.reserve_batch(&ids);
-        self.commit();
+        outs.push(self.reserve_batch(&ids));
+        outs.push(self.commit());
         for id in &ids {
-            self.copy_done(*id);
+            outs.push(self.copy_done(*id));
         }
-        self.commit();
-        ids
+        outs.push(self.commit());
+        (ids, outs)
     }
 
     pub fn reserve_batch(&mut self, ids: &[TransferId]) -> Out {
