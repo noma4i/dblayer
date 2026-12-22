@@ -125,6 +125,57 @@ async fn a_late_read_keeps_the_written_fields(seeded: bool, held_revision: Optio
     rig.database.close_now();
 }
 
+/// P-DATA-82: an answer without the number of a revisioned model leaves an absent row absent and a stored row unchanged, whether the document or the reply omits it.
+#[tokio::test(flavor = "multi_thread")]
+async fn missing_server_revision_preserves_the_row() {
+    let mut model = viewer_model();
+    model.fields.push(FieldSpec::scalar("serverRevision", ScalarKind::Int));
+    model.server_revision = Some("serverRevision".into());
+    let mut specs = viewer_load(&model.key.to_string());
+    let answered = serde_json::to_value(FieldSpec::scalar("serverRevision", ScalarKind::Int).nullable()).unwrap();
+    specs[0]["returns"]["fields"][0]["fields"].as_array_mut().unwrap().push(answered);
+    let mut old = specs[0].clone();
+    old["name"] = json!("ViewerLoadOld");
+    specs.as_array_mut().unwrap().push(old);
+    let rig = Rig::signed_with_operations(World::new("server", "A", true), false, |models| models.as_array_mut().unwrap().push(serde_json::to_value(model).unwrap()), specs).await;
+    let mut operations: Vec<Value> = serde_json::from_str(&super::rig_models::plain_operations()).unwrap();
+    operations.push(json!({"name": "ViewerLoad", "document": "query ViewerLoad { viewerLoad { viewer { id registered serverRevision } } }"}));
+    operations.push(json!({"name": "ViewerLoadOld", "document": "query ViewerLoadOld { viewerLoad { viewer { id registered } } }"}));
+    bound(rig.database.register_operations(serde_json::to_string(&operations).unwrap())).await.unwrap();
+    let answer = |operation: &str, id: &str, registered: bool, revision: Option<i64>| {
+        let mut viewer = json!({"__typename": "Viewer", "id": id, "registered": registered});
+        if let Some(revision) = revision { viewer["serverRevision"] = json!(revision); }
+        rig.world.answer_with(operation, json!({"data": {"viewerLoad": {"viewer": viewer}}}));
+    };
+    let epoch = rig.database.session_epoch();
+    let stored = |id: &str| {
+        let row = rig.database.peek_row_now(epoch, "Viewer".into(), id.into()).unwrap();
+        row.map(|row| {
+            let cell = |field| super::flow_fixtures::cell(&rig, "Viewer", &row, field);
+            (cell("registered"), cell("serverRevision"))
+        })
+    };
+    let state = |registered| Some((crate::ffi::wire::Cell::Bool { value: registered }, super::flow_fixtures::int(3)));
+    let mut seen = Vec::new();
+    for (operation, unknown, known) in [("ViewerLoadOld", "v1", "v2"), ("ViewerLoad", "v3", "v4")] {
+        answer(operation, unknown, false, None);
+        let unknown_answered = bound(rig.database.call(epoch, operation.into(), "{}".into())).await.is_ok();
+        let unknown_row = stored(unknown);
+        answer("ViewerLoad", known, true, Some(3));
+        bound(rig.database.call(epoch, "ViewerLoad".into(), "{}".into())).await.unwrap();
+        assert_eq!(stored(known), state(true), "precondition: the row is stored with revision 3");
+        answer(operation, known, false, None);
+        let known_answered = bound(rig.database.call(epoch, operation.into(), "{}".into())).await.is_ok();
+        let known_row = stored(known);
+        answer("ViewerLoad", known, false, Some(3));
+        bound(rig.database.call(epoch, "ViewerLoad".into(), "{}".into())).await.unwrap();
+        seen.push((operation, unknown_answered, unknown_row, known_answered, known_row, stored(known)));
+    }
+    let expected = ["ViewerLoadOld", "ViewerLoad"].map(|operation| (operation, true, None, true, state(true), state(false)));
+    rig.database.close_now();
+    assert_eq!(seen, expected, "(document, call ok, absent row, call ok, stored row, row after an equal revision)");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn late_read_seeded() { a_late_read_keeps_the_written_fields(true, None).await }
 
