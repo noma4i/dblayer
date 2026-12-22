@@ -10,6 +10,13 @@ use crate::owners::store::RowValue;
 use super::merge::{admitted_with_fields, unconfirmed_fields, Admission, RowKind};
 use super::{ModelInfo, Reader, StoreError};
 
+fn patch_of(row: &RowValue) -> Result<Map<String, Value>, StoreError> {
+    match serde_json::from_str(&row.values)? {
+        Value::Object(patch) => Ok(patch),
+        _ => Err(StoreError::Constraint("row values must be an object".into())),
+    }
+}
+
 fn number_at(row: &mut Map<String, Value>, path: &[&str], number: i64) {
     let Some((key, rest)) = path.split_first() else { return };
     if rest.is_empty() { row.insert((*key).to_string(), Value::from(number)); return; }
@@ -35,6 +42,10 @@ pub(super) struct RowWrite<'a> {
     pub carried: BTreeMap<(String, String), Map<String, Value>>,
     /// The memory the feed event in its savepoint changed, while the event lands.
     pub event: Option<EventUndo>,
+    /// The standalone query whose answer this batch lands.
+    pub late: Option<super::late_reads::LateRead>,
+    /// The fields the answer rows of a write supplied, for the queries open at the commit.
+    pub supplied: super::late_reads::Supplied,
 }
 
 type FieldKey = (String, Vec<i64>);
@@ -157,9 +168,32 @@ impl RowWrite<'_> {
     }
 
     pub fn upsert(&mut self, model: &str, row: &RowValue, source: crate::schema::RowSource) -> Result<Option<CommitResult>, StoreError> {
-        let id = RowId::new(&row.row_id).map_err(|error| StoreError::Constraint(error.to_string()))?;
-        let value: Value = serde_json::from_str(&row.values)?;
-        let patch: &Map<String, Value> = value.as_object().ok_or_else(|| StoreError::Constraint("row values must be an object".into()))?;
+        let patch = patch_of(row)?;
+        self.upsert_patch(model, &row.row_id, &patch, source)
+    }
+
+    /// A row of a server answer: a query leaves what later writes supplied, a write supplies its fields (O03a).
+    pub fn upsert_answer(&mut self, model: &str, row: &RowValue, source: crate::schema::RowSource) -> Result<Option<CommitResult>, StoreError> {
+        let mut patch = patch_of(row)?;
+        if let Some(read) = self.late.clone() {
+            let written = read.written_since_start(model, &row.row_id);
+            if !written.is_empty() {
+                let stored = self.stored(model, &row.row_id)?.is_some();
+                for (field, value) in written {
+                    if stored { patch.remove(&field); } else { patch.insert(field, value); }
+                }
+            }
+        }
+        let result = self.upsert_patch(model, &row.row_id, &patch, source)?;
+        if self.late.is_none() {
+            patch.remove("id");
+            self.supplied.push((model.to_string(), row.row_id.clone(), patch));
+        }
+        Ok(result)
+    }
+
+    fn upsert_patch(&mut self, model: &str, row_id: &str, patch: &Map<String, Value>, source: crate::schema::RowSource) -> Result<Option<CommitResult>, StoreError> {
+        let id = RowId::new(row_id).map_err(|error| StoreError::Constraint(error.to_string()))?;
         let kind = if source == crate::schema::RowSource::Local { RowKind::Local } else { RowKind::Server };
         let closing = self.closing.clone();
         let Some(row) = self.admit(model, patch, kind, Admission { base: None, closing: &closing })? else { return Ok(None) };

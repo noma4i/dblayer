@@ -68,6 +68,7 @@ pub use open::DroppedRow;
 mod readers;
 mod references;
 pub(crate) mod reads;
+pub(crate) mod late_reads;
 mod reset;
 pub(crate) use reset::identity_of;
 mod rows;
@@ -260,6 +261,7 @@ pub struct Store {
     readers: Option<readers::Readers>,
     overlays: overlay::Overlays,
     reads: Arc<reads::Reads>,
+    pub(crate) late_reads: Arc<late_reads::LateReads>,
     hook: OnceLock<StoreHook>,
     commit_log: OnceLock<CommitLog>,
     newest_operation: std::sync::atomic::AtomicI64,
@@ -308,6 +310,7 @@ impl Store {
             readers: None,
             overlays: overlay::Overlays::new(0),
             reads: reads::Reads::new(),
+            late_reads: Default::default(),
             hook: OnceLock::new(),
             commit_log: OnceLock::new(),
             newest_operation: std::sync::atomic::AtomicI64::new(0),

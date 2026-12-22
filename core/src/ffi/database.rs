@@ -455,11 +455,13 @@ impl Database {
         let Some(declared) = this_db.returns.get(&operation).cloned() else {
             return Err(DbError::Invalid { detail: format!("operation {operation} is not declared in the specs") });
         };
+        let query = !declared.lands.is_empty() && this_db.reads.get(&operation).and_then(|read| crate::owners::calls::CallKind::declared_by(&read.document)) == Some(crate::owners::calls::CallKind::Query);
+        let read = query.then(|| this_db.db.open_late_read(epoch, declared.lands.iter().map(|landing| landing.model.as_str())));
         let root = this_db.run_departing(&admitted, epoch, operation, variables_json).await?;
         if !declared.lands.is_empty() {
             let (db, text, lands) = (this_db.db.clone(), root.clone(), declared.lands.clone());
             let rows = this_db.offload(move || crate::owners::write::answer::landed_rows(&db, &text, &lands).map_err(|detail| DbError::Invalid { detail })).await?;
-            let waiter = this_db.life.local_write(epoch, String::new(), crate::owners::write::outbox::LocalWriteKind::Landing(rows), String::new(), String::new());
+            let waiter = this_db.life.local_write(epoch, String::new(), crate::owners::write::outbox::LocalWriteKind::Landing { rows, read }, String::new(), String::new());
             this_db.outbox_answer(waiter, "land the answer").await?;
         }
         if !declared.refetch.is_empty() {

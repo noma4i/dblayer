@@ -12,8 +12,10 @@ pub(super) fn apply_common(writer: &mut RowWrite<'_>, op: &StoreOp, index: usize
             let source = if matches!(op, StoreOp::LocalRows { .. }) { crate::schema::RowSource::Local } else { source };
             let ids: Vec<String> = rows.iter().map(|row| row.row_id.clone()).collect();
             writer.prefetch(model, &ids, &writer.closing.clone())?;
+            let answer = matches!(op, StoreOp::Rows { .. });
             for row in rows {
-                if let Some(result) = writer.upsert(model, row, source)? { results.push(result); }
+                let written = if answer { writer.upsert_answer(model, row, source)? } else { writer.upsert(model, row, source)? };
+                if let Some(result) = written { results.push(result); }
             }
         }
         StoreOp::RemoveRows { model, ids } => {

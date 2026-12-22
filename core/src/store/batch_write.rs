@@ -118,7 +118,8 @@ impl Store {
         let changes_before = transaction.total_changes();
         let mut originals = BTreeMap::new();
         let mut results = Vec::new();
-        let mut writer = RowWrite { connection: &transaction, models: &inner.models, generation: inner.generation, revision, now, originals: &mut originals, closing: closing.clone(), candidates: 0, current: Default::default(), feed_fields: Default::default(), feed_tombstones: Default::default(), feed_hidden: None, carried: Default::default(), event: None };
+        let late = batch.ops.iter().find_map(|op| match op { crate::owners::store::StoreOp::ReadLanding(read) => Some(read.clone()), _ => None });
+        let mut writer = RowWrite { connection: &transaction, models: &inner.models, generation: inner.generation, revision, now, originals: &mut originals, closing: closing.clone(), candidates: 0, current: Default::default(), feed_fields: Default::default(), feed_tombstones: Default::default(), feed_hidden: None, carried: Default::default(), event: None, late, supplied: Vec::new() };
         let mut overlay = Vec::new();
         let rows_source = if batch.author == BatchAuthor::Outbox { crate::schema::RowSource::Response } else { crate::schema::RowSource::Page };
         let (observed, refused) = if batch.author == BatchAuthor::Feed {
@@ -150,7 +151,7 @@ impl Store {
                 resets.push((model.clone(), row_id.clone(), field.clone(), *position));
                 continue;
             }
-            if matches!(op, crate::owners::store::StoreOp::Show { .. }) { continue; }
+            if matches!(op, crate::owners::store::StoreOp::Show { .. } | crate::owners::store::StoreOp::ReadLanding(_)) { continue; }
             if let crate::owners::store::StoreOp::OweReread { model, id, relation } = op {
                 match super::reread_owed::owe(&mut writer, model, id, relation)? {
                     Some(super::reread_owed::Owed::New(result)) => results.push(result),
@@ -188,6 +189,7 @@ impl Store {
         }
         let writes_database = transaction.total_changes() > changes_before || results.iter().any(|result| !result.is_noop()) || virtual_changed;
         let candidates = writer.candidates;
+        let supplied = std::mem::take(&mut writer.supplied);
         let mut live_files = std::collections::HashSet::new();
         for file in files {
             let present: bool = transaction.query_row(include_str!("sql/batch_write/write_batch_prepared_select_file.sql"), [&file.record.id], |row| row.get(0))?;
@@ -245,6 +247,8 @@ impl Store {
             transaction.rollback()?;
             if position != current.position { self.overlays.publish(snapshot); }
         }
+        let destroyed = combined.rows.iter().filter(|change| change.kind == crate::store::RowChangeKind::Destroyed).map(|change| (change.row.model.to_string(), change.row.id.to_string()));
+        self.late_reads.committed(batch.stamp, supplied, &destroyed.chain(removed_rows.iter().cloned()).collect::<Vec<_>>());
         if let Some(journal) = journal { journal.finish(); }
         drop(synchronized);
         Ok(WrittenBatch { committed: self.commit_announcement(inner, combined), base_revision, observed, refused, live_files, discarded, expiry: (expiring, removed_memory, stale_parents), resets: (removed_operations, removed_rows, arms), candidates, pointer_rows, shown, ended_temps, swaps })
