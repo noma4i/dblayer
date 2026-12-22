@@ -253,11 +253,7 @@ impl TransferState {
         if let Some(text) = undeclared { return Self::refuse(fx, rep, Fault::Rejected(crate::owners::contract::RejectReason::Invalid(text))); }
         let mutation_failed = self.transfers.get(&id).is_some_and(|transfer| transfer.stage == TransferStage::Failed && transfer.signed_id.is_some() && transfer.error.as_deref() != Some("missing_file") && transfer.error.as_deref() != Some("RestoreFailed"));
         if mutation_failed && self.transfers.get(&id).is_some_and(|transfer| !transfer.intent_live) {
-            if let Some(transfer) = self.transfers.get_mut(&id) {
-                transfer.next_step = NextStep::Mutation;
-                transfer.stage = TransferStage::PersistingRetry;
-                transfer.retry_reply = Some(rep);
-            }
+            self.enter_mutation_retry(&[id], id, rep, fx);
             self.store(&[id], StoreKind::Retrying, fx);
             return;
         }
@@ -276,14 +272,12 @@ impl TransferState {
             if !asking { self.request_mutation_retry(&ids, fx); }
             return;
         }
-        let Some(transfer) = self.transfers.get_mut(&id) else { return };
         if mutation_failed {
-            transfer.next_step = NextStep::Mutation;
-            transfer.stage = TransferStage::PersistingRetry;
-            transfer.retry_reply = Some(rep);
+            self.enter_mutation_retry(&[id], id, rep, fx);
             self.request_mutation_retry(&[id], fx);
             return;
         }
+        let Some(transfer) = self.transfers.get_mut(&id) else { return };
         match transfer.stage {
             TransferStage::Ready | TransferStage::Uploading | TransferStage::Completing | TransferStage::BatchReady | TransferStage::Mutating => {
                 let receipt = self.receipt(id);
@@ -374,8 +368,10 @@ impl TransferState {
         if let Some(entry) = group.and_then(|group| self.groups.get_mut(&group)) { entry.phase = BatchPhase::Singles; }
         if let Some(rep) = rep { reply(fx, rep, TransferAnswer::Receipt(self.receipt(id))); }
         self.answer_joined(id, fx);
-        if let Some(group) = group { self.single_next(group, fx); }
-        else { self.store(&[id], StoreKind::BatchIntent, fx); }
+        if let Some(group) = group {
+            self.single_next(group, fx);
+            if self.stage_of(id) == Some(TransferStage::BatchReady) { self.rounds_idle(id, fx); }
+        } else { self.store(&[id], StoreKind::BatchIntent, fx); }
     }
 
     pub(super) fn retry_rejected(&mut self, id: TransferId, reason: RejectReason, fx: &mut Fx) {
@@ -386,6 +382,7 @@ impl TransferState {
             Self::refuse(fx, rep, fault.clone());
         }
         self.refuse_joined(id, &fault, fx);
+        self.rounds_idle(id, fx);
     }
 
     pub(super) fn failure_committed(&mut self, now: crate::runtime::Time, id: TransferId, fx: &mut Fx) {

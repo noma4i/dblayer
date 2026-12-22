@@ -241,17 +241,23 @@ impl TransferState {
         let Some(group) = self.group_entry(id) else { return false };
         let Some(phase) = self.phase_of(group).filter(|phase| *phase != BatchPhase::Collecting) else { return false };
         let ids: Vec<TransferId> = if phase == BatchPhase::Mutating { self.remaining(group).into_iter().filter(|member| self.stage_of(*member) == Some(TransferStage::Failed)).collect() } else { vec![id] };
-        for &member in &ids {
+        self.enter_mutation_retry(&ids, id, rep, fx);
+        self.request_mutation_retry(&ids, fx);
+        true
+    }
+
+    /// The selected members hold a round from here until a refusal or the outcome of the mutation (P-XFER-05).
+    pub(super) fn enter_mutation_retry(&mut self, ids: &[TransferId], waiter: TransferId, rep: crate::owners::contract::ReplyId, fx: &mut Fx) {
+        for &member in ids {
             if let Some(transfer) = self.transfers.get_mut(&member) {
                 transfer.next_step = NextStep::Mutation;
                 transfer.stage = TransferStage::PersistingRetry;
             }
         }
-        if let Some(transfer) = self.transfers.get_mut(&id) {
+        if let Some(transfer) = self.transfers.get_mut(&waiter) {
             transfer.retry_reply = Some(rep);
         }
-        self.request_mutation_retry(&ids, fx);
-        true
+        self.rounds_cover(ids.to_vec(), fx);
     }
 
     pub(super) fn request_mutation_retry(&mut self, ids: &[TransferId], fx: &mut Fx) {
@@ -282,14 +288,17 @@ impl TransferState {
             Err(fault) => for id in ids {
                 let Some(transfer) = self.transfers.get_mut(&id) else { continue };
                 transfer.stage = TransferStage::Failed;
-                let Some(rep) = transfer.retry_reply.take() else { self.refuse_joined(id, &fault, fx); continue };
-                if matches!(fault, super::outbox::Fault::NotFound) && !transfer.intent_live {
-                    let key = transfer.key.clone();
-                    self.retry(&key, None, rep, fx);
-                } else {
-                    reply(fx, rep, TransferAnswer::Err(fault.clone()));
-                    self.refuse_joined(id, &fault, fx);
+                match transfer.retry_reply.take() {
+                    Some(rep) if matches!(fault, super::outbox::Fault::NotFound) && !transfer.intent_live => {
+                        let key = transfer.key.clone();
+                        self.retry(&key, None, rep, fx);
+                    }
+                    rep => {
+                        if let Some(rep) = rep { reply(fx, rep, TransferAnswer::Err(fault.clone())); }
+                        self.refuse_joined(id, &fault, fx);
+                    }
                 }
+                if self.stage_of(id) == Some(TransferStage::Failed) { self.rounds_idle(id, fx); }
             },
         }
     }
@@ -310,6 +319,5 @@ impl TransferState {
             self.answer_joined(id, fx);
             self.show(id, Shown::Uploading { progress: 100 }, fx);
         }
-        self.rounds_cover(ids.iter().copied().filter(|id| self.group_entry(*id).is_some()).collect(), fx);
     }
 }
