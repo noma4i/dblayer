@@ -7,7 +7,7 @@ use crate::owners::contract::Online;
 use crate::owners::store::{EffectRow, IntentEffects};
 use crate::owners::write::outbox::{Fault, OpSource, OutboxOutcome, ReserveTarget};
 use crate::owners::write::rounds::RoundsInput;
-use crate::owners::write::transfer::{BatchItem, Joint, Renumber, Shown, TransferAnswer, TransferId, TransferInput, TransferStage, SIGNED_ID_SENTINEL};
+use crate::owners::write::transfer::{BatchItem, Joint, Renumber, Shown, TransferAnswer, TransferEffect, TransferId, TransferInput, TransferStage, SIGNED_ID_SENTINEL};
 
 const KEY: &str = "Moment:r1:upload";
 const OTHER: &str = "Moment:r2:upload";
@@ -183,6 +183,40 @@ fn xfer_batch_singles_next() {
         stays_covered(&mut active, out);
     }
     assert_eq!((submits(&ends), active.len()), (0, 0), "every member is released at its end");
+}
+
+/// The single intents of `out` as `(op_id, member)`.
+fn single_intents(out: &Out) -> Vec<(u64, TransferId)> {
+    out.batches.iter().flat_map(|batch| batch.ops.iter()).filter_map(|op| if let crate::owners::store::StoreOp::Intent { op_id, origin: crate::owners::store::IntentOrigin::Transfer { transfer_id }, .. } = op { Some((*op_id, *transfer_id)) } else { None }).collect()
+}
+
+#[test]
+fn xfer_batch_singles_failed_order() {
+    let (mut twin, ids, outs) = accepted(&[KEY, OTHER, THIRD, FOURTH], 4, false);
+    let receipts: Vec<u64> = outs.iter().flat_map(|out| out.runs.iter()).filter_map(|run| if let TransferEffect::Reply { answer: TransferAnswer::Receipts(receipts), .. } = run { Some(receipts.iter().map(|receipt| receipt.op_id).collect::<Vec<_>>()) } else { None }).flatten().collect();
+    assert_eq!(receipts, ids, "the receipts follow the order of the elements");
+    twin.cancel(FOURTH);
+    twin.commit();
+    file_done(&mut twin, ids[0]);
+    file_done(&mut twin, ids[1]);
+    let first = file_done(&mut twin, ids[2]);
+    assert_eq!(first.submit_ops().iter().map(|op| op.origin.clone()).collect::<Vec<_>>(), vec![single(ids[0])]);
+
+    let failed = twin.mutation_outcome(KEY, OutboxOutcome::Failed { error: "boom".into() });
+    assert_eq!((single_intents(&failed), failed.submit_ops().len()), (vec![(ids[1], ids[1])], 0), "the failure starts the second intent");
+    let acknowledged = twin.commit();
+    assert_eq!((single_intents(&acknowledged), acknowledged.submit_ops().len()), (vec![], 0), "no third element while the second intent is in the Store");
+    let second = twin.commit();
+    let ops = second.submit_ops();
+    assert_eq!(ops.iter().map(|op| (op.origin.clone(), op.row_id.as_str(), variables(op))).collect::<Vec<_>>(), vec![(single(ids[1]), "r2", json!({"name": OTHER, "position": 0, "size": 0, "signedId": "signed"}))]);
+    assert_eq!(single_intents(&second), vec![], "no third intent before the second element ends");
+
+    let ended = twin.mutation_outcome(OTHER, OutboxOutcome::Confirmed { revision: 7, result: None, row_id: None });
+    assert_eq!((single_intents(&ended), ended.submit_ops().len()), (vec![(ids[2], ids[2])], 0));
+    assert!(twin.commit().submit_ops().is_empty());
+    let third = twin.commit();
+    let ops = third.submit_ops();
+    assert_eq!(ops.iter().map(|op| (op.origin.clone(), op.row_id.as_str(), variables(op))).collect::<Vec<_>>(), vec![(single(ids[2]), "r3", json!({"name": THIRD, "position": 0, "size": 0, "signedId": "signed"}))]);
 }
 
 #[test]
