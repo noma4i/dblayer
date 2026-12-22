@@ -16,6 +16,7 @@ Interrupted errors carry an optional `discardReason`. Update Swift pattern match
 - Open once at app start: `try await DB.open(...)` in Swift, suspend `DBlayer.open(context, ...)` in Kotlin. A second `open` while one is open fails. See [server sync](server-sync.md#connecting).
 - `DB.close()` and `DBlayer.close()` are async. A call before the first `open` fails with `NotOpen`. After a `close`, every call fails with `Closed` and a second `close` succeeds.
 - `DBlayer.database` and `DB.database` are not public. Use the generated calls and the `AccountScope`.
+- Do not open a database with 6.60.0 if it contains an upload with an unconfirmed final mutation. 6.60.0 cannot store the `unconfirmed` status. In a reproduced case, the open dropped 3 records and lost the queued operation. The upload showed as failed, and no PUT was sent. `openReport().dropped` names the dropped records. See [schema changes](getting-started.md#schema-changes).
 
 ## 3. Session
 
