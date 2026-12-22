@@ -560,7 +560,7 @@ end
 | `removes_on: ["DELETED"]`                           | kinds that delete the row without a payload. Other kinds reread. Needs a `node: :one` scope                                          |
 | `payload: "chat"`                                   | the event carries the row at this path: it lands before any reread. Needs a node scope, not with `id_of` or `via: :observed`         |
 | `id_of: { of: Message, field: :chatId }`            | an event that names another model: reread this model by the field the stored row of that model holds. Takes no `removes_on`          |
-| `server_revision :field`                            | a required non-local integer attribute: an incoming value below the stored one drops the row, equal or higher applies                |
+| `server_revision :field`                            | a required non-local integer attribute: a server value below the stored one or omitted drops the row, equal or higher applies        |
 | `cable_when :field`                                 | on a singleton model, the cable opens only while the stored row has this bool attribute true                                         |
 | `removed_by Message, match: { chatId: :chatId }`    | rows of this model whose fields equal the listed fields of a landed row of `Message` are removed in the same commit                  |
 

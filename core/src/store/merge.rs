@@ -45,14 +45,17 @@ pub(crate) enum RowKind {
 }
 
 /// `written`: what writes committed after the start of the query that answered `patch` supplied (O03a).
-/// The outer `None`: the server revision of `patch` is below the stored one (P-DATA-82), the whole row is dropped.
+/// The outer `None`: a server `patch` omits the declared revision or is below the stored one (P-DATA-82), the whole row is dropped.
 pub(crate) fn admitted_with_fields(reader: &Reader<'_>, kind: RowKind, admission: Admission<'_>, model: &str, patch: &Map<String, Value>, written: &[(String, Value)], spec: &ModelSpec, fields: Option<&HashMap<String, HashSet<String>>>, tombstones: Option<&std::collections::BTreeMap<String, i64>>, stored: Option<&std::collections::BTreeMap<String, super::rows::StoredRow>>) -> Result<Option<Option<Map<String, Value>>>, StoreError> {
     let Some(id) = patch.get("id").and_then(read_id) else { return Ok(Some(None)) };
     if kind == RowKind::Local {
         return Ok(Some(Some(patch.clone())));
     }
-    let stored = match stored { Some(rows) => rows.get(id.as_str()).cloned(), None => reader.stored_row(model, id.as_str())? };
     let revision = spec.server_revision.as_deref();
+    if revision.is_some_and(|field| !patch.contains_key(field)) {
+        return Ok(None);
+    }
+    let stored = match stored { Some(rows) => rows.get(id.as_str()).cloned(), None => reader.stored_row(model, id.as_str())? };
     let incoming = revision.and_then(|field| patch.get(field)).and_then(Value::as_i64);
     let held = revision.and_then(|field| match &stored {
         Some(stored) => stored.row.get(field),

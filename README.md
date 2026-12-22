@@ -48,7 +48,7 @@ The Apple binary exposes Swift only. `import DBlayer` gives an app no C module. 
 - **Background delivery.** Streams receive values from library threads. Disk reads use a bounded WAL connection pool beside the writer. Closing the database ends every stream and request. See [threading](docs/threading.md).
 - **Released readers finish.** A new iterator or collector on a released stream gets `closed` once and ends. A reader of a retired entity source gets one terminal value, and a refused `pull` does not consume it. See [claiming a reader](docs/value-bridge.md#claiming-a-reader).
 - **One core, two platforms.** All logic is Rust. Swift and Kotlin contain no business logic.
-- **Versioned cached rows.** Each row sent to Swift or Kotlin includes its stored revision, so readers can reject older values.
+- **Versioned cached rows.** Each row sent to Swift or Kotlin includes its stored revision, so readers can reject older values. A server row that omits a declared `server_revision` is not saved.
 - **Immediate cached entities.** The first reader gets a row already in memory without waiting for a subscription delivery or reading disk. Native callbacks never keep entity sources alive. Deliveries from a replaced database cannot overwrite current entities.
 
 ## Documentation

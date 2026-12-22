@@ -50,6 +50,7 @@
 - Send batch singles in order, one at a time, while each intent is saved.
 - Keep later mutation fields when an earlier query returns.
 - Compare server revisions before protecting mutation fields from earlier queries.
+- Drop server rows that omit a declared server revision.
 
 ### Removed
 
