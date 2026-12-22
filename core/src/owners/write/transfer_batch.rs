@@ -113,7 +113,7 @@ impl TransferState {
     /// `Singles`: the next element by order goes with its own mutation.
     pub(super) fn single_next(&mut self, group: u64, fx: &mut Fx) {
         let remaining = self.remaining(group);
-        if remaining.iter().any(|id| self.stage_of(*id) == Some(TransferStage::Mutating)) {
+        if remaining.iter().any(|id| matches!(self.stage_of(*id), Some(TransferStage::PersistingBatchIntent | TransferStage::Mutating))) {
             return;
         }
         let Some(&next) = remaining.iter().find(|id| self.stage_of(**id) == Some(TransferStage::BatchReady)) else { return };

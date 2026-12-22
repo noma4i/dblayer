@@ -47,6 +47,8 @@
 - Keep pending requests through power loss, so sequence numbers are not reused.
 - End uploads with `CompletedWithoutData` when a file step returns no data.
 - Keep the Android upload job running between batch uploads and their mutations.
+- Send batch singles in order, one at a time, while each intent is saved.
+- Keep later mutation fields when an earlier query returns.
 
 ### Removed
 
