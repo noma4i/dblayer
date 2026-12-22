@@ -1,6 +1,7 @@
 //! Owner-level tests of the owner `Transfer`: `Failed x Retry` of a mutation whose intent is gone or alive, and `RetryOutcome` of Outbox.
 
 use super::transfer_harness::*;
+use crate::owners::contract::ReplyId;
 use crate::owners::store::StoreOp;
 use crate::owners::write::outbox::{Fault, OpSource, OutboxOutcome};
 use crate::owners::write::transfer::{TransferAnswer, TransferId, TransferInput, TransferStage};
@@ -39,7 +40,7 @@ fn intent_cycles(out: &Out) -> Vec<(u32, u64)> {
 /// The transfers these steps asked a round for, and the transfers they released.
 fn rounds(outs: &[&Out]) -> (Vec<TransferId>, Vec<TransferId>) {
     let needed = outs.iter().flat_map(|out| out.round_needed()).flatten().collect();
-    (needed,outs.iter().flat_map(|out| out.round_idle()).collect())
+    (needed, outs.iter().flat_map(|out| out.round_idle()).collect())
 }
 
 fn recreated(twin: &mut Twin, id: TransferId, keyed: &str) {
@@ -95,15 +96,30 @@ fn xfer_retry_mutation_outcome() {
     assert_eq!((out.submits(), out.writes()), (0, 0));
 }
 
+/// A refused retry ends the round coverage it asked for and starts nothing.
+fn refused(twin: &Twin, id: TransferId, reply: ReplyId, asked: &Out, out: &Out, fault: Fault) {
+    assert_eq!(rounds(&[asked]), (vec![id], vec![]), "the retry asks for one round");
+    assert_eq!(rounds(&[out]), (vec![], vec![id]), "the refusal releases it once");
+    assert_eq!((twin.stage(id), twin.t(id).cycle_id), (TransferStage::Failed, 1));
+    assert_eq!(Twin::fault(out, reply), Some(fault));
+    assert_eq!((out.writes(), out.submit_ops().len(), out.outbox_retries()), (0, 0, 0));
+    assert!(!twin.has_pending(), "no batch left that could start a new cycle");
+}
+
 #[test]
 fn xfer_retry_mutation_rejected() {
     let (mut twin, id) = failed_single();
-    let (reply, _) = twin.retry(KEY, None);
+    let (reply, asked) = twin.retry(KEY, None);
     let out = twin.post(TransferInput::RetryOutcome { cycles: vec![(id, 2)], result: Err(Fault::Invalid) });
-    assert_eq!((twin.stage(id), twin.t(id).cycle_id), (TransferStage::Failed, 1));
-    assert_eq!(Twin::fault(&out, reply), Some(Fault::Invalid));
+    refused(&twin, id, reply, &asked, &out, Fault::Invalid);
     let (reply, out) = twin.outcome(id, 1);
     assert_eq!(out.replies(reply), vec![TransferAnswer::Outcome(OutboxOutcome::Failed { error: "boom".into() }, None)], "the old cycle keeps its outcome");
+
+    // The Store refuses the batch that recreates the removed intent.
+    let (mut twin, id) = rejected_single();
+    let (reply, asked) = twin.retry(KEY, None);
+    let out = twin.reject(storage());
+    refused(&twin, id, reply, &asked, &out, Fault::Rejected(storage()));
 }
 
 #[test]
