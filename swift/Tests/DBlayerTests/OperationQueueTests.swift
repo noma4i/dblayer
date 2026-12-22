@@ -69,7 +69,8 @@ extension BridgeProbeTests {
     let changes = Cursor(try await Moment.recent.live.stream())
     try await Moment.feed.load()
     let moment = try #require(await changes.first("the loaded row") { $0.map(\.text) == ["m"] }?.first)
-    let queue = Cursor(try DB.account().operations().queues)
+    let account = try DB.account()
+    let queue = Cursor(account.operations().queues)
     let receipt = try await moment.update(text: "edited")
     do {
       _ = try await receipt.confirmed()
@@ -79,6 +80,21 @@ extension BridgeProbeTests {
     #expect(kept[0].action == "update")
     #expect(transport.calls.filter { $0.operationName == "UpdateMoment" }.count == 1)
     #expect((transport.cable as? EncryptedCablePeer)?.server.operationRequests("UpdateMoment") == 1)
+    transport.enqueue("UpdateMoment", failure: .CompletedWithoutData(receiptIds: ["m77"]))
+    let repeated = try await account.sendAgain(kept[0])
+    try #require(await finishes("the repeat ends", timeout: .seconds(10)) {
+      do {
+        try await repeated.confirmed()
+        Issue.record("the repeat confirmed")
+      } catch let DbError.CompletedWithoutData(receiptIds) {
+        #expect(receiptIds == ["m77"])
+      } catch {
+        Issue.record("the repeat ended with \(error)")
+      }
+    })
+    #expect(await queue.first("the queue is empty") { $0.isEmpty } != nil)
+    #expect(transport.calls.filter { $0.operationName == "UpdateMoment" }.count == 2)
+    #expect((transport.cable as? EncryptedCablePeer)?.server.operationRequests("UpdateMoment") == 2)
   }
 
   @Test @MainActor

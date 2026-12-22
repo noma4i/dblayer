@@ -91,7 +91,8 @@ class OperationQueueTest {
             openSignedClocked(modelsJSON, transport, QUEUE_DEFS, writeReceipts = true)
             Moment.feed.load()
             val moment = awaitWithin("the loaded moment") { Moment.recent.live.flow.first { it.isNotEmpty() } }.first()
-            val queue = QueueReader(this, AccountScope.current().operations().mapNotNull { (it as? OperationQueueItem.Queue)?.items })
+            val account = AccountScope.current()
+            val queue = QueueReader(this, account.operations().mapNotNull { (it as? OperationQueueItem.Queue)?.items })
             val receipt = moment.update(text = GraphQLNullable.Value("edited"))
             try {
                 receipt.confirmed()
@@ -102,6 +103,17 @@ class OperationQueueTest {
             assertEquals("update", kept.single().action)
             assertEquals(1, transport.calls.count { it.operationName == "UpdateMoment" })
             assertEquals(1, (transport.cable as EncryptedCablePeer).server.operationRequests("UpdateMoment"))
+            transport.enqueue("UpdateMoment", DbException.CompletedWithoutData(listOf("m77")))
+            val repeated = account.sendAgain(kept.single())
+            try {
+                repeated.confirmed()
+                throw AssertionError("the repeat confirmed")
+            } catch (error: DbException.CompletedWithoutData) {
+                assertEquals(listOf("m77"), error.receiptIds)
+            }
+            awaitWithin("the queue is empty") { queue.until { it.isEmpty() } }
+            assertEquals(2, transport.calls.count { it.operationName == "UpdateMoment" })
+            assertEquals(2, (transport.cable as EncryptedCablePeer).server.operationRequests("UpdateMoment"))
             queue.close()
         } finally { closeForCleanup() }
     }
