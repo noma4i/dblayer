@@ -92,6 +92,7 @@ pub(super) fn put_outcome(connection: &Connection, (owner, id, cycle_id): (crate
         OutboxOutcome::Failed { error } => ("failed", None, Some(error.as_str()), None),
         OutboxOutcome::Unconfirmed => ("unconfirmed", None, None, None),
         OutboxOutcome::Discarded => ("discarded", None, None, None),
+        OutboxOutcome::UploadCancelled => ("discarded", None, Some("upload_cancelled"), None),
         OutboxOutcome::Ended(_) => return Err(StoreError::Constraint("interrupted outcome is not durable".into())),
     };
     Ok(connection.execute(include_str!("sql/upload_ops/put_outcome.sql"), params![owner.column(), id, cycle, kind, rev, value, model, row_id, now])? == 1)
@@ -106,6 +107,7 @@ pub(super) fn outcome_of(kind: &str, revision: Option<i64>, value: Option<String
         ("unconfirmed", None, None) => OutboxOutcome::Unconfirmed,
         ("completed_without_data", None, Some(ids)) => OutboxOutcome::CompletedWithoutData { receipt_ids: serde_json::from_str(&ids).ok()? },
         ("discarded", None, None) => OutboxOutcome::Discarded,
+        ("discarded", None, Some(label)) if label == "upload_cancelled" => OutboxOutcome::UploadCancelled,
         _ => return None,
     })
 }

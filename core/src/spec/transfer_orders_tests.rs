@@ -49,7 +49,7 @@ fn xfer_orders_outcome() {
                 "discarded" => {
                     let mut twin = Twin::offline();
                     let id = twin.accepted(KEY, 2);
-                    (twin, id, OutboxOutcome::Discarded)
+                    (twin, id, OutboxOutcome::UploadCancelled)
                 }
                 _ => {
                     let mut twin = Twin::new();
@@ -443,6 +443,7 @@ fn xfer_orders_saved_outcome() {
     let cases: Vec<(Option<OutboxOutcome>, TransferStage)> = vec![
         (Some(OutboxOutcome::Confirmed { revision: 2, result: None, row_id: None }), TransferStage::Removing),
         (Some(OutboxOutcome::Discarded), TransferStage::Removing),
+        (Some(OutboxOutcome::UploadCancelled), TransferStage::Removing),
         (Some(OutboxOutcome::Rejected { error: "e".into() }), TransferStage::PersistingFailure),
         (Some(OutboxOutcome::Failed { error: "e".into() }), TransferStage::PersistingFailure),
         (None, TransferStage::Failed),

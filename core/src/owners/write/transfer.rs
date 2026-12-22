@@ -329,7 +329,7 @@ impl TransferState {
         if kind == StoreKind::BatchIntent {
             return self.store_batch_intent(ids, fx);
         }
-        let leaving: Vec<TransferId> = if kind == StoreKind::Removed { ids.iter().copied().filter(|id| matches!(self.transfers.get(id).and_then(|transfer| transfer.removal.as_ref()), Some(Removal::Cancel))).collect() } else { Vec::new() };
+        let leaving: Vec<TransferId> = if kind == StoreKind::Removed { ids.iter().copied().filter(|id| matches!(self.transfers.get(id).and_then(|transfer| transfer.removal.as_ref()), Some(Removal::Cancel(_)))).collect() } else { Vec::new() };
         let numbers: Vec<StoreOp> = leaving.into_iter().flat_map(|id| self.renumber_after(id)).collect();
         let mut prefix = Vec::new();
         if kind == StoreKind::SyncUpload {
@@ -374,9 +374,9 @@ impl TransferState {
                         }
                     }
                     ops.push(Self::remove_upload(transfer));
-                    if let Some(request_id) = transfer.init_open.filter(|_| matches!(transfer.removal, Some(Removal::Cancel | Removal::Discarded))).and_then(|request_id| Self::init_request(transfer, request_id)) { ops.push(StoreOp::ReleaseInit { request_id }); }
+                    if let Some(request_id) = transfer.init_open.filter(|_| matches!(transfer.removal, Some(Removal::Cancel(_) | Removal::UploadCancelled | Removal::Discarded))).and_then(|request_id| Self::init_request(transfer, request_id)) { ops.push(StoreOp::ReleaseInit { request_id }); }
                     if transfer.restore_element.is_some() { ops.push(Self::shown_op(transfer, Shown::Gone)); }
-                    ops.push(StoreOp::Outcome { owner: OutcomeOwner::Transfer, id, cycle_id: transfer.cycle_id, model: transfer.mutation.model.clone(), outcome: transfer.outcomes.get(&transfer.cycle_id).filter(|outcome| !matches!(outcome, OutboxOutcome::Ended(_))).cloned().unwrap_or(OutboxOutcome::Discarded) });
+                    ops.push(StoreOp::Outcome { owner: OutcomeOwner::Transfer, id, cycle_id: transfer.cycle_id, model: transfer.mutation.model.clone(), outcome: transfer.outcomes.get(&transfer.cycle_id).filter(|outcome| !matches!(outcome, OutboxOutcome::Ended(_))).cloned().unwrap_or_else(|| match &transfer.removal { Some(Removal::Cancel(outcome)) => outcome.clone(), Some(Removal::UploadCancelled) => OutboxOutcome::UploadCancelled, _ => OutboxOutcome::Discarded }) });
                     if let Some(upload_id) = transfer.removal.as_ref().and_then(|removal| Self::removal_orphan(transfer, removal)) {
                         ops.push(StoreOp::UploadOrphan { upload_id, key: transfer.key.clone() });
                     }
@@ -522,8 +522,8 @@ impl TransferState {
 
     pub(super) fn removal_orphan(transfer: &Transfer, removal: &Removal) -> Option<String> {
         match removal {
-            Removal::Cancel => Self::orphan_of(transfer),
-            Removal::Discarded | Removal::WithoutData { .. } => transfer.upload_id.clone().filter(|_| !transfer.aborted),
+            Removal::Cancel(_) => Self::orphan_of(transfer),
+            Removal::Discarded | Removal::UploadCancelled | Removal::WithoutData { .. } => transfer.upload_id.clone().filter(|_| !transfer.aborted),
             _ => None,
         }
     }

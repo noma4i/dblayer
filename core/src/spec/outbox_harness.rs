@@ -13,7 +13,7 @@ use std::any::Any;
 use std::sync::PoisonError;
 use crate::spec::support::committed_at;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum RWhy { Rejected, Discarded }
+pub(super) enum RWhy { Rejected, Discarded, UploadCancelled }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum St { None, WaitingDeclaration, Submitting, Queued, PersistingAttempt, Sending, Landing, RollingBack(RWhy), MarkingFailed, MarkingRetry, Failed, MarkingUnconfirmed, Unconfirmed, Done }
@@ -43,7 +43,7 @@ impl Ctx {
 pub(super) enum In { EpochEnded(End), Closing }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Out { Confirmed, Rejected, Failed, Unconfirmed, CompletedWithoutData, Discarded, Ended(End) }
+pub(super) enum Out { Confirmed, Rejected, Failed, Unconfirmed, CompletedWithoutData, Discarded, UploadCancelled, Ended(End) }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum End { SessionEnded, Closed }
@@ -272,6 +272,7 @@ pub(super) fn stage_of(stage: Stage) -> St {
         Stage::Landing => St::Landing,
         Stage::RollingBack(Why::Rejected) => St::RollingBack(RWhy::Rejected),
         Stage::RollingBack(Why::Discarded) => St::RollingBack(RWhy::Discarded),
+        Stage::RollingBack(Why::UploadCancelled) => St::RollingBack(RWhy::UploadCancelled),
         Stage::WaitingDeclaration => St::WaitingDeclaration,
         Stage::PersistingAttempt => St::PersistingAttempt,
         Stage::MarkingFailed => St::MarkingFailed,
@@ -291,6 +292,7 @@ pub(super) fn out_of(outcome: &o::OutboxOutcome) -> Out {
         o::OutboxOutcome::Unconfirmed => Out::Unconfirmed,
         o::OutboxOutcome::CompletedWithoutData { .. } => Out::CompletedWithoutData,
         o::OutboxOutcome::Discarded => Out::Discarded,
+        o::OutboxOutcome::UploadCancelled => Out::UploadCancelled,
         o::OutboxOutcome::Ended(crate::ffi::EndCause::Closed) => Out::Ended(End::Closed),
         o::OutboxOutcome::Ended(_) => Out::Ended(End::SessionEnded),
     }
@@ -515,6 +517,14 @@ pub(super) fn reach(state: St, ctx: &Ctx) -> (Twin, OpId) {
             let id = twin.submit("r", policy, ctx.transfer);
             twin.committed(id);
             twin.post(OutboxInput::Discard { model: "Moment".into(), row_id: "r".into(), action: None, reply: DISCARD_REPLY });
+            twin.post(OutboxInput::Online(Online(ctx.online)));
+            id
+        }
+        St::RollingBack(RWhy::UploadCancelled) => {
+            twin.post(OutboxInput::Online(Online(false)));
+            let id = twin.submit("r", policy, true);
+            twin.committed(id);
+            twin.post(OutboxInput::CancelTransfer { epoch: EPOCH, transfer_id: 1, cycle_id: 1 });
             twin.post(OutboxInput::Online(Online(ctx.online)));
             id
         }

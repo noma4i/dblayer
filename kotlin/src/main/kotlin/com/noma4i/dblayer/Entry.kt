@@ -9,6 +9,7 @@ import kotlinx.serialization.json.JsonObject
 val DiscardReason.rawValue: String
     get() = when (this) {
         DiscardReason.TARGET_REMOVED_WHILE_WAITING -> "target_removed_while_waiting"
+        DiscardReason.UPLOAD_CANCELLED -> "upload_cancelled"
     }
 
 object DBlayer {

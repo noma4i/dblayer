@@ -11,7 +11,8 @@ impl TransferState {
     fn refuse(fx: &mut Fx, rep: ReplyId, fault: Fault) { reply(fx, rep, TransferAnswer::Err(fault)); }
 
     fn begin_cancel(&mut self, id: TransferId, cancel: Option<(ReplyId, bool)>, prior: Option<TransferStage>, fx: &mut Fx) {
-        self.remove_with(id, Removal::Cancel, fx);
+        let outcome = if cancel.is_some_and(|(_, cancelled)| cancelled) { OutboxOutcome::UploadCancelled } else { OutboxOutcome::Discarded };
+        self.remove_with(id, Removal::Cancel(outcome), fx);
         if let Some(transfer) = self.transfers.get_mut(&id) {
             transfer.cancel_replies.extend(cancel);
             transfer.prior = prior;
@@ -421,7 +422,7 @@ impl TransferState {
         let cancels = std::mem::take(&mut transfer.cancel_replies);
         let accept = transfer.accept_reply.take();
         let waiters = std::mem::take(&mut transfer.discard_waiters);
-        let withdrawn = matches!(removal, Removal::Discarded);
+        let withdrawn = matches!(removal, Removal::Discarded | Removal::UploadCancelled);
         for rep in std::mem::take(&mut transfer.withdraw_waiters) { reply(fx, rep, TransferAnswer::Cancelled(withdrawn)); }
         let mut cancels = cancels;
         let mut kept = Vec::new();
@@ -435,8 +436,8 @@ impl TransferState {
         transfer.commands = kept;
         let group = transfer.batch_id.and_then(|group| self.groups.get_mut(&group).and_then(|group| group.reply.take()));
         match removal {
-            Removal::Cancel => {
-                let cause = if cancels.iter().any(|(_, cancelled)| *cancelled) { crate::ffi::EndCause::Cancelled } else { crate::ffi::EndCause::Discarded };
+            Removal::Cancel(outcome) => {
+                let cause = if matches!(outcome, OutboxOutcome::UploadCancelled) { crate::ffi::EndCause::Cancelled } else { crate::ffi::EndCause::Discarded };
                 for (rep, cancel) in cancels {
                     reply(fx, rep, if cancel { TransferAnswer::Cancelled(true) } else { TransferAnswer::Ok });
                 }
@@ -449,7 +450,7 @@ impl TransferState {
                     reply(fx, rep, if cancel { TransferAnswer::Cancelled(false) } else { TransferAnswer::Err(Fault::NotFound) });
                 }
             }
-            Removal::Discarded => {
+            Removal::Discarded | Removal::UploadCancelled => {
                 for rep in waiters {
                     reply(fx, rep, TransferAnswer::Ok);
                 }
@@ -488,14 +489,15 @@ impl TransferState {
                 }
             }
             match removal.clone() {
-                Removal::Cancel | Removal::Discarded => self.settle(id, OutboxOutcome::Discarded, fx),
-                Removal::Confirmed(outcome) => self.settle(id, outcome, fx),
+                Removal::Cancel(outcome) | Removal::Confirmed(outcome) => self.settle(id, outcome, fx),
+                Removal::UploadCancelled => self.settle(id, OutboxOutcome::UploadCancelled, fx),
+                Removal::Discarded => self.settle(id, OutboxOutcome::Discarded, fx),
                 Removal::WithoutData { receipt_ids } => self.settle(id, OutboxOutcome::CompletedWithoutData { receipt_ids }, fx),
                 Removal::CopyFailed { .. } | Removal::Storage | Removal::Invalid { .. } => run(fx, TransferEffect::DeleteFile { path: file_id(id) }),
             }
             if let Some((file, _)) = self.transfers.get(&id).and_then(|transfer| transfer.keep_prepared.as_ref()) {
                 run(fx, TransferEffect::KeepPrepared { transfer_id: id, file: file.clone() });
-            } else if matches!(removal, Removal::Cancel | Removal::Discarded | Removal::Confirmed { .. } | Removal::WithoutData { .. }) && self.transfers.get(&id).is_some_and(|transfer| transfer.source.is_some() || transfer.restore_element.as_ref().is_some_and(|(_, holder)| holder.is_some())) {
+            } else if matches!(removal, Removal::Cancel(_) | Removal::UploadCancelled | Removal::Discarded | Removal::Confirmed { .. } | Removal::WithoutData { .. }) && self.transfers.get(&id).is_some_and(|transfer| transfer.source.is_some() || transfer.restore_element.as_ref().is_some_and(|(_, holder)| holder.is_some())) {
                 self.delete_copy(id, fx);
             }
             self.finish(id, fx);
@@ -532,7 +534,7 @@ impl TransferState {
         for &id in ids {
             let Some(transfer) = self.transfers.get_mut(&id) else { continue };
             match (transfer.prior, transfer.removal.clone()) {
-                (Some(prior), Some(Removal::Cancel)) => {
+                (Some(prior), Some(Removal::Cancel(_))) => {
                     transfer.stage = prior;
                     transfer.prior = None;
                     transfer.removal = None;
@@ -553,8 +555,9 @@ impl TransferState {
                     transfer.removal = None;
                     self.removal_replies(id, &removal, fx);
                     match removal {
-                        Removal::Cancel | Removal::Discarded => self.settle(id, OutboxOutcome::Discarded, fx),
-                        Removal::Confirmed(outcome) => self.settle(id, outcome, fx),
+                        Removal::Cancel(outcome) | Removal::Confirmed(outcome) => self.settle(id, outcome, fx),
+                        Removal::UploadCancelled => self.settle(id, OutboxOutcome::UploadCancelled, fx),
+                        Removal::Discarded => self.settle(id, OutboxOutcome::Discarded, fx),
                         Removal::WithoutData { receipt_ids } => self.settle(id, OutboxOutcome::CompletedWithoutData { receipt_ids }, fx),
                         Removal::CopyFailed { .. } | Removal::Storage | Removal::Invalid { .. } => {}
                     }

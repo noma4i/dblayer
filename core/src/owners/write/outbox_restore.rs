@@ -166,7 +166,7 @@ impl OutboxState {
         let orphaned: Vec<OpId> = self.orphan_transfers.iter().copied().filter(|id| self.ops.contains_key(id)).collect();
         for op_id in orphaned {
             self.waiting.remove(&op_id);
-            self.start_discard(op_id, fx);
+            self.start_discard(op_id, super::outbox_types::Why::Discarded, fx);
         }
         let mut deferred = std::mem::take(&mut self.deferred);
         deferred.sort_unstable();

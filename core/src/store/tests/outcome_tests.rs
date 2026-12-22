@@ -30,6 +30,23 @@ fn an_operation_outcome_written_with_the_intent_removal_survives_a_reopen_and_go
     assert_eq!(db.read_outcome(OutcomeOwner::Operation, 5, 1).unwrap(), None, "the end of the session removes the records of the account");
 }
 
+/// An explicit upload cancellation and a plain discard are two stored outcomes: the reopened store returns each as written.
+#[test]
+fn a_transfer_outcome_keeps_the_upload_cancellation_apart_from_a_discard_after_a_reopen() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("a.sqlite");
+    {
+        let db = Store::open_models(Some(file.as_path()), all_specs(), Arc::new(crate::runtime::SystemClock)).unwrap();
+        write(&db, BatchAuthor::Transfer, Vec::new(), vec![
+            StoreOp::Outcome { owner: OutcomeOwner::Transfer, id: 3, cycle_id: 1, model: "moments".into(), outcome: OutboxOutcome::UploadCancelled },
+            StoreOp::Outcome { owner: OutcomeOwner::Transfer, id: 4, cycle_id: 1, model: "moments".into(), outcome: OutboxOutcome::Discarded },
+        ]);
+    }
+    let db = Store::open_models(Some(file.as_path()), all_specs(), Arc::new(crate::runtime::SystemClock)).unwrap();
+    assert_eq!(db.read_outcome(OutcomeOwner::Transfer, 3, 1).unwrap(), Some(OutboxOutcome::UploadCancelled));
+    assert_eq!(db.read_outcome(OutcomeOwner::Transfer, 4, 1).unwrap(), Some(OutboxOutcome::Discarded));
+}
+
 /// A record of an operation lives 7 days: the restore names its id, so the owner never gives a new operation an id with a stale record.
 #[test]
 fn the_restore_names_the_highest_id_of_an_operation_record_as_the_floor_of_new_ids() {

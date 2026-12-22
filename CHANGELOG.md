@@ -20,6 +20,7 @@
 - Add `OperationInfo.repeatRowIds` with the rows of one unconfirmed write.
 - Return a `RepeatReceipt` from `sendAgain` whose `confirmed()` reports the final outcome.
 - Confirm a nonoptimistic write from a matching server row with `confirm_by` on `upsert`.
+- Add `upload_cancelled` discard reason for receipts of uploads cancelled by `cancelUpload`.
 - Add `writeReceipts` to `openSignedClocked` for testing unconfirmed writes.
 
 ### Changed

@@ -228,7 +228,7 @@ fn xfer_removing_committed_cancel() {
     assert_eq!((out.replies(reply), twin.stage(id), out.deletes(), out.shows(), out.round_idle()), (vec![TransferAnswer::Cancelled(true)], TransferStage::Done, 1, vec![Shown::Gone], vec![id]));
     assert!(out.replies(accept_reply).is_empty(), "the call of `upload` was answered with the receipt long ago");
     let (reply, out) = twin.outcome(id, 1);
-    assert_eq!(out.replies(reply), vec![TransferAnswer::Outcome(OutboxOutcome::Discarded, None)]);
+    assert_eq!(out.replies(reply), vec![TransferAnswer::Outcome(OutboxOutcome::UploadCancelled, None)]);
 }
 
 #[test]
@@ -709,7 +709,8 @@ fn xfer_end_discard_cancel_write_outcome() {
         twin.commit();
         let cycle = twin.t(id).cycle_id;
         let (_, out) = if cancel { twin.cancel(KEY) } else { twin.discard(KEY) };
-        assert_eq!(out.outcomes_written(), vec![(id, cycle, OutboxOutcome::Discarded)], "cancel={cancel}");
+        let expected = if cancel { OutboxOutcome::UploadCancelled } else { OutboxOutcome::Discarded };
+        assert_eq!(out.outcomes_written(), vec![(id, cycle, expected)], "cancel={cancel}");
     }
 }
 

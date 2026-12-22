@@ -460,7 +460,7 @@ impl OutboxState {
             CommitKind::Rollback => (!operation.answer_rows_dropped).then_some(StoreOp::RollBack { op_id }).into_iter().chain([StoreOp::RemoveIntent { op_id }, StoreOp::RemoveAnswer { request_id: operation.request_id }])
                 .chain(Self::rejection_debt(operation).map(|(model, id, relation)| StoreOp::OweReread { model, id, relation }))
                 .chain((operation.stage == Stage::RollingBack(Why::Rejected) && !operation.stale.is_empty()).then(|| StoreOp::StaleFamilies { families: operation.stale.clone() }))
-                .chain(((operation.pending_owned || operation.pair_in_flight) && operation.stage == Stage::RollingBack(Why::Discarded)).then_some(StoreOp::ReleasePendingOwner { request_id: operation.request_id }))
+                .chain(((operation.pending_owned || operation.pair_in_flight) && matches!(operation.stage, Stage::RollingBack(why) if why.discards())).then_some(StoreOp::ReleasePendingOwner { request_id: operation.request_id }))
                 .collect(),
             CommitKind::ErrorMark => vec![StoreOp::MarkError { op_id, error: Some(operation.error.clone().unwrap_or_else(|| "refused".into())) }, StoreOp::RemoveAnswer { request_id: operation.request_id }],
             CommitKind::Unconfirmed => vec![if operation.consented { StoreOp::ReplaceConsented { op_id, cycle_id: operation.cycle_id } } else { StoreOp::MarkUnconfirmed { op_id } }, StoreOp::RemoveAnswer { request_id: operation.request_id }],
@@ -472,12 +472,12 @@ impl OutboxState {
         };
         let terminal = match kind {
             CommitKind::Land => Some(operation.outcome.clone().unwrap_or_else(|| OutboxOutcome::Confirmed { revision: 0, result: operation.result.clone(), row_id: Some(operation.landed.clone().unwrap_or_else(|| operation.op.row_id.clone())) })),
-            CommitKind::Rollback => Some(if operation.stage == Stage::RollingBack(Why::Discarded) { OutboxOutcome::Discarded } else { OutboxOutcome::Rejected { error: operation.reject_error.clone().unwrap_or_else(|| "refused".into()) } }),
+            CommitKind::Rollback => Some(match operation.stage { Stage::RollingBack(why) => Self::rollback_outcome(operation, why), _ => Self::rollback_outcome(operation, Why::Rejected) }),
             CommitKind::ErrorMark => Some(OutboxOutcome::Failed { error: operation.error.clone().unwrap_or_else(|| "refused".into()) }),
             CommitKind::Unconfirmed if !operation.consented => Some(OutboxOutcome::Unconfirmed),
             _ => None,
         };
-        if kind == CommitKind::Rollback && operation.stage == Stage::RollingBack(Why::Discarded) {
+        if kind == CommitKind::Rollback && matches!(operation.stage, Stage::RollingBack(why) if why.discards()) {
             if let OpSource::TransferGroup { members, .. } = &operation.op.origin { if let [member] = members.as_slice() { ops.push(StoreOp::RemoveUploadByTransferId { transfer_id: member.transfer_id }); } }
         }
         if kind == CommitKind::Land {
@@ -610,10 +610,19 @@ impl OutboxState {
     pub(super) fn discard_failed_outcome(&mut self, op_id: OpId, cycle: u64, error: String, fx: &mut Effects<Outbox>) {
         if self.confirmed_discards.contains_key(&op_id) { return; }
         self.confirmed_discards.insert(op_id, (cycle, error));
-        self.start_discard(op_id, fx);
+        self.start_discard(op_id, Why::Discarded, fx);
     }
 
     /// The record of the outcome of the cycle of the operation itself, whatever made the operation.
+    /// The one outcome of a rollback commit: the stored record and the delivered result both come from here.
+    pub(super) fn rollback_outcome(operation: &QueuedOperation, why: Why) -> OutboxOutcome {
+        match why {
+            Why::Discarded => OutboxOutcome::Discarded,
+            Why::UploadCancelled => OutboxOutcome::UploadCancelled,
+            Why::Rejected => OutboxOutcome::Rejected { error: operation.reject_error.clone().unwrap_or_else(|| "refused".into()) },
+        }
+    }
+
     pub(super) fn own_outcome_record(operation: &QueuedOperation, outcome: &OutboxOutcome) -> StoreOp {
         StoreOp::Outcome { owner: OutcomeOwner::Operation, id: operation.op_id, cycle_id: operation.cycle_id, model: operation.op.model.clone(), outcome: outcome.clone() }
     }

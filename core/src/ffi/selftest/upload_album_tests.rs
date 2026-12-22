@@ -8,7 +8,7 @@ use super::upload_answer_tests::{announce_receipts, consent_reopened, last_seque
 use super::upload_stand::{shows, watched, Answer, OpenOrder, Stand};
 use crate::ffi::upload_wire::{WireUploadBatch, WireUploadItem};
 use crate::ffi::wire::{WireSyncState, WireUploadStatus};
-use crate::ffi::{Database, DbError, OperationInfo, OperationQueueStatus, ReadRequest, ReadValue, WireBatchReceipt, WireOperationReceipt};
+use crate::ffi::{Database, DbError, DiscardReason, OperationInfo, OperationQueueStatus, ReadRequest, ReadValue, WireBatchReceipt, WireOperationReceipt};
 use crate::test_wait::settled_showing;
 use crate::transport::{NetworkPurpose, TransferStep};
 
@@ -67,6 +67,13 @@ async fn outcome_of(database: &Database, receipt: &WireOperationReceipt) -> Stri
         Err(DbError::Rejected { failure, .. }) => format!("rejected {}", failure.message),
         Err(DbError::NoSession { .. } | DbError::Interrupted { .. }) => "interrupted".into(),
         Err(error) => panic!("unexpected receipt error: {error:?}"),
+    }
+}
+
+async fn interrupted_by(database: &Database, receipt: &WireOperationReceipt) -> (String, Option<DiscardReason>) {
+    match bound(database.confirmed(receipt.clone(), false)).await {
+        Err(DbError::Interrupted { detail, discard_reason }) => (detail, discard_reason),
+        other => panic!("expected an interrupted receipt, got {other:?}"),
     }
 }
 
@@ -195,6 +202,9 @@ async fn cancelling_the_middle_file_keeps_the_other_files_in_order() {
     first.release();
 
     assert_eq!(outcomes(&database, &receipt).await, ["confirmed a0", "interrupted", "confirmed a2"]);
+    let (detail, reason) = interrupted_by(&database, &receipt.items[1].receipt).await;
+    assert_eq!(detail, "Discarded");
+    assert_eq!(reason, Some(DiscardReason::UploadCancelled));
     assert_eq!(keys_of(&sent_items(&stand)), ["key-0", "key-2"]);
     assert_eq!(stand.script.count("CreateBlob"), 2);
     database.close_now();
@@ -218,6 +228,7 @@ async fn shifting_a_batch_during_a_held_request_keeps_the_file_owner() {
     held.release();
 
     assert_eq!(outcomes(&database, &receipt).await, ["interrupted", "confirmed a1", "confirmed a2"]);
+    assert_eq!(interrupted_by(&database, &receipt.items[0].receipt).await, ("Discarded".to_string(), None));
     let puts = stand.puts.seen.lock().unwrap().clone();
     let (second, third) = (puts.iter().find(|put| put.item == "key-1").expect("the second file"), puts.iter().find(|put| put.item == "key-2").expect("the third file"));
     assert_eq!(second.operation, third.operation);

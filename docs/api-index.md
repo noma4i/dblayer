@@ -88,6 +88,7 @@ Every public name of the Swift package and the Kotlin module, with the section t
 | `TransferItem` (`UploadInfo`), `UploadStatusStream` (Swift), `AccountScope.uploadStatus` as a `ValueStream` (Kotlin)                                                                     | [rules](files.md#transfer-rules)                                                                                                                |
 | `AccountScope.stage`, `AccountScope.stage(..., row:)`, `AccountScope.forgetPrepared`, `StagedUpload` (`id`, `action`, `commit`, `discard`, `cancelUpload`), `AccountScope.uploadStatus(staged)`, `Model.stage<Action>` | [upload before the final mutation](files.md#upload-before-the-final-mutation) |
 | `cancelUpload`                                                                                                          | [rules](files.md#transfer-rules)                                                                                                                |
+| `DiscardReason.uploadCancelled` (Swift), `DiscardReason.UPLOAD_CANCELLED` (Kotlin), raw `upload_cancelled` | [errors](errors.md) |
 
 ## Values inside generated code
 

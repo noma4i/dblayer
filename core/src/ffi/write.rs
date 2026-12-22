@@ -22,6 +22,13 @@ pub struct WireConfirmed {
     pub answer_json: Option<String>,
 }
 
+/// The interrupted error of a discard that carries its typed reason.
+pub(super) fn discarded_for(reason: super::DiscardReason) -> DbError {
+    let mut error = super::cause_error(&super::EndCause::Discarded);
+    if let DbError::Interrupted { discard_reason, .. } = &mut error { *discard_reason = Some(reason); }
+    error
+}
+
 /// The error of a call that an owner refused.
 pub(super) fn refused(fault: Fault, what: &str) -> DbError {
     use crate::owners::contract::RejectReason;
@@ -33,11 +40,7 @@ pub(super) fn refused(fault: Fault, what: &str) -> DbError {
         Fault::Landing => DbError::InFlight { detail: format!("{what}: the final answer of the previous upload is landing") },
         Fault::PreviousUploadRunning => DbError::PreviousUploadRunning { detail: format!("{what}: the previous upload of the target is sending its final mutation") },
         Fault::Ended(cause) => super::cause_error(&cause),
-        Fault::Discarded { reason } => {
-            let mut error = super::cause_error(&super::EndCause::Discarded);
-            if let DbError::Interrupted { discard_reason, .. } = &mut error { *discard_reason = Some(reason); }
-            error
-        }
+        Fault::Discarded { reason } => discarded_for(reason),
         Fault::RestoreFailed => DbError::Invalid { detail: format!("{what}: the stored operation cannot be read, discard it") },
         Fault::StateLost => DbError::Session { code: crate::transport::SessionCode::StateLost, detail: "the pending request of the session was lost".into() },
         Fault::Runtime(detail) => DbError::Runtime { detail },
@@ -382,6 +385,7 @@ impl Database {
             OutboxOutcome::Unconfirmed => Err(DbError::Unconfirmed),
             OutboxOutcome::CompletedWithoutData { receipt_ids } => Err(DbError::CompletedWithoutData { receipt_ids }),
             OutboxOutcome::Discarded => Err(super::cause_error(&super::EndCause::Discarded)),
+            OutboxOutcome::UploadCancelled => Err(discarded_for(super::DiscardReason::UploadCancelled)),
             OutboxOutcome::Ended(cause) => Err(super::cause_error(&cause)),
         }
     }

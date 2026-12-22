@@ -16,7 +16,7 @@ impl TransferState {
         let transfer = self.transfers.get(&id).ok_or(Fault::NotFound)?;
         match transfer.stage {
             TransferStage::AwaitingSource => Ok(id),
-            TransferStage::Removing if matches!(transfer.removal, Some(Removal::Cancel)) => Err(Fault::NotFound),
+            TransferStage::Removing if matches!(transfer.removal, Some(Removal::Cancel(_))) => Err(Fault::NotFound),
             TransferStage::Copying | TransferStage::PersistingCopy if transfer.supply_back.is_some() => Err(Fault::InFlight),
             _ => Err(Fault::Invalid),
         }

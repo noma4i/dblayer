@@ -608,7 +608,10 @@ pub enum TransferStage {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Removal {
-    Cancel,
+    /// The transfer leaves by its own command: the winning command decides the outcome (`Discarded` or `UploadCancelled`).
+    Cancel(crate::owners::write::outbox::OutboxOutcome),
+    /// The Outbox proved the withdrawal of the final request for `cancel_upload`.
+    UploadCancelled,
     /// The final write ran: the outcome of its cycle, with rows or without data.
     Confirmed(crate::owners::write::outbox::OutboxOutcome),
     /// A file step ran without data: the unsent write and its optimistic effects go.

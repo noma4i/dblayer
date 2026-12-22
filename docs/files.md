@@ -412,6 +412,7 @@ A finished upload closes its operation and removes its entry from `uploads`, . T
 - `upload` on a row that does not exist is accepted: it opens a transfer with no optimistic value and the answer of the final mutation writes the row. A call checks its arguments in this order: `Closed` or `NoSession` first, then `Invalid` (an empty or unreadable file, an undeclared action or variables). A missing row is no refusal.
 - `scope.uploadStatus(row, action)` streams the status of one transfer (`UploadInfo`, the same type as `uploads[action]`, with the `revision` of the change). Its last item is `ended` with the cause.
 - `cancelUpload(action)` returns `true` when it stopped the transfer, in any stage of the transfer: a call that meets a step of the library waits for the end of that step and gets the outcome of the removal, so the call is never repeated. It returns `false` once the final mutation left for the server. A final mutation that waits to be sent is withdrawn: the call returns `true` after the removal is saved, and nothing is sent after a reconnect or a restart. `retry(action)` sends a failed transfer again and `discard(action)` removes it with its optimistic row.
+- When `cancelUpload(action)` cancels an open upload, its receipt stays readable and `confirmed()` throws `Interrupted` with detail `Discarded` and `discardReason` `upload_cancelled` (Swift `.uploadCancelled`, Kotlin `DiscardReason.UPLOAD_CANCELLED`). See [errors](errors.md).
 
 ## Upload before the final mutation
 

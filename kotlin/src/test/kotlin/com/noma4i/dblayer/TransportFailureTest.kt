@@ -12,12 +12,17 @@ import javax.net.ssl.SSLHandshakeException
 class TransportFailureTest {
     @Test
     fun interruptionRoundTripKeepsEachReasonWithItsError() {
-        for (expected in listOf(DiscardReason.TARGET_REMOVED_WHILE_WAITING, null)) {
+        val pairs = listOf<Pair<DiscardReason?, String?>>(
+            DiscardReason.TARGET_REMOVED_WHILE_WAITING to "target_removed_while_waiting",
+            DiscardReason.UPLOAD_CANCELLED to "upload_cancelled",
+            null to null,
+        )
+        for ((expected, raw) in pairs) {
             val error = DbException.Interrupted("Discarded", expected)
             val returned = FfiConverterTypeDbError.lift(FfiConverterTypeDbError.lower(error)) as DbException.Interrupted
             assertEquals("Discarded", returned.detail)
             assertEquals(expected, returned.discardReason)
-            assertEquals(if (expected == null) null else "target_removed_while_waiting", returned.discardReason?.rawValue)
+            assertEquals(raw, returned.discardReason?.rawValue)
             assertEquals("detail=Discarded", returned.message)
         }
     }

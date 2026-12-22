@@ -5,7 +5,8 @@ import Testing
 struct TransportFailureTests {
   @Test
   func interruptionRoundTripKeepsEachReasonWithItsError() throws {
-    for expected in [DiscardReason.targetRemovedWhileWaiting, nil] {
+    let pairs: [(DiscardReason?, String?)] = [(.targetRemovedWhileWaiting, "target_removed_while_waiting"), (.uploadCancelled, "upload_cancelled"), (nil, nil)]
+    for (expected, raw) in pairs {
       let error = DbError.Interrupted(detail: "Discarded", discardReason: expected)
       let returned = try FfiConverterTypeDbError_lift(FfiConverterTypeDbError_lower(error))
       guard case let .Interrupted(detail, reason) = returned else {
@@ -14,7 +15,7 @@ struct TransportFailureTests {
       }
       #expect(detail == "Discarded")
       #expect(reason == expected)
-      #expect(reason?.rawValue == (expected == nil ? nil : "target_removed_while_waiting"))
+      #expect(reason?.rawValue == raw)
       #expect(returned.localizedDescription == "DBlayer.DbError.Interrupted(detail: \"Discarded\")")
     }
   }

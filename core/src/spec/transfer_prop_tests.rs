@@ -28,7 +28,7 @@ fn terminal_traces() -> Vec<(&'static str, Twin, TransferId, OutboxOutcome)> {
     let interrupted_id = interrupted.uploading(KEY, 2);
     vec![
         ("confirmed", confirmed, id, OutboxOutcome::Confirmed { revision: 4, result: None, row_id: None }),
-        ("discarded", discarded, discarded_id, OutboxOutcome::Discarded),
+        ("discarded", discarded, discarded_id, OutboxOutcome::UploadCancelled),
         ("failed", failed, failed_id, OutboxOutcome::Failed { error: super::transfer_harness::refusal() }),
         ("interrupted", interrupted, interrupted_id, OutboxOutcome::Ended(crate::ffi::EndCause::SessionEnded)),
     ]

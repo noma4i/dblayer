@@ -6,7 +6,7 @@ One Rust core serves iOS and Android. Swift and Kotlin only get thin bindings an
 
 Paginated scopes can use stored sequences to decide whether opening a stream needs a first-page request.
 
-Interrupted write commands carry a typed discard reason when their target is removed while they wait. See [errors](docs/errors.md).
+Interrupted write commands carry a typed discard reason when their target is removed while they wait, and the receipt of an open upload carries one when `cancelUpload` cancels the upload. See [errors](docs/errors.md).
 
 Generated APIs escape language keywords while preserving JSON keys. SQLite also accepts keyword fields in storage, indexes and queries.
 

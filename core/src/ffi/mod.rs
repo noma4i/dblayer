@@ -92,7 +92,7 @@ pub use crate::transport::{HttpRequest, RawFailure, RawOutcome};
 pub use transport::{ByteProgress, OnlineSink, PlatformObserver, PutTarget, Transport};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum DiscardReason { TargetRemovedWhileWaiting }
+pub enum DiscardReason { TargetRemovedWhileWaiting, UploadCancelled }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
 pub enum DbError {

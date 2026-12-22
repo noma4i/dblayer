@@ -268,15 +268,15 @@ impl OutboxState {
             Stage::Sending | Stage::Landing | Stage::WaitingDeclaration | Stage::Unconfirmed =>Self::reply(fx, reply, OutboxAnswer::Err(Fault::InFlight)),
             Stage::Queued | Stage::Failed => {
                 self.discard_waiters.push((op_id, reply));
-                self.start_discard(op_id, fx);
+                self.start_discard(op_id, Why::Discarded, fx);
             }
             Stage::RollingBack(_) => self.discard_waiters.push((op_id, reply)),
             Stage::Done => Self::reply(fx, reply, OutboxAnswer::Err(Fault::NotFound)),
         }
     }
 
-    pub(super) fn start_discard(&mut self, op_id: OpId, fx: &mut Effects<Outbox>) {
-        if let Some(operation) = self.ops.get_mut(&op_id) { operation.stage = Stage::RollingBack(Why::Discarded); }
+    pub(super) fn start_discard(&mut self, op_id: OpId, why: Why, fx: &mut Effects<Outbox>) {
+        if let Some(operation) = self.ops.get_mut(&op_id) { operation.stage = Stage::RollingBack(why); }
         self.store(op_id, CommitKind::Rollback, fx);
     }
 
@@ -616,7 +616,7 @@ impl OutboxState {
     fn cancel_proven(&mut self, transfer_id: u64, fx: &mut Effects<Outbox>) {
         let Some(active) = self.active.remove(&transfer_id) else { return };
         if let Some(operation) = self.ops.get_mut(&active.op_id) { operation.pair_in_flight = false; }
-        self.start_discard(active.op_id, fx);
+        self.start_discard(active.op_id, Why::UploadCancelled, fx);
     }
 
     pub(super) fn cancel_refused(&self, transfer_id: u64, cycle_id: u64, fx: &mut Effects<Outbox>) {

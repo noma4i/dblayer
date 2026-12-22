@@ -4,6 +4,7 @@ extension DiscardReason {
   public var rawValue: String {
     switch self {
     case .targetRemovedWhileWaiting: return "target_removed_while_waiting"
+    case .uploadCancelled: return "upload_cancelled"
     }
   }
 }

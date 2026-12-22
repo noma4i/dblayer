@@ -187,6 +187,10 @@ impl TransferState {
                 self.remove_with(id, Removal::Discarded, fx);
                 self.store(&[id], StoreKind::Removed, fx);
             }
+            Some(OutboxOutcome::UploadCancelled) => {
+                self.remove_with(id, Removal::UploadCancelled, fx);
+                self.store(&[id], StoreKind::Removed, fx);
+            }
             Some(OutboxOutcome::Rejected { error } | OutboxOutcome::Failed { error }) => {
                 if let (Some(saved_error), Some(_)) = (&row.failed, row.failed_at) {
                     self.failed_restored(id, saved_error.clone(), fx);

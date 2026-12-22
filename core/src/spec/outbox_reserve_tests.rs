@@ -102,6 +102,8 @@ fn cancel_refusals(sends: &[Sent]) -> usize { to_transfer(sends).iter().filter(|
 
 fn rolled_back(sends: &[Sent]) -> bool { batches(sends).iter().flatten().any(|op| matches!(op, StoreOp::RollBack { op_id: 4 })) }
 
+fn cancelled_outcomes(sends: &[Sent]) -> usize { batches(sends).iter().flatten().filter(|op| matches!(op, StoreOp::Outcome { owner: crate::owners::store::OutcomeOwner::Transfer, id: 1, cycle_id: 1, outcome: OutboxOutcome::UploadCancelled, .. })).count() }
+
 fn mutated(sends: &[Sent]) -> bool { sends.iter().any(|sent| matches!(sent, Sent::Session(SessionInput::Mutate { .. }))) }
 
 #[test]
@@ -134,6 +136,7 @@ fn out_cancel_of_a_sent_request_rolls_back_only_on_its_own_proof() {
 
         let (sends, _) = raw(&mut twin, answer(1, *req_id, proven));
         assert!(rolled_back(&sends) == proven && !mutated(&sends) && cancel_refusals(&sends) == usize::from(!proven), "offline {offline} proven {proven}: {sends:?}");
+        assert_eq!(cancelled_outcomes(&sends), usize::from(proven), "offline {offline} proven {proven}: the proven withdrawal writes the cancel outcome in its batch: {sends:?}");
         if !proven {
             let (sends, _) = raw(&mut twin, OutboxInput::Online(Online(true)));
             assert!(!rolled_back(&sends) && !mutated(&sends), "the request stays with its author: {sends:?}");
@@ -151,7 +154,7 @@ fn out_cancel_is_refused_without_a_proof() {
         let answer = |withdrawn| OutboxInput::Withdrawn { epoch: EPOCH, op_id: 4, req_id: *req_id, transfer: 1, withdrawn };
         let input = if removed { OutboxInput::RowRemoved { model: "Moment".into(), row_id: "r".into(), revision: 1 } } else { answer(false) };
         let (sends, _) = raw(&mut twin, input);
-        assert!(cancel_refusals(&sends) == 1 && !rolled_back(&sends), "removed {removed}: {sends:?}");
+        assert!(cancel_refusals(&sends) == 1 && !rolled_back(&sends) && cancelled_outcomes(&sends) == 0, "removed {removed}: {sends:?}");
         let (late, _) = raw(&mut twin, answer(true));
         assert!(cancel_refusals(&late) == 0 && !rolled_back(&late), "removed {removed}: {late:?}");
     }
@@ -170,7 +173,7 @@ fn out_cancel_of_a_restored_operation_depends_on_the_saved_pair() {
         raw(&mut restored, OutboxInput::RestoreReady { epoch: EPOCH });
         let (sends, _) = raw(&mut restored, CANCEL);
         if pending.is_none() {
-            assert!(rolled_back(&sends) && !mutated(&sends) && cancel_refusals(&sends) == 0, "never sent: {sends:?}");
+            assert!(rolled_back(&sends) && !mutated(&sends) && cancel_refusals(&sends) == 0 && cancelled_outcomes(&sends) == 1, "never sent: {sends:?}");
         } else {
             assert!(matches!(sends.as_slice(), [Sent::Transfer(TransferInput::CancelRefused { transfer_id: 1, cycle_id: 1 })]), "{sends:?}");
         }

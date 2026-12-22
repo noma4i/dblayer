@@ -2,7 +2,7 @@
 
 Steps to move an app to the current version of the library. Do them in this order.
 
-Interrupted errors carry an optional `discardReason`. Update Swift pattern matches for the additional associated value. The reason `target_removed_while_waiting` identifies a pending command whose target was removed.
+Interrupted errors carry an optional `discardReason`. Update Swift pattern matches for the additional associated value. The reason `target_removed_while_waiting` identifies a pending command whose target was removed. The reason `upload_cancelled` (Swift `.uploadCancelled`, Kotlin `DiscardReason.UPLOAD_CANCELLED`) identifies the receipt of an upload cancelled by `cancelUpload`. Add the case to exhaustive `switch` and `when` matches on `DiscardReason`. Match the typed reason.
 
 ## 1. Update the build
 

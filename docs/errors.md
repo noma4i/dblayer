@@ -28,7 +28,7 @@ Every call of the library fails with one typed error: `DbError` in Swift and `Db
 | `Runtime`, `Internal` | A task of the library failed, or it met a state it cannot serve, such as a damaged model event (`detail`). |
 | `CorruptManifest` | The manifest of the database file cannot be read. |
 
-An interrupted pending write command carries `discardReason` when its target is removed while it waits. Its `rawValue` is `target_removed_while_waiting` on Swift and Kotlin. Other interruptions have no discard reason. A receipt confirmation retains its operation outcome.
+An interrupted pending write command carries `discardReason` when its target is removed while it waits. Its `rawValue` is `target_removed_while_waiting` on Swift and Kotlin. When an explicit `cancelUpload(action)` cancels an open upload, its receipt stays readable and reports `Interrupted` with detail `Discarded` and `discardReason` `.uploadCancelled` on Swift and `DiscardReason.UPLOAD_CANCELLED` on Kotlin. Its `rawValue` is `upload_cancelled`. The reason applies to every wait on that cycle, current or later. A late `supplySource` or `failSource` on the cancelled upload still returns `NotFound`, which is a separate error. An ordinary `discard` has no reason. A cancel that is refused or fails, and a closed cycle, keep their own outcome. A receipt confirmation retains its operation outcome.
 
 A call that fails in order reports the first failing check. For `upload` the order is `Closed` or `NoSession`, then `Invalid`, then `InFlight`.
 

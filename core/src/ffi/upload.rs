@@ -500,6 +500,7 @@ impl Database {
             OutboxOutcome::Unconfirmed => Err(DbError::Unconfirmed),
             OutboxOutcome::CompletedWithoutData { receipt_ids } => Err(DbError::CompletedWithoutData { receipt_ids }),
             OutboxOutcome::Discarded => Err(super::cause_error(&super::EndCause::Discarded)),
+            OutboxOutcome::UploadCancelled => Err(super::write::discarded_for(super::DiscardReason::UploadCancelled)),
             OutboxOutcome::Ended(cause) => Err(super::cause_error(&cause)),
         }
     }

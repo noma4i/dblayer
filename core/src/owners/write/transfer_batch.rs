@@ -178,6 +178,7 @@ impl TransferState {
                 OutboxOutcome::Unconfirmed => self.unconfirmed(id, fx),
                 outcome @ (OutboxOutcome::Confirmed { .. } | OutboxOutcome::CompletedWithoutData { .. }) => self.remove_with(id, Removal::Confirmed(outcome.clone()), fx),
                 OutboxOutcome::Discarded => self.remove_with(id, Removal::Discarded, fx),
+                OutboxOutcome::UploadCancelled => self.remove_with(id, Removal::UploadCancelled, fx),
                 OutboxOutcome::Rejected { error } | OutboxOutcome::Failed { error } => {
                     self.mark_failure(now, id, error.clone(), fx);
                     if intent_removed {

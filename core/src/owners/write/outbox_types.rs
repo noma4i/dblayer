@@ -164,6 +164,8 @@ pub enum OutboxOutcome {
     /// The write ran and the server gives no result: only the ids the caller may see, in the server order.
     CompletedWithoutData { receipt_ids: Vec<String> },
     Discarded,
+    /// A transfer only: an explicit `cancel_upload` won the removal of the cycle.
+    UploadCancelled,
     Ended(crate::owners::read::deliveries::EndCause),
 }
 
@@ -372,6 +374,12 @@ pub enum OutboxEffect {
 pub enum Why {
     Rejected,
     Discarded,
+    /// The discard that a proven withdrawal for `cancel_upload` started.
+    UploadCancelled,
+}
+
+impl Why {
+    pub(super) fn discards(self) -> bool { matches!(self, Why::Discarded | Why::UploadCancelled) }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
