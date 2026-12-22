@@ -36,8 +36,15 @@ fn intent_cycles(out: &Out) -> Vec<(u32, u64)> {
     out.batches.iter().flat_map(|batch| batch.ops.iter()).filter_map(|op| if let StoreOp::Intent { attempts, cycle_id, .. } = op { Some((*attempts, *cycle_id)) } else { None }).collect()
 }
 
+/// The transfers these steps asked a round for, and the transfers they released.
+fn rounds(outs: &[&Out]) -> (Vec<TransferId>, Vec<TransferId>) {
+    let needed = outs.iter().flat_map(|out| out.round_needed()).flatten().collect();
+    (needed,outs.iter().flat_map(|out| out.round_idle()).collect())
+}
+
 fn recreated(twin: &mut Twin, id: TransferId, keyed: &str) {
-    let (reply, out) = twin.retry(keyed, None);
+    let (reply, asked) = twin.retry(keyed, None);
+    let out = &asked;
     assert_eq!((twin.stage(id), out.writes(), out.outbox_retries()), (TransferStage::PersistingRetry, 1, 0));
     assert!(out.replies(reply).is_empty(), "nothing before Committed");
     assert_eq!(out.kinds(), vec![crate::owners::store::UploadKind::Retrying]);
@@ -48,7 +55,10 @@ fn recreated(twin: &mut Twin, id: TransferId, keyed: &str) {
     assert_eq!(intent_ops(&out), vec![id], "the reserved op_id of the element");
     assert_eq!(intent_cycles(&out), vec![(1, 2)], "the first attempt of the repeated cycle");
     assert!(out.submit_ops().is_empty());
+    assert_eq!(rounds(&[&asked, &out]), (vec![id], vec![]), "only the retried transfer holds a round when its intent is persisted");
+    let persisted = out;
     let out = twin.commit();
+    assert_eq!(rounds(&[&asked, &persisted, &out]), (vec![id], vec![]), "the round is held through Submit");
     assert_eq!(twin.stage(id), TransferStage::Mutating);
     assert_eq!(out.submit_ops().len(), 1);
     assert_eq!(out.submit_ops()[0].origin, OpSource::Transfer { transfer_id: id, cycle_id: 2 });
@@ -75,9 +85,11 @@ fn xfer_batch_retry_missing() {
 #[test]
 fn xfer_retry_mutation_outcome() {
     let (mut twin, id) = failed_single();
-    let (reply, out) = twin.retry(KEY, None);
-    assert_eq!((twin.stage(id), out.outbox_retries(), out.writes()), (TransferStage::PersistingRetry, 1, 0));
+    let (reply, asked) = twin.retry(KEY, None);
+    assert_eq!((twin.stage(id), asked.outbox_retries(), asked.writes()), (TransferStage::PersistingRetry, 1, 0));
+    assert_eq!(rounds(&[&asked]), (vec![id], vec![]), "the round is held when the live intent is reused");
     let out = twin.post(TransferInput::RetryOutcome { cycles: vec![(id, 2)], result: Ok(4) });
+    assert_eq!(rounds(&[&asked, &out]), (vec![id], vec![]), "no release until the outcome of the mutation");
     assert_eq!((twin.stage(id), twin.t(id).cycle_id), (TransferStage::Mutating, 2));
     assert!(matches!(out.replies(reply).as_slice(), [TransferAnswer::Receipt(receipt)] if receipt.cycle_id == 2));
     assert_eq!((out.submits(), out.writes()), (0, 0));
