@@ -82,7 +82,7 @@ fi
 if [ "$part" = --jvm ]; then
   target_args=()
   for target in "${targets[@]}"; do target_args+=(--target "$target"); done
-  cargo build --release --manifest-path "$root/core/Cargo.toml" "${target_args[@]}"
+  cargo build --release -p dblayer-shared --manifest-path "$root/Cargo.toml" "${target_args[@]}"
   mkdir -p "$root/target/jvm-build"
   lipo -create "${outputs[1]}" "${outputs[2]}" -output "${outputs[0]}"
   printf '%s\n' "$hash" > "$stamp"
@@ -91,21 +91,21 @@ if [ "$part" = --jvm ]; then
 fi
 
 if [ "$part" = --host ]; then
-  (cd -- "$root" && PATH="$host_path" cargo build -p dblayer)
+  (cd -- "$root" && PATH="$host_path" cargo build -p dblayer-shared)
   library="$root/target/debug/libdblayer.dylib"
 fi
 PATH="$host_path" bash "$root/scripts/build_bindgen.sh"
 
 if [ "$part" != --host ]; then
   export_android_env
-  cargo build --release --manifest-path "$root/core/Cargo.toml" "${target_args[@]}"
+  cargo build --release -p dblayer-shared -p dblayer --manifest-path "$root/Cargo.toml" "${target_args[@]}"
   /bin/rm -rf "$module/src/main/jniLibs"
   for abi in "${abis[@]}"; do
     mkdir -p "$module/src/main/jniLibs/$abi"
     cp "$root/target/$(android_triple "$abi")/release/libdblayer.so" "$module/src/main/jniLibs/$abi/libdblayer.so"
     printf '%s\n' "$module/src/main/jniLibs/$abi/libdblayer.so"
   done
-  library="$root/target/aarch64-linux-android/release/libdblayer.a"
+  library="$root/target/aarch64-linux-android/release/libdblayer.rlib"
 fi
 
 bash "$root/scripts/generate_kotlin_bindings.sh" --bindgen "$root/target/bindgen-bin/uniffi-bindgen" \

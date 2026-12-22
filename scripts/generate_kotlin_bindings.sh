@@ -4,7 +4,7 @@ set -euo pipefail
 name="generate_kotlin_bindings.sh"
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 absolute() { printf '%s/%s' "$(cd -- "$(dirname -- "$1")" && pwd -P)" "$(basename -- "$1")"; }
-usage="usage: $name --bindgen <uniffi-bindgen> --library <libdblayer.a|.so|.dylib> --config <uniffi.toml> --out <directory>"
+usage="usage: $name --bindgen <uniffi-bindgen> --library <libdblayer.a|.rlib|.so|.dylib> --config <uniffi.toml> --out <directory>"
 bindgen="" library="" config="" out=""
 while [ "$#" -gt 0 ]; do
   case "$1" in

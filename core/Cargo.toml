@@ -4,7 +4,6 @@ version = "6.60.0"
 edition = "2021"
 
 [lib]
-crate-type = ["lib", "cdylib", "staticlib"]
 name = "dblayer"
 
 

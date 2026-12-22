@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
-members = ["core", "gen", "bindgen"]
+members = ["core", "gen", "bindgen", "core/native/static", "core/native/shared"]
+default-members = ["core", "gen", "bindgen"]
 exclude = ["core/vendor/statig_macro"]
 
 [profile.release]
@@ -9,6 +10,9 @@ lto = false
 codegen-units = 1
 strip = "symbols"
 panic = "unwind"
+
+[profile.dev]
+debug = "line-tables-only"
 
 [profile.dev.package.rsa]
 opt-level = 3

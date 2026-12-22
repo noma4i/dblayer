@@ -463,6 +463,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "dblayer-shared"
+version = "0.0.0"
+dependencies = [
+ "dblayer",
+]
+
+[[package]]
+name = "dblayer-static"
+version = "0.0.0"
+dependencies = [
+ "dblayer",
+]
+
+[[package]]
 name = "der"
 version = "0.7.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"

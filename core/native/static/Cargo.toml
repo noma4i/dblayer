@@ -1,0 +1,17 @@
+[package]
+name = "dblayer-static"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "dblayer"
+path = "lib.rs"
+crate-type = ["staticlib"]
+test = false
+doctest = false
+doc = false
+bench = false
+
+[dependencies]
+dblayer_core = { package = "dblayer", path = "../.." }
