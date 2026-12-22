@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 6.61.0 - 2026-12-22
 
 ### Added
 
@@ -139,9 +139,3 @@
 
 - Share a live row across views with independent readers through `AccountScope.projectedEntity`.
 - Read active rows in requested order without subscribing through `AccountScope.peekProjectedEntities`.
-
-## 6.58.1 - 2026-12-13
-
-### Fixed
-
-- Reload observed windows on reconnect after an offline refresh refusal.
