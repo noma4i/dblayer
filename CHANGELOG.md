@@ -28,6 +28,7 @@
 
 ### Fixed
 
+- Return `NotFound` for late source calls during upload cancellation.
 - Replay the saved upload request before later writes when group rules are unreadable.
 - Reject a retry of a held session write that carries an ended session epoch.
 - Keep an explicitly repeated write from expiring after a key change or restart.

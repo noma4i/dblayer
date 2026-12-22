@@ -41,6 +41,7 @@ The Apple binary exposes Swift only. `import DBlayer` gives an app no C module. 
 - **Full row ids in uploads.** An upload addresses its row by the full id, including colons, in every call and after a restart. See [uploads of a record](docs/files.md#uploads-of-a-record).
 - **Typed upload rows.** Models with upload actions generate `uploadValues` with optional typed fields. The generator refuses an upload parameter named `source`, `prepare`, `maxBytes`, `account` or `id` where the generated call uses it. See [typed row values](docs/files.md#typed-row-values).
 - **Android upload notifications.** The scheduled upload carries its initial notification. A user-initiated transfer keeps the network assigned to its job while Android restricts ordinary access for the app. See [Android background transfer](docs/files.md#android-background-transfer).
+- **Cancelled pending uploads.** While cancellation removes a pending upload, new `supplySource` and `failSource` calls return `NotFound`.
 - **Media preparation.** MediaLayer owns codecs and settings. DBlayer keeps its descriptor, handles restart and cancellation, and uploads the result.
 - **Background file reads.** Upload reads and checksums run off asynchronous executor threads. Cancellation does not wait for queued file work.
 - **Uploads in power saving.** Low Power Mode and Battery saver do not hold an upload. Only a lost network pauses it.

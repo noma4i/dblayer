@@ -10,14 +10,20 @@ use crate::owners::store::StoreOp;
 use crate::runtime::{Effect, Epoch, Outbound, RetryPolicy, Time};
 
 impl TransferState {
-    pub(super) fn supply_source(&mut self, epoch: Epoch, key: &str, source: SuppliedSource, rep: ReplyId, fx: &mut Fx) {
-        if epoch != self.epoch { return reply(fx, rep, TransferAnswer::Err(Fault::NoSession)); }
-        let Some(id) = self.open_id(key) else { return reply(fx, rep, TransferAnswer::Err(Fault::NotFound)) };
-        match self.stage_of(id) {
-            Some(TransferStage::AwaitingSource) => {},
-            Some(TransferStage::Copying | TransferStage::PersistingCopy) if self.transfers[&id].supply_back.is_some() => return reply(fx, rep, TransferAnswer::Err(Fault::InFlight)),
-            _ => return reply(fx, rep, TransferAnswer::Err(Fault::Invalid)),
+    fn admit_source(&self, epoch: Epoch, key: &str) -> Result<TransferId, Fault> {
+        if epoch != self.epoch { return Err(Fault::NoSession); }
+        let id = self.open_id(key).ok_or(Fault::NotFound)?;
+        let transfer = self.transfers.get(&id).ok_or(Fault::NotFound)?;
+        match transfer.stage {
+            TransferStage::AwaitingSource => Ok(id),
+            TransferStage::Removing if matches!(transfer.removal, Some(Removal::Cancel)) => Err(Fault::NotFound),
+            TransferStage::Copying | TransferStage::PersistingCopy if transfer.supply_back.is_some() => Err(Fault::InFlight),
+            _ => Err(Fault::Invalid),
         }
+    }
+
+    pub(super) fn supply_source(&mut self, epoch: Epoch, key: &str, source: SuppliedSource, rep: ReplyId, fx: &mut Fx) {
+        let id = match self.admit_source(epoch, key) { Ok(id) => id, Err(fault) => return reply(fx, rep, TransferAnswer::Err(fault)) };
         if source_invalid(&source) { return reply(fx, rep, TransferAnswer::Err(Fault::Invalid)); }
         self.start_source(id, source, TransferStage::AwaitingSource, rep, fx);
     }
@@ -46,12 +52,7 @@ impl TransferState {
     }
 
     pub(super) fn source_failed(&mut self, now: Time, epoch: Epoch, key: &str, message: String, rep: ReplyId, fx: &mut Fx) {
-        if epoch != self.epoch { return reply(fx, rep, TransferAnswer::Err(Fault::NoSession)); }
-        let Some(id) = self.open_id(key) else { return reply(fx, rep, TransferAnswer::Err(Fault::NotFound)) };
-        if self.stage_of(id) != Some(TransferStage::AwaitingSource) {
-            let busy = self.transfers.get(&id).is_some_and(|transfer| matches!(transfer.stage, TransferStage::Copying | TransferStage::PersistingCopy) && transfer.supply_back.is_some());
-            return reply(fx, rep, TransferAnswer::Err(if busy { Fault::InFlight } else { Fault::Invalid }));
-        }
+        let id = match self.admit_source(epoch, key) { Ok(id) => id, Err(fault) => return reply(fx, rep, TransferAnswer::Err(fault)) };
         if let Some(transfer) = self.transfers.get_mut(&id) { transfer.supply_reply = Some(rep); }
         self.begin_failure(now, id, format!("source_failed:{message}"), false, fx);
     }

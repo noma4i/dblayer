@@ -58,7 +58,7 @@ val receipt = AccountScope.current().send(Document, values, upload = UploadComma
 receipt.optimisticValue?.supplySource("upload", UploadSource(path, values = values))
 ```
 
-A restart before supply marks the transfer `missing_file`. Cancellation or account reset removes its row. A pending batch waits for all remaining sources before its final mutation.
+A restart before supply marks the transfer `missing_file`. Cancellation or account reset removes its row. While cancellation removes a pending upload, new `supplySource` and `failSource` calls return `NotFound`. A pending batch waits for all remaining sources before its final mutation.
 
 ### Source preparation
 

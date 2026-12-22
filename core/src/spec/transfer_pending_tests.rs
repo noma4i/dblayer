@@ -134,6 +134,13 @@ fn xfer_supply_copy_failed() {
     }
 }
 
+fn refused_supply_is_not_found(twin: &mut Twin, reply: u64) {
+    let supplied_out = supply(twin, EPOCH, reply);
+    let failed_out = twin.post(TransferInput::SourceFailed { epoch: EPOCH, key: KEY.into(), message: "failed".into(), reply: reply + 1 });
+    assert_eq!((Twin::fault(&supplied_out, reply), Twin::fault(&failed_out, reply + 1)), (Some(Fault::NotFound), Some(Fault::NotFound)));
+    assert_eq!((supplied_out.copies(), supplied_out.writes(), failed_out.copies(), failed_out.writes()), (0, 0, 0, 0));
+}
+
 #[test]
 fn xfer_cancel_of_a_pending_transfer_or_batch() {
     {
@@ -143,8 +150,10 @@ fn xfer_cancel_of_a_pending_transfer_or_batch() {
             twin.commit();
             let (reply, out) = if cancel { twin.cancel(KEY) } else { twin.discard(KEY) };
             assert_eq!((out.removed(), out.rolled_back(), out.copies(), out.steps().len()), (vec![KEY.to_string()], vec![id], 0, 0));
+            if cancel { refused_supply_is_not_found(&mut twin, 81); }
             let out = twin.commit();
             assert_eq!(out.replies(reply), vec![if cancel { TransferAnswer::Cancelled(true) } else { TransferAnswer::Ok }]);
+            if cancel { refused_supply_is_not_found(&mut twin, 83); }
         }
     }
     {
@@ -152,7 +161,9 @@ fn xfer_cancel_of_a_pending_transfer_or_batch() {
         let ids = pending_batch(&mut twin);
         let (reply, out) = twin.cancel(KEY);
         assert_eq!((out.removed(), out.rolled_back(), out.copies(), out.cancel_steps()), (vec![KEY.to_string()], vec![ids[0]], 0, 0));
+        refused_supply_is_not_found(&mut twin, 91);
         assert_eq!(twin.commit().replies(reply), vec![TransferAnswer::Cancelled(true)]);
+        refused_supply_is_not_found(&mut twin, 93);
         assert_eq!(twin.stage(ids[1]), TransferStage::AwaitingSource);
     }
 }
