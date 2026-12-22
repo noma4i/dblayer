@@ -496,6 +496,49 @@ async fn a_database_without_a_session_writes_a_local_row_through_local_writes() 
     closed(&life).await;
 }
 
+/// close_waits_for_local_store_reply (P-OUT-35): the Store answers a local write after the epoch ended, and `close` still completes.
+#[tokio::test(flavor = "multi_thread")]
+async fn close_waits_for_local_store_reply() {
+    use crate::owners::store::{EffectRow, IntentEffects};
+    use crate::owners::write::outbox::LocalWriteKind;
+    use crate::runtime::{Cause, Outcome};
+    use crate::test_wait::{within_secs, Flag};
+    struct StopSignal(Arc<Flag>);
+    impl super::super::ObserverPort for StopSignal {
+        fn stop(&self, done: super::super::StopDone) {
+            self.0.set();
+            done.finish();
+        }
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("db.sqlite");
+    let transport = Arc::new(MockTransport::new());
+    let db = open(&path);
+    let stopped = Arc::new(Flag::default());
+    assert!(db.observers().set(Arc::new(StopSignal(stopped.clone()))).is_ok());
+    let life = start(&db, &transport).await;
+    let (held, release) = (Arc::new(Flag::default()), Arc::new(Flag::default()));
+    let (store, holding, gate) = (db.clone(), held.clone(), release.clone());
+    let writer = crate::task::spawn_thread("hold-writer".into(), move || {
+        let transaction = store.lock();
+        holding.set();
+        gate.wait_blocking("release the writer");
+        drop(transaction);
+    }).unwrap();
+    held.wait("the writer holds its lock").await;
+    let epoch = life.published().epoch;
+    let effects = IntentEffects { rows: vec![EffectRow { model: "moments".into(), row_id: "m1".into(), values: json!({"id": "m1"}).to_string() }], ..Default::default() };
+    let write = life.local_write(epoch, "moments".into(), LocalWriteKind::Model(effects), "m1".into(), String::new());
+    let closing = life.close();
+    stopped.wait("the close stops the observers").await;
+    release.set();
+    crate::test_wait::join_within(writer);
+    let closed_reply = within_secs(4, closing.wait()).await;
+    assert!(matches!(closed_reply, Outcome::Value(Reply::Life(Ok(())))), "{closed_reply:?}");
+    let written = within_secs(4, write.wait()).await;
+    assert!(matches!(written, Outcome::EpochEnded(Cause::Close)), "{written:?}");
+}
+
 /// lifecycle.md `StartObserving`: `open` starts the platform observer once, and the current value it reports first reaches Network.
 #[tokio::test(flavor = "multi_thread")]
 async fn life_open_starts_observers() {
