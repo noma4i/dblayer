@@ -410,6 +410,25 @@ async fn rt_prop_close_against_query_no_old_transport_transfer() {
     crate::test_wait::signalled(stub.signal(), "the aborted PUT is dropped", || stub.dropped() == 1).await;
 }
 
+/// transfer.md step identity (D-280): on the wire the abort of a multipart debt is identified by its upload id alone, the key of the row plays no part.
+#[tokio::test]
+async fn exec_xfer_abort_identity_by_upload_id() {
+    let stub = Stub::default();
+    let gate = open_gate(EPOCH, Arc::new(stub.clone()));
+    for (row_key, upload_id) in [("Moment:r1:upload", "u1"), ("Moment:r2:upload", "u2"), ("Moment:r3:upload", "u1")] {
+        let link = Link::over(gate.clone(), EPOCH);
+        let request = GraphQLRequest::new("mutation Abort", "Abort", json!({ "key": row_key }));
+        let debt = crate::transport::RequestOwner::Orphan { upload_id: upload_id.into() };
+        crate::test_wait::within(link.mutate(request, &debt)).await.expect("the abort is answered");
+    }
+    let wires: Vec<_> = stub.calls().iter().map(|call| call.authored().expect("an authored request")).collect();
+    let [first, second, third] = wires.as_slice() else { panic!("three aborts reach the transport: {wires:?}") };
+    assert_eq!(first.request_id, third.request_id, "the same debt from two rows is one pair");
+    assert_ne!(first.request_id, second.request_id, "two debts are two pairs");
+    assert!(first.attempt != second.attempt && first.attempt != third.attempt && second.attempt != third.attempt, "each send is its own attempt: {wires:?}");
+    assert!(wires.iter().all(|wire| wire.author == crate::transport::Author::Transfer), "{wires:?}");
+}
+
 #[test]
 fn exec_xfer_abort_result_carries_the_status_class() {
     use super::transfer_executor::abort_result;
