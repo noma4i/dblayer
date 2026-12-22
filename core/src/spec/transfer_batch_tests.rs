@@ -6,6 +6,7 @@ use super::transfer_harness::*;
 use crate::owners::contract::Online;
 use crate::owners::store::{EffectRow, IntentEffects};
 use crate::owners::write::outbox::{Fault, OpSource, OutboxOutcome, ReserveTarget};
+use crate::owners::write::rounds::RoundsInput;
 use crate::owners::write::transfer::{BatchItem, Joint, Renumber, Shown, TransferAnswer, TransferId, TransferInput, TransferStage, SIGNED_ID_SENTINEL};
 
 const KEY: &str = "Moment:r1:upload";
@@ -507,4 +508,69 @@ fn xfer_supply_numbers() {
             );
         }
     }
+}
+
+fn stays_covered(active: &mut std::collections::BTreeSet<TransferId>, out: &Out) -> bool {
+    out.rounds.iter().fold(true, |covered, input| match input {
+        RoundsInput::Needed { ids, .. } => {
+            active.extend(ids.iter().copied());
+            covered
+        }
+        RoundsInput::Idle { transfer_id, .. } => {
+            active.remove(transfer_id);
+            covered && !active.is_empty()
+        }
+        _ => covered,
+    })
+}
+
+fn last_file(twin: &mut Twin, id: TransferId) -> Vec<Out> {
+    vec![twin.step_ok(id, 1, None), twin.commit(), twin.commit(), twin.completed(id), twin.commit()]
+}
+
+#[test]
+fn xfer_batch_round_continuity() {
+    let mut gaps = Vec::new();
+    let mut check = |active: &mut std::collections::BTreeSet<TransferId>, at: &'static str, outs: &[Out], members: &[TransferId]| {
+        let covered = outs.iter().fold(true, |covered, out| stays_covered(active, out) && covered);
+        if !covered || !members.iter().all(|id| active.contains(id)) { gaps.push(at); }
+    };
+    let submits = |outs: &[Out]| outs.iter().map(|out| out.submit_ops().len()).sum::<usize>();
+
+    let (mut twin, ids) = batch(&[KEY, OTHER], 2, false);
+    assert_eq!(file_done(&mut twin, ids[0]).round_idle(), vec![ids[0]], "a waiting member needs no round");
+    let mut active = std::collections::BTreeSet::from([ids[1]]);
+    let mut outs = last_file(&mut twin, ids[1]);
+    check(&mut active, "joint intent", &outs, &ids);
+    outs.push(twin.commit());
+    check(&mut active, "joint mutation", &outs[5..], &ids);
+    assert!(ids.iter().all(|id| twin.stage(*id) == TransferStage::Mutating));
+    assert_eq!(submits(&outs), 1, "one request for the batch");
+    let ends = [twin.mutation_outcome("batch:1", OutboxOutcome::Confirmed { revision: 9, result: None, row_id: None }), twin.commit()];
+    for out in &ends {
+        stays_covered(&mut active, out);
+    }
+    assert_eq!((submits(&ends), active.len()), (0, 0), "every member is released at its end");
+
+    let (mut twin, ids) = batch(&[KEY, OTHER, THIRD], 3, false);
+    twin.cancel(THIRD);
+    twin.commit();
+    assert_eq!(file_done(&mut twin, ids[0]).round_idle(), vec![ids[0]], "a waiting member needs no round");
+    let mut active = std::collections::BTreeSet::from([ids[1]]);
+    let mut outs = last_file(&mut twin, ids[1]);
+    check(&mut active, "first single intent", &outs, &ids[..1]);
+    outs.push(twin.commit());
+    check(&mut active, "first single mutation", &outs[5..], &ids[..1]);
+    assert_eq!((twin.stage(ids[0]), submits(&outs)), (TransferStage::Mutating, 1));
+    let next = [twin.mutation_outcome(KEY, OutboxOutcome::Confirmed { revision: 5, result: None, row_id: None })];
+    check(&mut active, "next single intent", &next, &ids[1..2]);
+    let rest = [twin.commit(), twin.commit()];
+    check(&mut active, "next single mutation", &rest, &ids[1..2]);
+    assert_eq!((twin.stage(ids[1]), submits(&next) + submits(&rest)), (TransferStage::Mutating, 1));
+    let ends = [twin.mutation_outcome(OTHER, OutboxOutcome::Confirmed { revision: 6, result: None, row_id: None }), twin.commit()];
+    for out in &ends {
+        stays_covered(&mut active, out);
+    }
+    assert_eq!((submits(&ends), active.len()), (0, 0), "every member is released at its end");
+    assert_eq!(gaps, Vec::<&str>::new(), "the round ended or missed a member at these points");
 }
