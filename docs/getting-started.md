@@ -102,6 +102,8 @@ The native build fingerprint includes both deployment versions.
 5. Register your GraphQL operations. Every mutation a model action names must be registered, or the write call throws `Invalid` and writes nothing ([sync state](sync-state.md)).
 6. Use the generated model API: every read is live ([live data](live-data.md)).
 
+Closing the database ends every stream and request. Close also waits until the database answers the local writes in progress.
+
 ## Schema changes
 
 The open compares the database file with the build. A changed server model clears the whole server cache in one transaction: rows, query windows, list membership and tombstones of every server model, so no row keeps a reference to a cleared one. The server sends the rows again through sync. Models with `storage: :local` stay unless their own model changed. Values of `local: true` fields stay and land on the row when it comes back from the server (a changed model keeps a local value only when its field is a plain column with the same name and type in the old table; a removed field, a changed type and local keys inside an object field are lost).

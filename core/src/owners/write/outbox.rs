@@ -172,10 +172,15 @@ impl OutboxState {
         }
     }
 
-    /// A new epoch: a fresh instance. The platform call gate keeps calls out of an epoch without an identity.
+    /// A new epoch: a fresh instance, but LocalWrites keeps the writes the Store has not answered. The platform call gate keeps calls out of an epoch without an identity.
     pub(super) fn begin_epoch(&mut self, epoch: Epoch) {
         let (declarations, complete) = (std::mem::take(&mut self.declarations), self.complete);
-        *self = if self.author == BatchAuthor::LocalWrites { Self::local_writes(epoch, self.peers.store) } else { Self::new(epoch, self.peers) };
+        *self = if self.author == BatchAuthor::LocalWrites {
+            let (next_batch, batches) = (self.next_batch, std::mem::take(&mut self.batches));
+            Self { next_batch, batches, ..Self::local_writes(epoch, self.peers.store) }
+        } else {
+            Self::new(epoch, self.peers)
+        };
         self.declarations = declarations;
         self.complete = complete;
     }
@@ -1111,6 +1116,11 @@ impl StateOwner for Outbox {
     fn step(state: &mut OutboxState, input: OutboxInput, now: crate::runtime::Time) -> Effects<Self> {
         let mut fx: Effects<Self> = Vec::new();
         let now = now.0;
+        if matches!(input, OutboxInput::EpochEnded(_)) {
+            for batch in state.batches.values_mut() {
+                if let Batch::Write { expire, .. } = batch { *expire = None; }
+            }
+        }
         if state.closing {
             match &input {
                 OutboxInput::Committed(committed) if matches!(state.batches.get(&committed.batch), Some(Batch::Write { .. })) => { state.handle(now, input, &mut fx); return fx; }

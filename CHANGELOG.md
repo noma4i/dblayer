@@ -51,6 +51,7 @@
 - Keep later mutation fields when an earlier query returns.
 - Compare server revisions before protecting mutation fields from earlier queries.
 - Drop server rows that omit a declared server revision.
+- Finish close when a local write is answered after its session ends.
 
 ### Removed
 
