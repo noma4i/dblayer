@@ -2,16 +2,12 @@ use std::future::Future;
 use std::sync::{mpsc, Arc};
 use std::task::{Context, Waker};
 
-use super::{Config, Database};
-use crate::schema::{FieldSpec, ModelSpec, Storage};
-use crate::value::ScalarKind;
+use super::close_tests::local_notes;
 use crate::test_wait::join_within;
 
 #[tokio::test]
 async fn a_write_yields_while_sqlite_is_busy_and_finishes_after_release() {
-    let mut model = ModelSpec::new("Note", vec![FieldSpec::scalar("id", ScalarKind::Id), FieldSpec::scalar("text", ScalarKind::Str)]);
-    model.storage = Storage::Local;
-    let database = Database::open(Config { path: None }, crate::ffi::specs(serde_json::to_string(&vec![model]).unwrap()), crate::ffi::OpenPorts::default()).await.unwrap();
+    let database = local_notes().await;
     let writer = database.db.lock();
     let writing = Arc::clone(&database);
     let (sent, received) = mpsc::channel();

@@ -1,22 +1,84 @@
+use std::future::{poll_fn, Future};
+use std::pin::pin;
 use std::sync::Arc;
+use std::task::Poll;
 
 use serde_json::json;
+use tokio::sync::mpsc;
+use tokio::task::JoinSet;
 
 use super::open_slot::OpenSlot;
 use super::tape::Rows;
+use super::wire::Cell;
 use super::{Config, Database, DbError, EndCause, ReadRequest, ReadValue};
 use crate::runtime::{Clock, ManualClock};
 use crate::schema::{FieldSpec, ModelSpec, Storage};
-use crate::test_wait::settled;
+use crate::test_wait::{settled, within, within_named};
 use crate::transport::MockTransport;
 use crate::value::ScalarKind;
 
 fn config() -> Config { Config { path: None } }
 
-async fn local_notes() -> Arc<Database> {
+pub(super) async fn local_notes() -> Arc<Database> { local_notes_at(config()).await }
+
+async fn local_notes_at(config: Config) -> Arc<Database> {
     let mut model = ModelSpec::new("Note", vec![FieldSpec::scalar("id", ScalarKind::Id), FieldSpec::scalar("text", ScalarKind::Str)]);
     model.storage = Storage::Local;
-    Database::open(config(), crate::ffi::specs(serde_json::to_string(&vec![model]).unwrap()), crate::ffi::OpenPorts::default()).await.unwrap()
+    Database::open(config, crate::ffi::specs(serde_json::to_string(&vec![model]).unwrap()), crate::ffi::OpenPorts::default()).await.unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn close_overlapping_local_writes() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("notes.sqlite").to_string_lossy().into_owned();
+    let at = || Config { path: Some(path.clone()) };
+    let database = within_named(2, "the first open did not answer", local_notes_at(at())).await;
+    let epoch = database.session_epoch();
+    let (polled, mut polls) = mpsc::unbounded_channel();
+    let (answer, mut answers) = mpsc::unbounded_channel();
+    let mut held = JoinSet::new();
+    for number in 0..16 {
+        let (writing, polled, answer) = (database.clone(), polled.clone(), answer.clone());
+        let task = async move {
+            let mut write = pin!(writing.create(epoch, "Note".into(), format!(r#"{{"text":"{number}"}}"#), "{}".into()));
+            let first = poll_fn(|cx| Poll::Ready(write.as_mut().poll(cx))).await;
+            let _ = polled.send(first.is_pending());
+            let ended = match first { Poll::Ready(ended) => ended, Poll::Pending => write.await };
+            let _ = answer.send((number, ended));
+        };
+        if number % 2 == 0 { held.spawn(task); } else { drop(tokio::spawn(task)); }
+    }
+    drop((polled, answer));
+    let in_flight = within_named(2, "a write did not get its first poll", async {
+        let mut in_flight = 0;
+        for _ in 0..16 { in_flight += usize::from(within(polls.recv()).await.expect("a write task ended before its first poll")); }
+        in_flight
+    }).await;
+    assert!(in_flight > 0, "no write was in flight when the close started");
+    within_named(4, "close_database did not answer with writes in flight", database.close_database()).await.unwrap();
+    let ended = within_named(3, "a write did not answer after the close", async {
+        let mut ended = Vec::new();
+        while let Some(one) = within(answers.recv()).await { ended.push(one); }
+        held.join_all().await;
+        ended
+    }).await;
+    assert_eq!(ended.len(), 16);
+    let mut saved: Vec<(i32, String)> = ended.into_iter().filter_map(|(number, ended)| match ended {
+        Ok(receipt) => Some((number, receipt.optimistic_value.expect("a saved write shows its row").id)),
+        Err(DbError::Closed { .. }) => None,
+        Err(error) => panic!("write {number} ended neither saved nor Closed: {error:?}"),
+    }).collect();
+    drop(database);
+    let reopened = within_named(2, "the open after the close did not answer", local_notes_at(at())).await;
+    let epoch = reopened.session_epoch();
+    let written = within_named(2, "a write after the reopen did not answer", reopened.create(epoch, "Note".into(), r#"{"text":"16"}"#.into(), "{}".into())).await.unwrap();
+    saved.push((16, written.optimistic_value.expect("a saved write shows its row").id));
+    within_named(3, "the reads after the reopen did not answer", async {
+        for (number, id) in saved {
+            let row = reopened.read_row(epoch, "Note".into(), id).await.unwrap().unwrap_or_else(|| panic!("the saved write {number} is lost"));
+            assert!(row.cells.contains(&Cell::Text { value: number.to_string() }), "write {number} reads {:?}", row.cells);
+        }
+    }).await;
 }
 
 pub(in super::super) async fn with_transport(clock: Arc<dyn Clock>) -> (Arc<Database>, Arc<MockTransport>) {
