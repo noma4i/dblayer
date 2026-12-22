@@ -104,18 +104,16 @@ async fn scenario(repeated: bool) {
     launch.clock.advance(400_000);
     http.world.answer_with("Thread", arrives("m-match", &account, "NOTICE", &original.key));
     reads(account.clone()).await;
-    let remaining = queue(&database).await;
-    assert_eq!(shown(&remaining).into_iter().map(|(_, key, _)| key).collect::<Vec<_>>(), vec![second.key.clone()], "the matching row must remove only the first intent: {remaining:?}");
-    bound(crate::ffi::settled(&database)).await.unwrap();
     let sent_after = http.announced.lock().unwrap().len();
     let unblocked = queue(&database).await;
-    assert_eq!(unblocked.iter().map(|item| (item.key.clone(), item.status, item.blocked_by)).collect::<Vec<_>>(), vec![(second.key.clone(), OperationQueueStatus::Unconfirmed, None)], "the second intent did not go out after the first left: {unblocked:?}");
+    assert_eq!(unblocked.iter().map(|item| (item.seq, item.key.clone(), item.status, item.blocked_by)).collect::<Vec<_>>(), vec![(second.seq, second.key.clone(), OperationQueueStatus::Unconfirmed, None)], "the matching row must remove only the first intent and let the second go out: {unblocked:?}");
     assert_eq!(sent_after, sent + 1, "the second intent goes out exactly once after the first left");
 
     let stale = bound(database.send_again(epoch, first.seq, first.key.clone())).await;
     assert!(stale.is_err(), "a consent to repeat a confirmed intent was accepted: {stale:?}");
     bound(crate::ffi::settled(&database)).await.unwrap();
     assert_eq!(http.announced.lock().unwrap().len(), sent_after, "the stale consent sent a request ({sent} before the match)");
+    assert_eq!(queue(&database).await, unblocked, "the stale consent changed the queue");
     bound(database.close_database()).await.unwrap();
 }
 
