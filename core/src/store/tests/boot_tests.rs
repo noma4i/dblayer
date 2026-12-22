@@ -370,14 +370,19 @@ fn store_prop_boot_keys() {
     let path = directory.path().join("a.sqlite");
     {
         let (store, _) = reopen(&path, &[messages_spec()]);
-        exec(&store, "INSERT INTO encrypted_pending (id, credential_digest, request_id, response_key, sequence, path, body, purpose, req_id) VALUES (1, 'd', 'req-1', 'k', 5, '/p', '{}', 0, 3);\
+        exec(&store, "INSERT INTO encrypted_pending (id, credential_digest, request_id, response_key, sequence, path, body, purpose, req_id) VALUES (1, 'd', 'req-1', 'k', 5, '/p', '{\"note\":\"synthetic-kept-body\"}', 0, 3);\
+                      ALTER TABLE encrypted_pending DROP COLUMN renumberings;\
                       INSERT INTO manifest (key, value) VALUES ('saved_epoch', '9'), ('saved_generation', '4') ON CONFLICT(key) DO UPDATE SET value = excluded.value;\
                       UPDATE manifest SET value = 'old' WHERE key = 'format_version'");
     }
     let (store, report) = reopen(&path, &[messages_spec()]);
     assert!(report.recreated.is_some());
+    assert!(report.dropped.is_empty(), "no kept row is dropped");
     assert_eq!(text(&store, "SELECT request_id FROM encrypted_pending").as_deref(), Some("req-1"));
     assert_eq!(count(&store, "SELECT sequence FROM encrypted_pending"), 5);
+    assert_eq!(text(&store, "SELECT body FROM encrypted_pending").as_deref(), Some("{\"note\":\"synthetic-kept-body\"}"));
+    assert_eq!(count(&store, "SELECT COUNT(*) FROM encrypted_pending WHERE id = 1 AND credential_digest = 'd' AND response_key = 'k' AND path = '/p' AND purpose = 0 AND req_id = 3"), 1, "the request fields are carried unchanged");
+    assert_eq!(count(&store, "SELECT renumberings FROM encrypted_pending"), 0, "a row carried from the table without the column starts at zero");
     assert_eq!((store.saved().unwrap().0, store.saved().unwrap().1), (9, 4), "the published epoch and generation survive the transfer");
 }
 
