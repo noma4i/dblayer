@@ -182,3 +182,7 @@ D521E	uid-transfer-numbered	core	sess_uid_transfer_waits_for_numbered_call	regre
 D521F	saved-step-orphan-abort	core	a_saved_step_and_an_orphan_abort_go_out_once_in_every_open_order	regression	a saved step and an orphan abort go out once in every open order	D-521
 D521G	reopen-discarded-batch	core	xfer_reopen_discarded_batch_replays_in_every_open_order	regression	a reopened discarded batch replays in every open order	D-521
 D521H	held-mutate-stale-epoch	core	sess_held_mutate_stale_epoch	regression	a stale retry from another epoch is rejected	D-521
+D521I	os-power-saving-swift	swift	PowerSavingTests.theOsValueReachesTheCoreAtStartAndOnEveryChangeUntilStopped	regression	the OS power saving value reaches the core at start and on every change until stopped	D-521
+D521J	os-power-saving-kotlin	kotlin	com.noma4i.dblayer.PowerSavingTest.theOsValueReachesTheCoreOnEveryBroadcast	regression	the OS power saving value reaches the core on every broadcast	D-521
+D521K	power-saving-no-lock	kotlin	com.noma4i.dblayer.PowerSavingTest.theCoreIsToldTheStateWithNoPowerSavingLockHeld	regression	the core is told the power saving state with no platform lock held	D-521
+D521L	blocked-wifi-own-unblock	kotlin	com.noma4i.dblayer.DefaultNetworkAccessTest.blockedWifiCannotResumeUntilItsOwnUnblock	regression	a blocked Wi-Fi network cannot resume until its own unblock	D-521
