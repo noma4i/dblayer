@@ -83,6 +83,30 @@ class OperationQueueTest {
     }
 
     @Test
+    fun receipt_unknown_from_signed_server() = bounded {
+        val transport = MockTransport()
+        transport.enqueue("MomentsFeed", QUEUE_FEED)
+        transport.enqueue("UpdateMoment", DbException.Unconfirmed())
+        try {
+            openSignedClocked(modelsJSON, transport, QUEUE_DEFS, writeReceipts = true)
+            Moment.feed.load()
+            val moment = awaitWithin("the loaded moment") { Moment.recent.live.flow.first { it.isNotEmpty() } }.first()
+            val queue = QueueReader(this, AccountScope.current().operations().mapNotNull { (it as? OperationQueueItem.Queue)?.items })
+            val receipt = moment.update(text = GraphQLNullable.Value("edited"))
+            try {
+                receipt.confirmed()
+                throw AssertionError("the unknown receipt confirmed")
+            } catch (_: DbException.Unconfirmed) {
+            }
+            val kept = awaitWithin("the unconfirmed update is kept") { queue.until { it.size == 1 && it[0].status == OperationQueueStatus.UNCONFIRMED } }
+            assertEquals("update", kept.single().action)
+            assertEquals(1, transport.calls.count { it.operationName == "UpdateMoment" })
+            assertEquals(1, (transport.cable as EncryptedCablePeer).server.operationRequests("UpdateMoment"))
+            queue.close()
+        } finally { closeForCleanup() }
+    }
+
+    @Test
     fun requestsStreamCarriesTheOperationAndReasonOfALoad() = bounded {
         val transport = MockTransport()
         transport.enqueue("MomentsFeed", QUEUE_FEED)

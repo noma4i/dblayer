@@ -97,6 +97,7 @@ class SealedServer(private val contract: ServerContract = ServerContract(), priv
 
     override suspend fun post(path: String, body: String, purpose: NetworkPurpose): EncryptedReply {
         val request = open(body)
+        if (path == "/api/bootstrap") return EncryptedReply(200u, sealBootstrap(request))
         val sent = request.getValue("body").jsonObject
         requests.add(path to sent)
         TestPulse.pulse()
@@ -111,7 +112,8 @@ class SealedServer(private val contract: ServerContract = ServerContract(), priv
                     storedArrivals.trySend(Unit)
                     storedRelease.await()
                 }
-                return EncryptedReply(200u, seal(request, Json.parseToJsonElement(admitted.token).jsonObject))
+                val stored = Json.parseToJsonElement(admitted.token).jsonObject
+                return EncryptedReply(200u, seal(request, stored, spending = !isUnknownReceipt(stored)))
             }
             is ContractAdmission.TwoBodies -> throw DbException.Invalid("request ID reused with different content")
             is ContractAdmission.Refused -> return EncryptedReply(200u, seal(request, Json.parseToJsonElement(admitted.body).jsonObject, spending = false))
@@ -125,6 +127,15 @@ class SealedServer(private val contract: ServerContract = ServerContract(), priv
             when (failure) {
                 is DbException.Http -> return EncryptedReply(failure.status, "")
                 is DbException.Session -> buildJsonObject { put("error", failure.code.name) }
+                is DbException.Unconfirmed -> {
+                    val sequence = request["sequence"]?.jsonPrimitive?.takeIf { it !is JsonNull && !it.isString }
+                    if (sent["receipt"] !is JsonObject || sequence == null) throw failure
+                    buildJsonObject {
+                        put("error", "SEQUENCE_CONFLICT")
+                        put("serverSequence", sequence)
+                        put("receipt", "unknown")
+                    }
+                }
                 is DbException.Graphql -> buildJsonObject {
                     put("errors", buildJsonArray {
                         failure.messages.forEach { message ->
@@ -153,8 +164,35 @@ class SealedServer(private val contract: ServerContract = ServerContract(), priv
                 throw cancelled
             } finally { parked.remove(gate) }
         }
-        val sealed = seal(request, reply)
+        val sealed = seal(request, reply, spending = !isUnknownReceipt(reply))
         return EncryptedReply(200u, sealed)
+    }
+
+    /** A write the server cannot confirm answers with the conflict at its own number and no sequence of its own. */
+    private fun isUnknownReceipt(body: JsonObject): Boolean = body["error"]?.jsonPrimitive?.content == "SEQUENCE_CONFLICT" && body["receipt"]?.jsonPrimitive?.content == "unknown"
+
+    /** The answer to a config request, bound to the request by the digest of its signed fields. */
+    private fun sealBootstrap(request: JsonObject): String {
+        val signed = JsonObject(request.filterKeys { it != "issuedAt" }.toSortedMap()).toString()
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(signed.toByteArray()).joinToString("") { "%02x".format(it) }
+        val answer = buildJsonObject {
+            put("requestId", request.getValue("requestId"))
+            put("requestDigest", digest)
+            put("sequence", JsonNull)
+            put("body", buildJsonObject {
+                put("configVersion", 1)
+                put("protocolVersion", 1)
+                put("minAppVersion", "1.0")
+                put("updateRequired", false)
+                put("countryDisabled", false)
+                put("trackingPromptEnabled", false)
+                put("countries", buildJsonArray {})
+                put("flags", buildJsonObject {})
+                put("epoch", "stand")
+                put("writeReceipts", 1)
+            })
+        }
+        return sealAnswer(request, answer)
     }
 
     fun open(token: String): JsonObject {
@@ -170,12 +208,16 @@ class SealedServer(private val contract: ServerContract = ServerContract(), priv
     }
 
     fun seal(request: JsonObject, body: JsonObject, spending: Boolean = true): String {
-        val header = encode("""{"alg":"dir","enc":"A256GCM"}""".toByteArray())
-        val plain = buildJsonObject {
+        return sealAnswer(request, buildJsonObject {
             put("requestId", request.getValue("requestId"))
             put("sequence", if (spending) request["sequence"] ?: JsonNull else JsonNull)
             put("body", body)
-        }.toString().toByteArray()
+        })
+    }
+
+    private fun sealAnswer(request: JsonObject, answer: JsonObject): String {
+        val header = encode("""{"alg":"dir","enc":"A256GCM"}""".toByteArray())
+        val plain = answer.toString().toByteArray()
         val iv = ByteArray(12) { 7 }
         val gcm = Cipher.getInstance("AES/GCM/NoPadding")
         gcm.init(Cipher.ENCRYPT_MODE, SecretKeySpec(decode(request.getValue("responseKey").jsonPrimitive.content), "AES"), GCMParameterSpec(128, iv))

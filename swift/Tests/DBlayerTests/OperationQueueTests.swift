@@ -61,6 +61,27 @@ extension BridgeProbeTests {
   }
 
   @Test @MainActor
+  func receipt_unknown_from_signed_server() async throws {
+    let transport = MockTransport()
+    transport.enqueue("MomentsFeed", reply: queueFeed)
+    transport.enqueue("UpdateMoment", failure: .Unconfirmed)
+    _ = try await openSignedClocked(modelsJson: modelsJSON, transport: transport, operations: queueDefs, writeReceipts: true)
+    let changes = Cursor(try await Moment.recent.live.stream())
+    try await Moment.feed.load()
+    let moment = try #require(await changes.first("the loaded row") { $0.map(\.text) == ["m"] }?.first)
+    let queue = Cursor(try DB.account().operations().queues)
+    let receipt = try await moment.update(text: "edited")
+    do {
+      _ = try await receipt.confirmed()
+      Issue.record("the unknown receipt confirmed")
+    } catch DbError.Unconfirmed {}
+    let kept = try #require(await queue.first("the unconfirmed update is kept") { $0.count == 1 && $0[0].status == .unconfirmed })
+    #expect(kept[0].action == "update")
+    #expect(transport.calls.filter { $0.operationName == "UpdateMoment" }.count == 1)
+    #expect((transport.cable as? EncryptedCablePeer)?.server.operationRequests("UpdateMoment") == 1)
+  }
+
+  @Test @MainActor
   func aRefusedUpdateStaysFailedWithItsErrorAndRetryByItsFieldsSendsItAgain() async throws {
     let transport = MockTransport()
     transport.enqueue("MomentsFeed", reply: queueFeed)

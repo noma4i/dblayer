@@ -137,9 +137,9 @@ suspend fun openSigned(config: Config, modelsJson: String, transport: Transport?
     return database
 }
 
-/** The same session stand on a clock that only `advance` moves. The platform reports online at open unless `onlineAtOpen` is false: then the sign-in sets online after the operations. */
+/** The same session stand on a clock that only `advance` moves. With `writeReceipts` the stand announces write receipts in its config before the first mutation. The platform reports online at open unless `onlineAtOpen` is false: then the sign-in sets online after the operations. */
 @OptIn(DBlayerTestingApi::class)
-suspend fun openSignedClocked(modelsJson: String, transport: MockTransport, operations: String = "[]", path: String? = null, startMillis: Long = System.currentTimeMillis(), onlineAtOpen: Boolean = true, observers: PlatformObserver? = null, preparer: Preparer? = ScriptedPreparer()): TestClock {
+suspend fun openSignedClocked(modelsJson: String, transport: MockTransport, operations: String = "[]", path: String? = null, startMillis: Long = System.currentTimeMillis(), onlineAtOpen: Boolean = true, observers: PlatformObserver? = null, preparer: Preparer? = ScriptedPreparer(), writeReceipts: Boolean = false): TestClock {
     val credential = credentialOf(Config(path))
     val server = SealedServer(contract = credential.contract, answer = bridgeToTransport(transport))
     server.registerDocuments(withSessionProfile(withUploadSteps(operations, modelsJson)))
@@ -153,6 +153,7 @@ suspend fun openSignedClocked(modelsJson: String, transport: MockTransport, oper
     val clock = DBlayer.openTesting(transport, withRawCalls(modelsJson), path = path, startMillis = startMillis, encrypted = standEncrypted(), credentials = credential, http = server, observers = observers ?: if (onlineAtOpen) null else SilentPlatform(), preparer = preparer)
     if (onlineAtOpen) DBlayer.database.setOnline(true)
     standServer = server
+    if (writeReceipts) fetchServerConfigWithClock(standEncrypted(), AppPlatform.ANDROID, "1.0", null, FetchPorts(server, null, OnlineAtOpen()), clock)
     DBlayer.database.registerOperations(withSessionProfile(operations))
     signIn(DBlayer.database, restored)
     return clock

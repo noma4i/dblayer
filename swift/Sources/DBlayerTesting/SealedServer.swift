@@ -100,6 +100,7 @@ public final class SealedServer: ScriptedHttp, @unchecked Sendable {
 
   public func post(path: String, body: String, purpose: NetworkPurpose) async throws -> EncryptedReply {
     let request = try open(body)
+    if path == "/api/bootstrap" { return EncryptedReply(status: 200, body: try sealBootstrap(request)) }
     let sent = request["body"] as! [String: Any]
     lock.withLock { received.append((path, sent)); routed.append((sent["operationName"] as? String, purpose)) }
     if lock.withLock({ refusing }) { return EncryptedReply(status: 500, body: "") }
@@ -107,7 +108,9 @@ public final class SealedServer: ScriptedHttp, @unchecked Sendable {
     if path.hasPrefix("/api/auth/"), request["sequence"] as? Int == 1 { contract.setLast(sequence: 0) }
     let scope = request["credential"] as? String ?? ""
     switch try contract.admit(scope: scope, requestJson: wire) {
-    case .stored(let body): return EncryptedReply(status: 200, body: try seal(request, try JSONSerialization.jsonObject(with: Data(body.utf8)) as! [String: Any]))
+    case .stored(let body):
+      let stored = try JSONSerialization.jsonObject(with: Data(body.utf8)) as! [String: Any]
+      return EncryptedReply(status: 200, body: try seal(request, stored, spending: !Self.isUnknownReceipt(stored)))
     case .twoBodies: throw DbError.Invalid(detail: "request ID reused with different content")
     case .refused(let refusal): return EncryptedReply(status: 200, body: try seal(request, try JSONSerialization.jsonObject(with: Data(refusal.utf8)) as! [String: Any], spending: false))
     case .fresh: break
@@ -125,6 +128,8 @@ public final class SealedServer: ScriptedHttp, @unchecked Sendable {
         switch error {
         case .Http(let status, _): return EncryptedReply(status: status, body: "")
         case .Session(let code, _): reply = ["error": Self.wireName(code)]
+        case .Unconfirmed where sent["receipt"] is [String: Any] && request["sequence"] is NSNumber:
+          reply = ["error": "SEQUENCE_CONFLICT", "serverSequence": request["sequence"]!, "receipt": "unknown"]
         case .Graphql(let messages, let extensions):
           reply = ["errors": try messages.map { ["message": $0, "extensions": try Self.wireExtensions(extensions)] as [String: Any] }]
         default: throw error
@@ -147,8 +152,26 @@ public final class SealedServer: ScriptedHttp, @unchecked Sendable {
       await gate.pass()
       if Task.isCancelled { throw CancellationError() }
     }
-    let sealed = try seal(request, reply)
+    let sealed = try seal(request, reply, spending: !Self.isUnknownReceipt(reply))
     return EncryptedReply(status: 200, body: sealed)
+  }
+
+  /// A write the server cannot confirm answers with the conflict at its own number and no sequence of its own.
+  private static func isUnknownReceipt(_ body: [String: Any]) -> Bool {
+    body["error"] as? String == "SEQUENCE_CONFLICT" && body["receipt"] as? String == "unknown"
+  }
+
+  private static var bootstrapConfig: [String: Any] { ["configVersion": 1, "protocolVersion": 1, "minAppVersion": "1.0", "updateRequired": false, "countryDisabled": false, "trackingPromptEnabled": false, "countries": [Any](), "flags": [String: Any](), "epoch": "stand", "writeReceipts": 1] }
+
+  /// The answer to a config request, bound to the request by the digest of its signed fields.
+  private func sealBootstrap(_ request: [String: Any]) throws -> String {
+    let quote: (Any) throws -> String = { String(decoding: try JSONSerialization.data(withJSONObject: $0, options: [.fragmentsAllowed, .withoutEscapingSlashes]), as: UTF8.self) }
+    let asked = request["body"] as! [String: Any]
+    let build = try asked["build"].map { ",\"build\":\(try quote($0))" } ?? ""
+    let bodyText = try "{\"platform\":\(quote(asked["platform"]!)),\"version\":\(quote(asked["version"]!))\(build)}"
+    let signed = try ["audience", "body", "kid", "method", "path", "requestId", "responseKey"].map { "\"\($0)\":\($0 == "body" ? bodyText : try quote(request[$0]!))" }.joined(separator: ",")
+    let digest = SHA256.hash(data: Data("{\(signed)}".utf8)).map { String(format: "%02x", $0) }.joined()
+    return try sealAnswer(request, ["requestId": request["requestId"]!, "requestDigest": digest, "sequence": NSNull(), "body": Self.bootstrapConfig])
   }
 
   private static func wireName(_ code: SessionCode) -> String {
@@ -165,9 +188,13 @@ public final class SealedServer: ScriptedHttp, @unchecked Sendable {
   }
 
   public func seal(_ request: [String: Any], _ body: [String: Any], spending: Bool = true) throws -> String {
-    let header = Self.encode(Data(#"{"alg":"dir","enc":"A256GCM"}"#.utf8))
     var answer: [String: Any] = ["requestId": request["requestId"]!, "body": body]
     answer["sequence"] = request["sequence"] is NSNull || !spending ? NSNull() : request["sequence"]
+    return try sealAnswer(request, answer)
+  }
+
+  private func sealAnswer(_ request: [String: Any], _ answer: [String: Any]) throws -> String {
+    let header = Self.encode(Data(#"{"alg":"dir","enc":"A256GCM"}"#.utf8))
     let plain = try JSONSerialization.data(withJSONObject: answer)
     let box = try AES.GCM.seal(plain, using: SymmetricKey(data: Self.decode(request["responseKey"] as! String)), nonce: AES.GCM.Nonce(data: Data(repeating: 7, count: 12)), authenticating: Data(header.utf8))
     return "\(header)..\(Self.encode(Data(box.nonce)))" + ".\(Self.encode(box.ciphertext)).\(Self.encode(box.tag))"

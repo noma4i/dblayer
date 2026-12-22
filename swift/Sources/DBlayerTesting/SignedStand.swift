@@ -171,9 +171,9 @@ public func openSigned(config: Config, modelsJson: String, transport: Transport?
   return database
 }
 
-/// The same session stand on a clock that only `advance(by:)` moves. The platform reports online at open unless `onlineAtOpen` is false: then the sign-in sets online after the operations.
+/// The same session stand on a clock that only `advance(by:)` moves. With `writeReceipts` the stand announces write receipts in its config before the first mutation. The platform reports online at open unless `onlineAtOpen` is false: then the sign-in sets online after the operations.
 @MainActor @discardableResult
-public func openSignedClocked(modelsJson: String, transport: MockTransport, operations: String = "[]", path: String? = nil, startingAt start: Date = Date(), observers: (any PlatformObserver)? = nil, onlineAtOpen: Bool = true, preparer: Preparer? = ScriptedPreparer()) async throws -> TestClock {
+public func openSignedClocked(modelsJson: String, transport: MockTransport, operations: String = "[]", path: String? = nil, startingAt start: Date = Date(), observers: (any PlatformObserver)? = nil, onlineAtOpen: Bool = true, preparer: Preparer? = ScriptedPreparer(), writeReceipts: Bool = false) async throws -> TestClock {
   let held = path.map { credential(of: Config(path: $0)) } ?? HeldCredential()
   let server = try SealedServer(contract: held.contract, bridge: bridgeToTransport(transport))
   try server.registerDocuments(withSessionProfile(withUploadSteps(operations, models: modelsJson)))
@@ -182,6 +182,7 @@ public func openSignedClocked(modelsJson: String, transport: MockTransport, oper
   let restored = try held.get() != nil
   let clock = try await DB.openTesting(transport: transport, modelsJSON: withRawCalls(modelsJson), path: path, startingAt: start, encrypted: standEncrypted(), credentials: held, http: server, observers: observers ?? (onlineAtOpen ? nil : SilentPlatform()), preparer: preparer)
   standServerLock.withLock { standServer = server }
+  if writeReceipts { _ = try await fetchServerConfigWithClock(encrypted: standEncrypted(), platform: .ios, version: "1.0", build: nil, ports: FetchPorts(http: server, retries: nil, observers: OnlineAtOpen()), clock: clock) }
   try await DB.opener.opened().registerOperations(defsJson: withSessionProfile(operations))
   try await signIn(restored: restored)
   return clock

@@ -21,7 +21,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
-class EncryptedCablePeer(private val server: SealedServer) : CablePeer, ScriptedTransport {
+class EncryptedCablePeer(val server: SealedServer) : CablePeer, ScriptedTransport {
     override var onSubscribe: ((TransportRequest) -> Unit)? = null
     private class Connection(val events: CableEvents) {
         val keys = KeyPairGenerator.getInstance("X25519").generateKeyPair()
