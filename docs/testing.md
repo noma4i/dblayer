@@ -154,6 +154,8 @@ val clock = openSignedClocked(modelsJSON, transport, operations, writeReceipts =
 transport.enqueue("PublishPost", DbException.Unconfirmed())
 ```
 
+On a numbered write whose receipt has `repeat: true`, as `sendAgain` sends it, the scripted failure `DbError.CompletedWithoutData` (Swift) or `DbException.CompletedWithoutData` (Kotlin) denotes a sealed `done` receipt. It carries the scripted `receiptIds` and the request number, without data or error. The same pair replays that answer.
+
 An unknown sealed receipt and a lost reply are different cases: only the first one settles the write as `unconfirmed`. No production error mapping changes with this option.
 
 ### Testing a restart

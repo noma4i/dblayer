@@ -130,6 +130,8 @@ public final class SealedServer: ScriptedHttp, @unchecked Sendable {
         case .Session(let code, _): reply = ["error": Self.wireName(code)]
         case .Unconfirmed where sent["receipt"] is [String: Any] && request["sequence"] is NSNumber:
           reply = ["error": "SEQUENCE_CONFLICT", "serverSequence": request["sequence"]!, "receipt": "unknown"]
+        case .CompletedWithoutData(let receiptIds) where ((sent["receipt"] as? [String: Any])?["repeat"] as? NSNumber) === kCFBooleanTrue && request["sequence"] is NSNumber:
+          reply = ["receipt": "done", "receiptIds": receiptIds, "serverSequence": request["sequence"]!]
         case .Graphql(let messages, let extensions):
           reply = ["errors": try messages.map { ["message": $0, "extensions": try Self.wireExtensions(extensions)] as [String: Any] }]
         default: throw error

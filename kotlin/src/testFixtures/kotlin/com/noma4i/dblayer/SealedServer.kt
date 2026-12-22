@@ -136,6 +136,16 @@ class SealedServer(private val contract: ServerContract = ServerContract(), priv
                         put("receipt", "unknown")
                     }
                 }
+                is DbException.CompletedWithoutData -> {
+                    val sequence = request["sequence"]?.jsonPrimitive?.takeIf { it !is JsonNull && !it.isString }
+                    val repeat = (sent["receipt"] as? JsonObject)?.get("repeat") as? kotlinx.serialization.json.JsonPrimitive
+                    if (repeat == null || repeat.isString || repeat.content != "true" || sequence == null) throw failure
+                    buildJsonObject {
+                        put("receipt", "done")
+                        put("receiptIds", buildJsonArray { failure.receiptIds.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } })
+                        put("serverSequence", sequence)
+                    }
+                }
                 is DbException.Graphql -> buildJsonObject {
                     put("errors", buildJsonArray {
                         failure.messages.forEach { message ->
