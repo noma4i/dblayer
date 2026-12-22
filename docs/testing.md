@@ -138,6 +138,24 @@ suspend fun feedLoadsAgainAfterFreshness(transport: Transport) {
 }
 ```
 
+### Testing write receipts
+
+`openSignedClocked` takes `writeReceipts`, which is `false` by default and exists for tests only. It is not a production option. When it is `true`, the stand uses the same isolated clock and `SealedServer` to fetch an authenticated bootstrap before the first tested write, and the server also answers the config refresh. A numbered write then carries a receipt.
+
+Script a failure by the name of the mutation with `enqueue` on the mock transport. The scripted failure `DbError.Unconfirmed` (Swift) or `DbException.Unconfirmed()` (Kotlin) denotes a sealed `SEQUENCE_CONFLICT` with a `null` response sequence, a `serverSequence` equal to the request number and a receipt the server does not know. The same pair replays that refusal. A write refused this way ends as `unconfirmed`, and `confirmed()` on its receipt throws the typed `Unconfirmed`. An ordinary network error stays a lost reply: the server may have run the write, and the library sends it again unchanged.
+
+```swift
+let clock = try await openSignedClocked(modelsJson: modelsJSON, transport: transport, operations: operations, writeReceipts: true)
+transport.enqueue("PublishPost", failure: DbError.Unconfirmed)
+```
+
+```kotlin
+val clock = openSignedClocked(modelsJSON, transport, operations, writeReceipts = true)
+transport.enqueue("PublishPost", DbException.Unconfirmed())
+```
+
+An unknown sealed receipt and a lost reply are different cases: only the first one settles the write as `unconfirmed`. No production error mapping changes with this option.
+
 ### Testing a restart
 
 A test checks a restart by opening the same path twice. `openSignedClocked` with the same `path` and the same `MockTransport` closes the open database, keeps the credential of that path, opens the same files and signs in as a restored session. There is no new API: the test opens and closes the database itself.
