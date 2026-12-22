@@ -49,6 +49,7 @@
 - Keep the Android upload job running between batch uploads and their mutations.
 - Send batch singles in order, one at a time, while each intent is saved.
 - Keep later mutation fields when an earlier query returns.
+- Compare server revisions before protecting mutation fields from earlier queries.
 
 ### Removed
 

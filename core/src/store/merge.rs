@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
 use rusqlite::params;
@@ -43,21 +44,34 @@ pub(crate) enum RowKind {
     Server,
 }
 
-pub(crate) fn admitted_with_fields(reader: &Reader<'_>, kind: RowKind, admission: Admission<'_>, model: &str, patch: &Map<String, Value>, spec: &ModelSpec, fields: Option<&HashMap<String, HashSet<String>>>, tombstones: Option<&std::collections::BTreeMap<String, i64>>, stored: Option<&std::collections::BTreeMap<String, super::rows::StoredRow>>) -> Result<Option<Map<String, Value>>, StoreError> {
-    let Some(id) = patch.get("id").and_then(read_id) else { return Ok(None) };
+/// `written`: what writes committed after the start of the query that answered `patch` supplied (O03a).
+/// The outer `None`: the server revision of `patch` is below the stored one (P-DATA-82), the whole row is dropped.
+pub(crate) fn admitted_with_fields(reader: &Reader<'_>, kind: RowKind, admission: Admission<'_>, model: &str, patch: &Map<String, Value>, written: &[(String, Value)], spec: &ModelSpec, fields: Option<&HashMap<String, HashSet<String>>>, tombstones: Option<&std::collections::BTreeMap<String, i64>>, stored: Option<&std::collections::BTreeMap<String, super::rows::StoredRow>>) -> Result<Option<Option<Map<String, Value>>>, StoreError> {
+    let Some(id) = patch.get("id").and_then(read_id) else { return Ok(Some(None)) };
     if kind == RowKind::Local {
-        return Ok(Some(patch.clone()));
+        return Ok(Some(Some(patch.clone())));
     }
     let stored = match stored { Some(rows) => rows.get(id.as_str()).cloned(), None => reader.stored_row(model, id.as_str())? };
-    let versioned = spec.server_revision.as_ref().and_then(|field| patch.get(field)).and_then(Value::as_i64);
-    let current = spec.server_revision.as_ref().and_then(|field| stored.as_ref()?.row.get(field)).and_then(Value::as_i64);
-    if matches!((versioned, current), (Some(incoming), Some(current)) if incoming < current) {
+    let revision = spec.server_revision.as_deref();
+    let incoming = revision.and_then(|field| patch.get(field)).and_then(Value::as_i64);
+    let held = revision.and_then(|field| match &stored {
+        Some(stored) => stored.row.get(field),
+        None => written.iter().find(|(name, _)| name == field).map(|(_, value)| value),
+    }).and_then(Value::as_i64);
+    let order = incoming.zip(held).map(|(incoming, held)| incoming.cmp(&held));
+    if stored.is_some() && order == Some(Ordering::Less) {
         return Ok(None);
     }
+    let mut answer = patch.clone();
+    if order != Some(Ordering::Greater) {
+        for (field, value) in written {
+            if stored.is_some() { answer.remove(field); } else { answer.insert(field.clone(), value.clone()); }
+        }
+    }
     let tombstone = match tombstones { Some(tombstones) => tombstones.get(id.as_str()).copied(), None => reader.tombstone_seq(model, id.as_str())? };
-    let mut row = match admit_upsert(admission.base, stored.as_ref(), tombstone, patch.clone()) {
+    let mut row = match admit_upsert(admission.base, stored.as_ref(), tombstone, answer) {
         UpsertAdmission::Row { row, .. } => row,
-        UpsertAdmission::DropExistence => { return Ok(stored.map(|stored| stored.row)); }
+        UpsertAdmission::DropExistence => { return Ok(Some(stored.map(|stored| stored.row))); }
     };
     let loaded;
     let fields = match fields { Some(fields) => fields, None => { loaded = unconfirmed_fields(reader, admission.closing, model, &[id.as_str().to_string()])?; &loaded } };
@@ -67,6 +81,5 @@ pub(crate) fn admitted_with_fields(reader: &Reader<'_>, kind: RowKind, admission
             None => row.remove(field),
         };
     }
-    let Some(row) = spec.merged(stored.as_ref().map(|stored| &stored.row), &row) else { return Ok(None) };
-    Ok(Some(row))
+    Ok(Some(spec.merged(stored.as_ref().map(|stored| &stored.row), &row)))
 }

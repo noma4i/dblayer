@@ -156,51 +156,50 @@ impl RowWrite<'_> {
     }
 
     pub fn admit(&mut self, model: &str, patch: &Map<String, Value>, kind: RowKind, admission: Admission<'_>) -> Result<Option<Map<String, Value>>, StoreError> {
-        let Some(id) = patch.get("id").and_then(crate::value::read_id) else { return Ok(None) };
+        Ok(self.admit_after(model, patch, &[], kind, admission)?.flatten())
+    }
+
+    /// [`admitted_with_fields`] over the row the writer holds.
+    fn admit_after(&mut self, model: &str, patch: &Map<String, Value>, written: &[(String, Value)], kind: RowKind, admission: Admission<'_>) -> Result<Option<Option<Map<String, Value>>>, StoreError> {
+        let Some(id) = patch.get("id").and_then(crate::value::read_id) else { return Ok(Some(None)) };
         self.prefetch(model, &[id.to_string()], admission.closing)?;
         let mut stored = BTreeMap::new();
         if let Some(row) = self.stored(model, id.as_str())? { stored.insert(id.to_string(), row); }
         let spec = &self.models.get(model).ok_or_else(|| StoreError::UnknownModel(model.to_string()))?.spec;
         let reader = Reader::new(self.connection, self.models);
-        let admitted = admitted_with_fields(&reader, kind, admission, model, patch, spec, self.feed_fields.get(&(model.to_string(), admission.closing.to_vec())), self.feed_tombstones.get(model), Some(&stored))?;
+        let admitted = admitted_with_fields(&reader, kind, admission, model, patch, written, spec, self.feed_fields.get(&(model.to_string(), admission.closing.to_vec())), self.feed_tombstones.get(model), Some(&stored))?;
         let Some(carried) = self.carried.get(&(model.to_string(), id.to_string())) else { return Ok(admitted) };
-        Ok(admitted.map(|mut row| { row.extend(carried.clone()); row }))
+        Ok(admitted.map(|row| row.map(|mut row| { row.extend(carried.clone()); row })))
     }
 
     pub fn upsert(&mut self, model: &str, row: &RowValue, source: crate::schema::RowSource) -> Result<Option<CommitResult>, StoreError> {
         let patch = patch_of(row)?;
-        self.upsert_patch(model, &row.row_id, &patch, source)
+        Ok(self.upsert_patch(model, &row.row_id, &patch, &[], source)?.flatten())
     }
 
     /// A row of a server answer: a query leaves what later writes supplied, a write supplies its fields (O03a).
     pub fn upsert_answer(&mut self, model: &str, row: &RowValue, source: crate::schema::RowSource) -> Result<Option<CommitResult>, StoreError> {
         let mut patch = patch_of(row)?;
-        if let Some(read) = self.late.clone() {
-            let written = read.written_since_start(model, &row.row_id);
-            if !written.is_empty() {
-                let stored = self.stored(model, &row.row_id)?.is_some();
-                for (field, value) in written {
-                    if stored { patch.remove(&field); } else { patch.insert(field, value); }
-                }
-            }
-        }
-        let result = self.upsert_patch(model, &row.row_id, &patch, source)?;
-        if self.late.is_none() {
+        let written = self.late.as_ref().map(|read| read.written_since_start(model, &row.row_id)).unwrap_or_default();
+        let result = self.upsert_patch(model, &row.row_id, &patch, &written, source)?;
+        if self.late.is_none() && result.is_some() {
             patch.remove("id");
             self.supplied.push((model.to_string(), row.row_id.clone(), patch));
         }
-        Ok(result)
+        Ok(result.flatten())
     }
 
-    fn upsert_patch(&mut self, model: &str, row_id: &str, patch: &Map<String, Value>, source: crate::schema::RowSource) -> Result<Option<CommitResult>, StoreError> {
+    /// The outer `None` of [`admitted_with_fields`]: the server revision dropped the row.
+    fn upsert_patch(&mut self, model: &str, row_id: &str, patch: &Map<String, Value>, written: &[(String, Value)], source: crate::schema::RowSource) -> Result<Option<Option<CommitResult>>, StoreError> {
         let id = RowId::new(row_id).map_err(|error| StoreError::Constraint(error.to_string()))?;
         let kind = if source == crate::schema::RowSource::Local { RowKind::Local } else { RowKind::Server };
         let closing = self.closing.clone();
-        let Some(row) = self.admit(model, patch, kind, Admission { base: None, closing: &closing })? else { return Ok(None) };
+        let Some(admitted) = self.admit_after(model, patch, written, kind, Admission { base: None, closing: &closing })? else { return Ok(None) };
+        let Some(row) = admitted else { return Ok(Some(None)) };
         let mut envelope = BatchPlan::from_source(source);
         envelope.entity_ops.push(EntityOp::Upsert { model: ModelKey::new(model), id, row });
         if matches!(source, crate::schema::RowSource::Page | crate::schema::RowSource::NodeReread | crate::schema::RowSource::Event | crate::schema::RowSource::Response) { super::correlate::replace_temp_rows(self, &mut envelope)?; }
-        self.apply(&envelope).map(Some)
+        self.apply(&envelope).map(|result| Some(Some(result)))
     }
 
     pub fn remove(&mut self, model: &str, id: &str) -> Result<CommitResult, StoreError> {
