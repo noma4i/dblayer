@@ -146,11 +146,10 @@ extension BridgeProbeTests {
     #expect(members.snapshot.rows.map(\.id) == members.rows.map(\.id))
     transport.enqueue("ContainerMembers", reply: #"{"errors":[{"message":"refused"}]}"#)
     clock.advance(by: 1)
-    do { try await query.refresh(); Issue.record("a refused refresh must throw") } catch {}
+    do { try await query.refresh(); Issue.record("a refused refresh must throw") } catch DbError.Graphql(let messages, _) { #expect(messages == ["refused"]) }
     await eventually("members error") { members.snapshot.error != nil }
     #expect(members.snapshot.phase == .loaded)
     #expect(!members.snapshot.complete)
     #expect(members.snapshot.rows.map(\.id) == ["a0", "a1"])
-    #expect(members.snapshot.error != nil)
   }
 }
