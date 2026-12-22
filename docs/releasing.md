@@ -4,7 +4,7 @@ The owner chooses each version and authorizes publication. Use a minor version f
 
 ## Steps
 
-1. Replace `## Unreleased` in `CHANGELOG.md` with `## X.Y.Z - YYYY-MM-DD`. Keep only non-empty `### Added`, `### Changed`, `### Fixed`, `### Removed` sections, in that order, one sentence of at most 15 words per entry.
+1. Replace `## Unreleased` in `CHANGELOG.md` with `## X.Y.Z - YYYY-MM-DD`. Keep only non-empty `### Added`, `### Changed`, `### Fixed`, `### Removed` sections, in that order, one sentence of at most 15 words per entry. Keep `## Unreleased`, when present, and the newest 10 released sections: remove the oldest ones at release. Older entries stay available in Git.
 2. Set the version in `core/Cargo.toml` and the `dblayer` entry in `Cargo.lock`.
 3. Commit those three files as `Release X.Y.Z` on `master`. Exactly one commit with that subject must exist since the previous tag. Keep the tree clean. The root `Package.swift` must equal the manifest of the previous tag, or the release script refuses.
 4. Run `make release VERSION=X.Y.Z` for a dry run. It builds the three release files, stages Maven artifacts, runs the sequence suites (and, when the release needs them, the app suites), writes `RECEIPT.json` into the stage, prints the generated `Package.swift`, and checks that manifest in a temporary copy. The stage `target/release-X.Y.Z` belongs to one source commit (`SOURCE` inside it): a run from another commit moves the old stage aside and builds the files again.

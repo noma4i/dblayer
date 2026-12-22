@@ -46,6 +46,10 @@ for document in documents:
         if not (document.parent / target).exists():
             problems.append(f"{name}: broken link: {target}")
 
+releases = len(re.findall(r"^## \d+\.\d+\.\d+", (root / "CHANGELOG.md").read_text(), re.M))
+if releases > 10:
+    problems.append(f"CHANGELOG.md: {releases} released versions, keep the newest 10 (older entries stay in Git)")
+
 if problems:
     print("docs check found", len(problems), "problem(s):")
     for problem in problems:
