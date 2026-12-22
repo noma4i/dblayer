@@ -11,15 +11,9 @@ let package = Package(
   ],
   targets: [
     .binaryTarget(
-      name: "dblayerFFI",
-      url: "https://github.com/noma4i/dblayer/releases/download/6.60.0/DBlayerFFI.xcframework.zip",
-      checksum: "fcdad735f3724792cf3579b8a91bb5a918d3b5ee01df70f66eba2d2cd746ce6c"
-    ),
-    .target(
       name: "DBlayer",
-      dependencies: ["dblayerFFI"],
-      path: "swift/Sources/DBlayer",
-      swiftSettings: [.swiftLanguageMode(.v5)]
+      url: "https://github.com/noma4i/dblayer/releases/download/6.61.0/DBlayer.xcframework.zip",
+      checksum: "f851081d995233986f68faa853fb1cc1656cfe0e14de1add84092caae07903df"
     ),
     .target(
       name: "DBlayerTesting",
