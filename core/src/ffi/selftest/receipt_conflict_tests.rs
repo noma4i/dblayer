@@ -366,6 +366,7 @@ async fn assert_replaces_key_once(reopen: bool) {
     let stale = bound(database.send_again(epoch, original.seq, original.key.clone())).await;
     assert!(stale.is_err(), "{stale:?}");
     bound(crate::ffi::settled(&database)).await.unwrap();
+    assert_eq!(operations(&database).await, items);
     bound(database.close_database()).await.unwrap();
     assert_eq!(sent(&http).len(), 3);
 }
