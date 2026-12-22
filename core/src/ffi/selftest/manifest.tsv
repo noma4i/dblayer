@@ -174,3 +174,11 @@ D405	cold-foreground-window	core	a_foreground_refresh_window_reads_once_after_pr
 D521	offline-cached-cancel	core	offline_cached_cancel_before_transport	regression	offline cancel before the final request is handed to the transport	public API
 D479	rate-pause-cached-withdraw	core	rate_pause_cached_withdraw	regression	cancel while a rate limit holds the first request of the final mutation; an uncancelled upload goes out once	public API
 D241	direct-rate-withdraw	core	direct_rate_withdraw	regression	a direct call dropped during a rate limit is never sent; a waiting call is sent once	public API
+D521A	power-saving-upload	core	power_saving_allows_upload	regression	an upload starts while the device is in power saving mode	D-521
+D521B	uid-access-single	core	uid_access_single_upload	regression	a single upload runs with restricted network access	D-521
+D521C	uid-access-batch	core	uid_access_batch_upload	regression	a batch upload runs with restricted network access	D-521
+D521D	uid-transfer-ordinary	core	sess_uid_transfer_passes_unsent_ordinary_call	regression	a transfer passes an unsent ordinary call	D-521
+D521E	uid-transfer-numbered	core	sess_uid_transfer_waits_for_numbered_call	regression	a transfer waits for a numbered call to commit	D-521
+D521F	saved-step-orphan-abort	core	a_saved_step_and_an_orphan_abort_go_out_once_in_every_open_order	regression	a saved step and an orphan abort go out once in every open order	D-521
+D521G	reopen-discarded-batch	core	xfer_reopen_discarded_batch_replays_in_every_open_order	regression	a reopened discarded batch replays in every open order	D-521
+D521H	held-mutate-stale-epoch	core	sess_held_mutate_stale_epoch	regression	a stale retry from another epoch is rejected	D-521
