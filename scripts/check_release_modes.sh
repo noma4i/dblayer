@@ -682,7 +682,7 @@ with tempfile.TemporaryDirectory(prefix="dblayer-release-modes-") as directory:
         check = 'test -d "$DBLAYER_PACKAGE/DBlayer.xcframework" && grep -q \'path: "DBlayer.xcframework"\' "$DBLAYER_PACKAGE/Package.swift"'
         check += ' && test -f "$DBLAYER_PACKAGE/bindgen/Cargo.toml"'
         check += ' && test -d "$DBLAYER_PACKAGE/swift/Sources/DBlayerTesting" && test ! -e "$DBLAYER_PACKAGE/swift/Sources/DBlayer"'
-        env = dict(os.environ, CONSUMER_REPO=str(root / "repo"), CONSUMER_IOS_COMMAND=check, CONSUMER_WORK_ROOT=str(root))
+        env = dict(os.environ, CONSUMER_REPO=str(root / "repo"), CONSUMER_IOS_COMMAND=check, CONSUMER_WORK_ROOT=str(root), BUILD_SLOT=str(root / "none"))
         run(["bash", str(source / "scripts/check_consumers.sh"), str(root / "stage"), "--version", version, "--maven", str(root / "maven"), "--package-swift", str(manifest), "--lane", "ios"], root, env, contains="lane ios green")
         print("ok the app lanes get an XCFramework named after the binary target")
         (root / "stage/DBlayer.xcframework.zip").write_bytes(b"tampered")
