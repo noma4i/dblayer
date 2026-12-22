@@ -775,9 +775,8 @@ impl TransferState {
         if cached && batch.is_none() { transfer.has_operation = true; }
         transfer.stage = if cached && batch.is_some() { TransferStage::BatchReady } else if cached { TransferStage::Mutating } else { TransferStage::Ready };
         transfer.intent_live = cached && batch.is_none();
-        if cached && batch.is_some() {
-            self.show(id, Shown::Uploading { progress: 100 }, fx);
-            if let Some(group) = batch { self.batch_release(now, group, fx); }
+        if let Some(group) = batch.filter(|_| cached) {
+            self.batch_ready(now, id, group, fx);
         } else if cached {
             self.show(id, Shown::Uploading { progress: 100 }, fx);
             self.submit_mutation(id, fx);
@@ -837,6 +836,7 @@ impl TransferState {
                 reply(fx, rep, TransferAnswer::Receipts(group_ids.iter().map(|id| self.receipt(*id)).collect()));
             }
         }
+        accepted.retain(|id| self.stage_of(*id) != Some(TransferStage::BatchReady) && !(self.group_entry(*id).is_some() && self.round_active.contains(id)));
         self.rounds_needed(accepted, fx);
         self.start_in_order(now, fx);
     }

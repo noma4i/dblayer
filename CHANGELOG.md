@@ -45,6 +45,7 @@
 - Keep each cloud send result when another record in the batch fails.
 - Keep pending requests through power loss, so sequence numbers are not reused.
 - End uploads with `CompletedWithoutData` when a file step returns no data.
+- Keep the Android upload job running between batch uploads and their mutations.
 
 ### Removed
 

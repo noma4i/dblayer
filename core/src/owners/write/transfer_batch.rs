@@ -61,8 +61,8 @@ impl TransferState {
     pub(super) fn batch_ready(&mut self, now: crate::runtime::Time, id: TransferId, group: u64, fx: &mut Fx) {
         self.set(id, TransferStage::BatchReady);
         self.show(id, Shown::Uploading { progress: 100 }, fx);
-        self.rounds_idle(id, fx);
         self.batch_release(now, group, fx);
+        if self.stage_of(id) == Some(TransferStage::BatchReady) { self.rounds_idle(id, fx); }
     }
 
     /// The mutation goes out when every remaining element is in `BatchReady`.
@@ -140,6 +140,7 @@ impl TransferState {
         let batch_id = self.next_batch;
         self.next_batch += 1;
         self.pending.insert(batch_id, Pending { ids: ids.to_vec(), kind: StoreKind::BatchIntent, orphan: None, answer: None, written: Default::default() });
+        if group.is_some() { self.rounds_cover(ids.to_vec(), fx); }
         let batch = StoreBatch { author: BatchAuthor::Transfer, id: batch_id, stamp: crate::runtime::EpochStamp::Epoch(self.epoch), rows: Vec::new(), intents: 1, credential: None, ops: vec![op] };
         fx.push(Effect::Send(Outbound::new(self.peers.store, StoreInput::Commit(batch))));
     }
@@ -269,7 +270,7 @@ impl TransferState {
         let consented: Vec<_> = cycles.iter().filter(|(id, cycle)| result.is_ok() && self.transfers.get(id).is_some_and(|transfer| transfer.stage == TransferStage::Unconfirmed && transfer.cycle_id.checked_add(1) == Some(*cycle))).map(|(id, _)| *id).collect();
         if !consented.is_empty() {
             self.retry_mutation_committed(&consented, fx);
-            return self.rounds_needed(consented, fx);
+            return self.rounds_cover(consented, fx);
         }
         if cycles.is_empty() || cycles.iter().any(|(id, cycle)| self.transfers.get(id).is_none_or(|transfer| transfer.stage != TransferStage::PersistingRetry || !transfer.waits_outbox || transfer.cycle_id.checked_add(1) != Some(*cycle))) { return; }
         let ids: Vec<_> = cycles.iter().map(|(id, _)| *id).collect();
@@ -309,5 +310,6 @@ impl TransferState {
             self.answer_joined(id, fx);
             self.show(id, Shown::Uploading { progress: 100 }, fx);
         }
+        self.rounds_cover(ids.iter().copied().filter(|id| self.group_entry(*id).is_some()).collect(), fx);
     }
 }

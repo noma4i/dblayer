@@ -429,7 +429,7 @@ impl TransferState {
         }
         let waiting = self.transfers.get(&id).is_some_and(|transfer| !transfer.discard_waiters.is_empty() || !transfer.cancel_replies.is_empty());
         let failed_waiting = waiting && self.stage_of(id) == Some(TransferStage::Failed);
-        let next_single = (!matches!(outcome, OutboxOutcome::Ended(_)) && !(failed_waiting && !matches!(outcome, OutboxOutcome::Confirmed { .. } | OutboxOutcome::Discarded | OutboxOutcome::UploadCancelled | OutboxOutcome::Unconfirmed | OutboxOutcome::CompletedWithoutData { .. }))).then(|| self.group_entry(id)).flatten().filter(|group| self.phase_of(*group) == Some(BatchPhase::Singles));
+        let next_single = (!matches!(outcome, OutboxOutcome::Ended(_) | OutboxOutcome::Unconfirmed) && !(failed_waiting && !matches!(outcome, OutboxOutcome::Confirmed { .. } | OutboxOutcome::Discarded | OutboxOutcome::UploadCancelled | OutboxOutcome::CompletedWithoutData { .. }))).then(|| self.group_entry(id)).flatten().filter(|group| self.phase_of(*group) == Some(BatchPhase::Singles));
         match outcome {
             OutboxOutcome::Unconfirmed => self.unconfirmed(id, fx),
             outcome @ (OutboxOutcome::Confirmed { .. } | OutboxOutcome::CompletedWithoutData { .. }) => {

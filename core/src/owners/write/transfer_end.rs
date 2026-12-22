@@ -406,8 +406,8 @@ impl TransferState {
         if let Some(rep) = transfer.supply_reply.take() { reply(fx, rep, TransferAnswer::Ok); }
         self.show(id, Shown::Failed { error: error.clone() }, fx);
         self.settle(id, OutboxOutcome::Failed { error }, fx);
-        if had_source { self.rounds_idle(id, fx); }
         self.batch_after_removal(now, id, fx);
+        if had_source { self.rounds_idle(id, fx); }
         self.send_orphans(false, fx);
     }
 
@@ -500,8 +500,7 @@ impl TransferState {
             } else if matches!(removal, Removal::Cancel(_) | Removal::UploadCancelled | Removal::Discarded | Removal::Confirmed { .. } | Removal::WithoutData { .. }) && self.transfers.get(&id).is_some_and(|transfer| transfer.source.is_some() || transfer.restore_element.as_ref().is_some_and(|(_, holder)| holder.is_some())) {
                 self.delete_copy(id, fx);
             }
-            self.finish(id, fx);
-            self.batch_after_removal(now, id, fx);
+            self.finish(now, id, fx);
             let (key, held) = self.leave_commands(id);
             self.drop_transfer(id, fx);
             if !held.is_empty() { self.replay_commands(now, key, None, held, fx); }
@@ -567,8 +566,7 @@ impl TransferState {
             }
         }
         for id in answered {
-            self.finish(id, fx);
-            self.batch_after_removal(now, id, fx);
+            self.finish(now, id, fx);
             let (key, held) = self.leave_commands(id);
             if !held.is_empty() { self.replay_commands(now, key, None, held, fx); }
         }

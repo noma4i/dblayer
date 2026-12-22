@@ -603,6 +603,12 @@ impl TransferState {
         }
     }
 
+    /// Asks a round only for the members that have none: a stopped job does not start again for a covered one.
+    pub(super) fn rounds_cover(&mut self, mut ids: Vec<TransferId>, fx: &mut Fx) {
+        ids.retain(|id| !self.round_active.contains(id));
+        self.rounds_needed(ids, fx);
+    }
+
     pub(super) fn rounds_idle(&mut self, id: TransferId, fx: &mut Fx) {
         if let Some(rounds) = self.peers.rounds {
             if !self.round_active.remove(&id) { return; }
@@ -665,6 +671,8 @@ impl TransferState {
         transfer.intent_live = true;
         transfer.discard_sent = false;
         let group = transfer.batch_id;
+        let singles = group.filter(|group| self.phase == Phase::Ready && self.phase_of(*group) == Some(BatchPhase::Singles));
+        let Some(transfer) = self.transfers.get_mut(&id) else { return };
         let cancels = std::mem::take(&mut transfer.cancel_replies);
         let discards = std::mem::take(&mut transfer.discard_waiters);
         let withdraws = std::mem::take(&mut transfer.withdraw_waiters);
@@ -676,6 +684,7 @@ impl TransferState {
         self.leave_retry(id, fx);
         self.show(id, Shown::Unconfirmed, fx);
         self.settle(id, OutboxOutcome::Unconfirmed, fx);
+        if let Some(group) = singles { self.single_next(group, fx); }
         self.rounds_idle(id, fx);
     }
 
@@ -688,11 +697,12 @@ impl TransferState {
     }
 
     /// The transfer ends: `Done`, `uploads[action]` gone, the copy file goes by `DeleteFile`.
-    pub(super) fn finish(&mut self, id: TransferId, fx: &mut Fx) {
+    pub(super) fn finish(&mut self, now: Time, id: TransferId, fx: &mut Fx) {
         self.leave_retry(id, fx);
         self.show(id, Shown::Gone, fx);
         let had_source = self.transfers.get(&id).is_some_and(|transfer| transfer.source.is_some());
         self.set(id, TransferStage::Done);
+        self.batch_after_removal(now, id, fx);
         if had_source { self.rounds_idle(id, fx); }
     }
 
