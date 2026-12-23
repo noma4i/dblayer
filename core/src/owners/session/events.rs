@@ -213,10 +213,19 @@ impl SessionState {
                 }
             }
             SessionInput::Release { req_id } => self.release(phase, req_id, fx),
+            SessionInput::AdmitRead { call_id, request_id, operation } => {
+                self.phase = phase;
+                self.admit_read(call_id, request_id, &operation);
+            }
+            SessionInput::ForgetRead { request_id } => {
+                self.phase = phase;
+                self.forget_read(request_id);
+            }
             SessionInput::CallerCancel { reply } => self.caller_cancel(phase, reply, fx),
             SessionInput::Withdraw { epoch, op_id, req_id, transfer } => self.withdraw(phase, (epoch, op_id, req_id, transfer), fx),
             SessionInput::EpochEnded(EpochEnded { epoch, cause }) => {
                 if epoch != self.epoch { self.phase = phase; return; }
+                self.reads.clear();
                 if cause == Cause::Close { self.phase = phase; return; }
                 if cause != Cause::SessionStarted || self.resume_published.is_none() {
                     self.end_resume(SessionError::NoSession, fx);
@@ -402,6 +411,7 @@ impl SessionState {
 
     pub(super) fn closing(&mut self, phase: SessionPhase, fx: &mut Vec<SessionEffect>) {
         self.answer_withdrawal(false, fx);
+        self.reads.clear();
         let taking = self.resume_taking.take();
         let answer = if taking.is_some() { self.restored_answer.take() } else { None };
         self.end_resume(SessionError::Closed, fx);

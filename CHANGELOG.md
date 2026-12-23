@@ -14,6 +14,7 @@
 
 - Release SQLite file handles before an awaited close returns.
 - Forward Swift task cancellation to direct calls and interrupted session recovery.
+- Delay standalone queries until overlapping pending direct mutations settle.
 
 ## 6.62.0 - 2026-12-23
 

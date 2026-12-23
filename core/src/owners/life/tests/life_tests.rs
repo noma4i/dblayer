@@ -29,6 +29,7 @@ fn ports(db: std::sync::Arc<Store>, transport: Arc<MockTransport>) -> Ports {
         transfer: None,
         cable: None,
         read_operations: None,
+        returns: Default::default(),
     }
 }
 

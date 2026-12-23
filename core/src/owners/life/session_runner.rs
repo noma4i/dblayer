@@ -460,6 +460,7 @@ impl EffectRunner<SessionCalls> for SessionRunner {
                 let (id, reply) = (OutcomeId::from_raw(id as ReplyId), LifeReply::Session(answer));
                 self.wiring.outcomes.settle(id, reply);
             }
+            SessionEffect::PrecedingWritesSettled { call_id, request_id } => self.wiring.to_calls(crate::owners::calls::CallsInput::PrecedingWritesSettled { call_id, request_id }),
             SessionEffect::ResumeReply { id, answer } => {
                 self.wiring.outcomes.settle(OutcomeId::from_raw(id), LifeReply::SessionResume(answer));
             }

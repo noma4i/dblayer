@@ -196,3 +196,70 @@ async fn late_read_same_revision_absent() { a_late_read_keeps_the_written_fields
 
 #[tokio::test(flavor = "multi_thread")]
 async fn late_read_lower_revision_seeded() { a_late_read_keeps_the_written_fields(true, Some(0)).await }
+
+/// P-DATA-125: a write whose caller left stays issued; a read of the same model started before it settles goes to the server only after it and answers the written value.
+/// `expired`: a waiting read first runs out its deadline, the write attempt runs out with it and the same pair goes again. Else a waiting read is cancelled and the clock stands.
+async fn a_read_waits_for_an_abandoned_write(expired: bool) {
+    let model = viewer_model();
+    let mut specs = viewer_load(&model.key.to_string());
+    let mut register = specs[0].clone();
+    register["name"] = json!("ViewerRegister");
+    register["lands"][0]["root"] = json!("viewerRegister.viewer");
+    specs.as_array_mut().unwrap().push(register);
+    let rig = Rig::signed_with_operations(World::new("server", "A", true), false, |models| models.as_array_mut().unwrap().push(serde_json::to_value(model).unwrap()), specs).await;
+    let mut operations: Vec<Value> = serde_json::from_str(&super::rig_models::plain_operations()).unwrap();
+    operations.push(json!({"name": "ViewerLoad", "document": "query ViewerLoad { viewerLoad { viewer { id registered } } }"}));
+    operations.push(json!({"name": "ViewerRegister", "document": "mutation ViewerRegister { viewerRegister { viewer { id registered } } }"}));
+    bound(rig.database.register_operations(serde_json::to_string(&operations).unwrap())).await.unwrap();
+    let answer = |operation: &str, root: &str, registered: bool| {
+        rig.world.answer_with(operation, json!({"data": {root: {"viewer": {"__typename": "Viewer", "id": "v1", "registered": registered}}}}));
+    };
+    answer("ViewerLoad", "viewerLoad", false);
+    answer("ViewerRegister", "viewerRegister", true);
+    let sent = |operation: &str| rig.world.log().iter().filter(|entry| entry.operation == operation).count();
+    let epoch = rig.database.session_epoch();
+    let gate = rig.world.hold_next("ViewerRegister");
+    let release = Release(gate.clone());
+    let database = rig.database.clone();
+    let write = tokio::spawn(async move { database.call(epoch, "ViewerRegister".into(), "{}".into()).await });
+    gate.entered().await;
+    write.abort();
+    assert!(bound(write).await.unwrap_err().is_cancelled(), "precondition: the caller of the write left");
+    let database = rig.database.clone();
+    let left = rig.spawn(async move { database.call(epoch, "ViewerLoad".into(), "{}".into()).await });
+    bound(crate::ffi::owners_drained(&rig.database)).await.unwrap();
+    if expired {
+        rig.clock.advance(30_000);
+        let left = bound(left).await.unwrap();
+        assert!(matches!(left, Err(crate::ffi::DbError::Network { .. })), "a read that waits out its deadline answers Network: {left:?}");
+        bound(crate::ffi::owners_drained(&rig.database)).await.unwrap();
+    } else {
+        left.abort();
+        assert!(bound(left).await.unwrap_err().is_cancelled(), "precondition: the caller of the waiting read left");
+    }
+    let database = rig.database.clone();
+    let read = rig.spawn(async move { database.call(epoch, "ViewerLoad".into(), "{}".into()).await });
+    bound(crate::ffi::owners_drained(&rig.database)).await.unwrap();
+    let profiles = sent("MyProfile");
+    bound(rig.database.refresh(epoch, "User".into(), Some("profile".into()), "{}".into())).await.expect("precondition: an unrelated read goes through while the write is held");
+    assert_eq!(sent("MyProfile"), profiles + 1, "precondition: the unrelated read reached the server");
+    let sent_before_settle = sent("ViewerLoad");
+    answer("ViewerLoad", "viewerLoad", true);
+    drop(release);
+    // The first repeat of the expired attempt waits for its Backoff: 1 s with jitter.
+    if expired { rig.clock.advance(2_000); }
+    let read: Value = serde_json::from_str(&bound(read).await.unwrap().unwrap()).unwrap();
+    rig.settle().await;
+    let seen = (sent_before_settle, read["viewer"]["registered"].clone(), sent("ViewerRegister"), sent("ViewerLoad"));
+    let pairs: Vec<_> = rig.world.log().into_iter().filter(|entry| entry.operation == "ViewerRegister").map(|entry| (entry.sequence, entry.request_id)).collect();
+    rig.database.close_now();
+    let writes = if expired { 2 } else { 1 };
+    assert_eq!(seen, (0, json!(true), writes, 1), "(reads sent while the write was held, answer of the read, writes sent, reads sent)");
+    assert!(pairs.iter().all(|pair| *pair == pairs[0] && pair.0.is_some() && pair.1.as_ref().is_some_and(|id| !id.is_empty())), "each write attempt goes with the same pair: {pairs:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelled_write_before_overlapping_read() { a_read_waits_for_an_abandoned_write(false).await }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn expired_read_before_overlapping_read() { a_read_waits_for_an_abandoned_write(true).await }

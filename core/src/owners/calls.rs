@@ -77,6 +77,8 @@ pub enum CallsEffect {
     Cancel { request_id: RequestId, kind: CallKind },
     /// Session `Release{req_id}`: the pair of a dropped mutation stays with Session, Calls gives up its outcome.
     Release { request_id: RequestId },
+    /// The query attempt that Session admitted goes to the transport.
+    Issue { call_id: CallId, request_id: RequestId, operation: String, variables: String, definition: CallDefinition, epoch: Epoch, reason: crate::transport::RequestReason },
     Reply { id: ReplyId, answer: CallAnswer },
     SnapshotRequest { epoch: Epoch },
     Drained(Drained),
@@ -95,6 +97,8 @@ pub enum CallsInput {
     Deadline { call_id: CallId },
     RetryDue { call_id: CallId, attempt: u32 },
     CallerCancel { reply: ReplyId },
+    /// The writes before the query attempt left Session: a gone, parked or replaced attempt is ignored.
+    PrecedingWritesSettled { call_id: CallId, request_id: RequestId },
     /// The broadcast of `Network`: it changes `online` only after the addressed `Snapshot` of the epoch.
     Online(Online),
     /// The addressed answer of `Network` to `SnapshotRequest{Calls}`.
@@ -125,6 +129,7 @@ struct CallAttempt {
     variables: String,
     epoch: Epoch,
     attempt: u32,
+    reason: crate::transport::RequestReason,
     last: Option<CallError>,
     waiting_network: bool,
     waiting_retry: bool,
@@ -181,7 +186,7 @@ impl CallsState {
         let kind = definition.kind;
         self.calls.insert(id, (CallPhase::Sending { request_id, kind, generation, releasing: false }, reply));
         self.by_reply.insert(reply, id);
-        self.attempts.insert(id, CallAttempt { operation: operation.clone(), definition: definition.clone(), variables: variables.clone(), epoch: self.epoch, attempt: 1, last: None, waiting_network: false, waiting_retry: false, bounced: false });
+        self.attempts.insert(id, CallAttempt { operation: operation.clone(), definition: definition.clone(), variables: variables.clone(), epoch: self.epoch, attempt: 1, reason: crate::transport::RequestReason::Send, last: None, waiting_network: false, waiting_retry: false, bounced: false });
         fx.push(CallsEffect::Request { call_id: id, request_id, operation, variables, definition, epoch: self.epoch, reason: crate::transport::RequestReason::Send });
     }
 
@@ -243,7 +248,14 @@ impl CallsState {
         attempt.waiting_retry = false;
         attempt.waiting_network = false;
         attempt.bounced = false;
-        fx.push(CallsEffect::Request { call_id, request_id, operation: attempt.operation.clone(), variables: attempt.variables.clone(), definition: attempt.definition.clone(), epoch: attempt.epoch, reason: crate::transport::RequestReason::Retry });
+        attempt.reason = crate::transport::RequestReason::Retry;
+        fx.push(CallsEffect::Request { call_id, request_id, operation: attempt.operation.clone(), variables: attempt.variables.clone(), definition: attempt.definition.clone(), epoch: attempt.epoch, reason: attempt.reason });
+    }
+
+    fn issue(&self, call_id: CallId, admitted: RequestId, fx: &mut Vec<CallsEffect>) {
+        let Some(CallPhase::Sending { request_id, .. }) = self.phase(call_id) else { return };
+        let Some(attempt) = self.attempts.get(&call_id).filter(|attempt| request_id == admitted && !attempt.waiting_network && !attempt.waiting_retry && !attempt.bounced) else { return };
+        fx.push(CallsEffect::Issue { call_id, request_id, operation: attempt.operation.clone(), variables: attempt.variables.clone(), definition: attempt.definition.clone(), epoch: attempt.epoch, reason: attempt.reason });
     }
 }
 
@@ -335,6 +347,7 @@ impl StateOwner for Calls {
                 if state.online == Some(true) { state.send_again(call_id, &mut fx); }
                 else if let Some(current) = state.attempts.get_mut(&call_id) { current.waiting_network = true; }
             }
+            CallsInput::PrecedingWritesSettled { call_id, request_id } => state.issue(call_id, request_id, &mut fx),
             CallsInput::Declare(operations) => {
                 state.declared = operations.into_iter().collect();
                 state.generation += 1;

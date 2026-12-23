@@ -259,6 +259,8 @@ pub enum SessionEffect {
     /// Network `SnapshotRequest{Session, epoch}`.
     SnapshotRequest { epoch: Epoch },
     Reply { id: ReplyId, answer: SessionAnswer },
+    /// The pairs that the query attempt of Calls waited for left.
+    PrecedingWritesSettled { call_id: u64, request_id: RequestId },
     ResumeReply { id: ReplyId, answer: Result<Option<String>, SessionError> },
     ExecutorFailed,
     Answer { author: AuthorId, req_id: RequestId, outcome: AuthorOutcome },
@@ -280,6 +282,10 @@ pub enum SessionInput {
     Cancel { req_id: RequestId },
     /// The author gives up the outcome of its request: a held pair goes on with no author.
     Release { req_id: RequestId },
+    /// A query attempt of Calls with target models asks to go to the server, `operation` names its declaration.
+    AdmitRead { call_id: u64, request_id: RequestId, operation: String },
+    /// Calls gave up the query attempt `request_id`.
+    ForgetRead { request_id: RequestId },
     /// The caller of a direct call left: a call that is not sent yet is withdrawn, one that may be sent finishes unchanged.
     CallerCancel { reply: ReplyId },
     /// Outbox asks to take back the `Mutate` of its operation `op_id` before its first request for the reservation of `transfer`: the answer is `SessionEffect::Withdrawn` carrying the same identity.
@@ -399,6 +405,8 @@ pub struct SessionState {
     held: Option<SessionPhase>,
     /// A committed unknown write receipt waits for the network to ask for the config.
     config_due: bool,
+    returns: Arc<std::collections::HashMap<String, crate::schema::OperationSpec>>,
+    reads: Vec<reads::WaitingRead>,
 }
 
 fn is_ended(cause: Cause) -> bool { matches!(cause, Cause::SessionReset | Cause::ServerEnded) }
@@ -487,6 +495,7 @@ impl StateOwner for SessionCalls {
         state.run(input, &mut fx);
         state.drain_refused(&mut fx);
         state.answer_stored_transfer(&mut fx);
+        state.grant_reads(&mut fx);
         let mut effects: Effects<Self> = fx.into_iter().map(|effect| match effect {
             SessionEffect::ScheduleTick { attempts } => Effect::Backoff { id: RETRY_TICK, policy: crate::runtime::RetryPolicy::Http, attempt: u32::try_from(attempts.max(1)).unwrap_or(u32::MAX), floor: std::time::Duration::ZERO, input: SessionInput::Tick },
             other => Effect::Run(other),
@@ -565,3 +574,4 @@ pub(crate) use flow::pair_bodies;
 #[cfg(test)]
 mod tests;
 mod events;
+mod reads;

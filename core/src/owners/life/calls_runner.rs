@@ -19,6 +19,7 @@ pub(super) struct CallsRunner {
     wiring: Arc<Wiring>,
     session: Option<Arc<crate::transport::Exchange>>,
     executor: tokio::runtime::Handle,
+    returns: Arc<HashMap<String, crate::schema::OperationSpec>>,
     running: HashMap<u64, AbortHandle>,
 }
 
@@ -83,7 +84,14 @@ struct CallRequest {
 
 impl CallsRunner {
     pub fn new(wiring: Arc<Wiring>, ports: &Ports) -> Self {
-        Self { wiring, session: ports.exchange.clone(), executor: ports.executor.clone(), running: HashMap::new() }
+        Self { wiring, session: ports.exchange.clone(), executor: ports.executor.clone(), returns: ports.returns.clone(), running: HashMap::new() }
+    }
+
+    /// A query of an encrypted database whose answer lands rows goes after the direct writes that Session holds (P-DATA-125).
+    fn admit_or_query(&mut self, call: CallRequest, back: &Back<Calls>) {
+        let ordered = self.session.is_some() && self.wiring.addresses().is_some_and(|addresses| addresses.session.is_some()) && self.returns.get(&call.operation).is_some_and(|read| !read.lands.is_empty());
+        if ordered { self.wiring.to_session(SessionInput::AdmitRead { call_id: call.call_id, request_id: call.request_id, operation: call.operation }); }
+        else { self.query(call, back); }
     }
 
     fn query(&mut self, call: CallRequest, back: &Back<Calls>) {
@@ -149,14 +157,20 @@ impl EffectRunner<Calls> for CallsRunner {
                 let crate::owners::calls::CallDefinition { kind, document, root } = definition;
                 let call = CallRequest { call_id, request_id, epoch, operation, variables, document, root, kind, reason };
                 match kind {
-                    CallKind::Query => self.query(call, back),
+                    CallKind::Query => self.admit_or_query(call, back),
                     CallKind::Mutate => self.mutate(call, back),
                 };
+            }
+            CallsEffect::Issue { call_id, request_id, operation, variables, definition, epoch, reason } => {
+                let crate::owners::calls::CallDefinition { kind, document, root } = definition;
+                self.query(CallRequest { call_id, request_id, epoch, operation, variables, document, root, kind, reason }, back);
             }
             CallsEffect::Cancel { request_id, kind } => match kind {
                 CallKind::Query => {
                     if let Some(task) = self.running.remove(&request_id) {
                         crate::lock::effect(|| task.abort());
+                    } else {
+                        self.wiring.to_session(SessionInput::ForgetRead { request_id });
                     }
                 }
                 CallKind::Mutate => {
