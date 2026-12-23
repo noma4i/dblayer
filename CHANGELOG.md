@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 6.62.0 - 2026-12-23
 
 ### Added
 
@@ -139,10 +139,3 @@
 
 - Finish new iterators on a released stream after one `closed` value.
 - End readers of retired entity sources exactly once, despite refused pulls.
-
-## 6.59.0 - 2026-12-13
-
-### Added
-
-- Share a live row across views with independent readers through `AccountScope.projectedEntity`.
-- Read active rows in requested order without subscribing through `AccountScope.peekProjectedEntities`.
