@@ -80,14 +80,26 @@ For a recoverable command, specify a stable key the server recognizes or a way t
 
 Use REST for path parameters, repeated query names, forms, JSON, file parts and status mapping. Use a versioned Rust codec for a different message format. The codec converts typed values to an exchange and decodes the answer. Rust retains control of scheduling, credentials, cancellation and storage.
 
-Choose realtime delivery independently. A custom WebSocket can deliver events without Action Cable. An event without enough evidence to update a row triggers a scoped refresh. Neither Swift nor Kotlin needs a second cache or retry loop.
+Choose realtime delivery independently. A custom WebSocket can deliver events without Action Cable. An event without enough evidence to update a row marks the affected scope stale. Refresh it when a reader is eligible. Neither Swift nor Kotlin needs a second cache or retry loop.
 
 ## Avoid mixing people or losing page entries
 
 Bearer and protected sources require an explicit account or subject partition. A device partition is invalid for them. Local history shared by everyone on the device needs no account. Select a subject partition for local data belonging to one delegated profile.
 
-Changing profiles closes access to the previous profile. Returning with fresh authorization can show its saved list offline. Replies from a previous visit cannot edit that list.
+Changing profiles closes access to the previous profile. Returning with fresh authorization can show its saved list offline. Changing the environment, origin or audience selects separate stored data even for identical account IDs. Replies from a previous visit cannot edit that list.
 
-Use an occurrence key when the same article can appear twice. The two placements share one article. For a descending timeline, a newer page containing 13 and 14 puts 14 and 13 before 12. If invalid entries are skipped, valid wire IDs still move the anchor. An unreadable anchor stops the page.
+Use an occurrence key when the same article can appear twice. The two placements share one article. For a descending timeline, a newer page containing 13 and 14 puts 14 and 13 before 12. If invalid entries are skipped, valid wire IDs still move the anchor. An unreadable key anywhere in the page stops it before the cursor moves.
 
 A shifting offset can skip a live row. Without a stable snapshot, reaching the end cannot remove unseen rows. For expiring cursors, declare the expiry error. DBLayer replaces the cursor with one first-page request and reports repeated expiry.
+
+## Limit read bursts after reconnect
+
+For a single-record scope, declare a matching multi-ID query only when it returns results in request order and identifies individual errors. GraphQL checks the pinned schema. REST checks typed declarations. Custom codecs supply a versioned description. The following directive belongs inside the scope. Use 100 only for a server that accepts 100 IDs.
+
+```ruby
+batch operation: "ArticlesById", max: 100
+```
+
+With 101 compatible IDs waiting together and enough room per request, Rust sends groups of 100 and 1. A second reader of the same ID shares its result. Releasing one reader leaves the others active. A failure at one position cannot erase another record.
+
+Without a bulk query, Rust limits simultaneous requests. A reconnect and a socket gap do not create separate refresh queues. Local reads remain available while remote reads wait.
