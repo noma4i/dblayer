@@ -93,7 +93,7 @@ private final class ReadBodyProtocol: URLProtocol, @unchecked Sendable {
   override func stopLoading() {}
 }
 
-private func openDescriptors(of path: String) -> Int {
+func openDescriptors(of path: String) -> Int {
   let target = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
   var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
   var count = 0

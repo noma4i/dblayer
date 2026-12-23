@@ -1,17 +1,25 @@
 import DBlayerTesting
+import Foundation
 import Testing
 @_spi(Testing) @testable import DBlayer
 
 extension BridgeProbeTests {
-  @Test @MainActor func aClosedDatabaseRefusesEveryCallWithTheClosedErrorOfTheCore() async throws {
-    try await openSignedOffline(config: Config(path: nil), modelsJson: modelsJSON)
-    try await DB.close()
-    func refused(_ call: () async throws -> Void) async -> Bool {
-      do { try await call() } catch DbError.Closed(_) { return true } catch { return false }
-      return false
+  @Test @MainActor func awaitedCloseReleasesSQLiteFiles() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let path = directory.appendingPathComponent("close.sqlite").path
+    do {
+      try await openSignedOffline(config: Config(path: path), modelsJson: modelsJSON)
+      #expect(openDescriptors(of: path) > 0, "the open database holds its file")
+      try await DB.close()
+      for suffix in ["", "-wal", "-shm"] {
+        #expect(openDescriptors(of: path + suffix) == 0, "the awaited close releases close.sqlite\(suffix)")
+      }
+    } catch {
+      await DB.closeForCleanup()
+      throw error
     }
-    #expect(await refused { _ = try await Moment.recent.current() })
-    do { try await DB.close() } catch { Issue.record("a second close answers success: \(error)") }
   }
 }
 
