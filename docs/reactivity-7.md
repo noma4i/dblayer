@@ -2,9 +2,15 @@
 
 This guide describes the 7.0 design. A selection describes the values a screen needs. Rust follows changes to those values. Swift and Kotlin subscribe, display the result and release the subscription.
 
+## How Rust tracks changes
+
+DBLayer 7 uses its own dependency graph in Rust. The model generator identifies fields that affect each selection. Rust adds the specific keys a screen currently follows. Two screens can share a calculation while each keeps its own subscription.
+
+For example, changing a preview author's name updates the affected cards. If the list sorts by message time, the name change leaves the order untouched. If the list sorts by author name, Rust also updates the affected positions. Neither screen needs to compare lists or run a second query.
+
 ## An inbox with 70 conversations
 
-Subscribe to the ordered conversation keys for the list. For each visible card, select the title, preview, preview author and activity. Select the unread total separately for the badge. The total covers the declared set, including conversations outside the visible page.
+Subscribe to conversation keys ordered by message time. For each visible card, select the title, preview, preview author and activity. Select the unread total separately for the badge. The total covers the declared set, including conversations outside the visible page.
 
 | Change | What the screen receives |
 | --- | --- |
