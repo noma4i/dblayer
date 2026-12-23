@@ -1,0 +1,37 @@
+# DBLayer 7 recovery design
+
+Use this 7.0 design alongside [database and observation lifetimes](design-7.md).
+
+## Separate acceptance from confirmation
+
+Use a queued action for work that must survive process loss. The database commits typed arguments, dependencies and optimistic edits together. Save the action identity. A visible row alone cannot prove success. Read the receipt for that action. The current row can include later edits.
+
+A refusal removes only the affected edit. Later changes survive. A child waiting for a permanent identifier uses the committed replacement. A batch can confirm some members and leave others unresolved. Inspect each result before taking another action.
+
+A direct call has a caller lifetime. Losing its reply does not establish that the server rejected the write. If delivery is uncertain, keep the original identity. Follow the source's reconciliation rules. Never issue a fresh action merely because a wait ended.
+
+For a numbered source, one Rust session orders all producers using that credential. It saves the pending request before sending. Restart resumes that identity. A late reply cannot release another reservation. If the cursor cannot be proven, preserve the session and report the conflict. Never guess the next number.
+
+Choose message protection separately from transport and authentication. Keep TLS verification enabled even without custom encryption. On older Android devices, distinguish unavailable trust roots, key access and network loss. Never disable identity checks or discard credentials to recover connectivity.
+
+## Continue an upload
+
+Attach a readable file to the intended action. A deferred source waits without reading bytes. After restart, supply a missing source when requested. Media preparation belongs to MediaLayer. DBLayer checks the prepared output and streams it in chunks.
+
+Battery Saver alone never blocks uploads. Android support starts at API 23. API 30 is the core design baseline. Apple uses continued processing where available and bounded background execution otherwise.
+
+| Available access | Behavior |
+| --- | --- |
+| Active grant covering this step | Use its permitted network once, including for the final request when covered. |
+| Only ordinary execution and network permitted | Continue without waiting for a background grant. |
+| Neither | Keep the checkpoint. Resume when a permitted route returns, including on foreground entry. |
+
+A grant cannot advance past an unrelated pending numbered write. That write waits for its own route. The upload keeps its checkpoint until settlement and a permitted route.
+
+A lost grant stops new sends on it. An existing attempt can still succeed. Resume from the first unconfirmed part. Once all parts are acknowledged, continue completion without repeating them. A successful file PUT does not confirm the final write. Cancel before final dispatch. After dispatch, reconcile the result. Cleanup of unfinished remote uploads survives restart.
+
+## Upgrade an installation
+
+Upgrade directly from every deployed 6.x format. Preserve the database, write log, credentials, queued work, pending requests, receipts and referenced files together. Do not clear storage on a failed open. Unknown formats, missing recovery evidence and insufficient disk space require intervention before conversion proceeds.
+
+Validate identity, order, file integrity and pending requests before allowing network work. Preserve cloud edits and deletions across a cloud reset. Never transfer them to a different account. Verify the packaged app with an interrupted upgrade and a resumed write before rollout.
