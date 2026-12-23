@@ -19,6 +19,8 @@ For a temporary workspace, declare only memory models and omit the path. You can
 
 A local model needs no network configuration. A unique key lets concurrent saves update the same entry. A local upsert changes only the supplied fields. A volatile entry expires independently of disk data.
 
+Omit a field to keep its value. Send an explicit null to clear a nullable field. Both results survive reopening the file. Temporary activity in the same database starts empty on every open.
+
 ```ruby
 model Bookmark, storage: :local do
   attribute :articleId, :id
@@ -32,6 +34,10 @@ end
 ```
 
 Use a disk path for bookmarks. A memory-only database rejects a durability requirement. Keep persistent files and pending uploads outside volatile models.
+
+## Keep readable list items
+
+Object lists reject malformed elements by default. Choose `on_invalid: :drop` only when the parent remains useful without those elements. If items 1 and 3 of a five-item list fail decoding, the parent keeps items 0, 2 and 4 in order. Each issue identifies the field and original zero-based position without including the rejected value. The policy cannot repair a malformed list container or a missing required parent field.
 
 ## Read a REST collection
 
