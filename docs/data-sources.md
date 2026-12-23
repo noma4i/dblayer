@@ -1,0 +1,93 @@
+# Choosing a data source in DBLayer 7.0
+
+This guide describes the 7.0 design. The declarations below target 7.0. For the released 6.x syntax, see [Describing models](models.md).
+
+Choose where values live, who can see them and how updates arrive. A single database can store local history, a remote catalog and short-lived UI state together. Each operation has one source.
+
+| Need | Storage | Source | After restart |
+| --- | --- | --- | --- |
+| History and preferences | Local | None | Committed edits remain |
+| Typing indicators and transient filters | Memory | None or a read source | Empty |
+| An offline catalog or inbox | Replica | REST, GraphQL or custom | Last committed data remains |
+| A one-time lookup | No model | Direct read | No saved result |
+
+## Start offline
+
+A local model needs no network configuration. A unique key lets concurrent saves update the same entry. A local upsert changes only the supplied fields. A volatile entry expires independently of disk data.
+
+```ruby
+model Bookmark, storage: :local do
+  attribute :articleId, :id
+  attribute :position, :int
+  unique :articleId
+end
+
+model Activity, storage: :memory, expires_in: 30.seconds do
+  attribute :label, :string
+end
+```
+
+Use a disk path for bookmarks. A memory-only database rejects a durability requirement. Keep persistent files and pending uploads outside volatile models.
+
+## Read a REST collection
+
+Bind the source name to its HTTPS address when opening the database. Keep credentials out of model files. This public endpoint returns an object with an items array. The server numbers pages from 1 and supplies a boolean more field.
+
+```ruby
+source :catalog, adapter: :rest, auth: :none
+
+model Article, storage: :replica, source: :catalog, partition: :device do
+  attribute :title, :string
+  scope :topics do
+    parameter :tags, [:string]
+    request :get, "/articles/"
+    query_params "tag[]": { from: :tags, repeated: true }
+    response 200, path: "items", shape: :list
+    paginate kind: :page, parameter: "page", start: 1, size: 20, more: "more"
+    freshness expires_in: 5.minutes
+  end
+end
+```
+
+Two tags produce two query entries in order. The page number belongs to the open list. Changing the tags selects a different list. A refresh commits changes in membership, order, metadata and freshness together. A failed refresh leaves the last complete result readable.
+
+For a timeline, use a keyset when the server accepts exclusive ID bounds. With descending IDs 12, 10 and 7, the older request uses 7. The newer request starts above 12. Send only one bound per request. A true continuation flag without a new anchor is an error. Store unread counts as metadata.
+
+## Use GraphQL alongside REST
+
+```ruby
+source :library, adapter: :graphql, auth: :bearer
+
+model Shelf, storage: :replica, source: :library, partition: :account do
+  attribute :name, :string
+  scope :owned do
+    query "OwnedShelves"
+  end
+end
+```
+
+Supply the schema and selected document for this source. The query must select the identity and required fields. Public reads can use anonymous HTTPS. Protected messages require explicit configuration. A failed protected exchange never switches to plain requests.
+
+If one login can act for different people, use a subject partition. Switching the subject retires previous observations. A late reply cannot update the new subject even when both records use the same ID.
+
+## Choose write semantics before the HTTP method
+
+An endpoint that changes a subscription is a write even if it uses GET. Declare the effect explicitly. A direct write with replay disabled returns `Unconfirmed` if the connection breaks after possible execution. Check the server before submitting again.
+
+For a recoverable command, specify a stable key the server recognizes or a way to look up the outcome. A lookup alone cannot authorize another submission. A 202 response means accepted for processing. A declared 204 success needs no fabricated object.
+
+## Extend a protocol
+
+Use REST for path parameters, repeated query names, forms, JSON, file parts and status mapping. Use a versioned Rust codec for a different message format. The codec converts typed values to an exchange and decodes the answer. Rust retains control of scheduling, credentials, cancellation and storage.
+
+Choose realtime delivery independently. A custom WebSocket can deliver events without Action Cable. An event without enough evidence to update a row triggers a scoped refresh. Neither Swift nor Kotlin needs a second cache or retry loop.
+
+## Avoid mixing people or losing page entries
+
+Bearer and protected sources require an explicit account or subject partition. A device partition is invalid for them. Local history shared by everyone on the device needs no account. Select a subject partition for local data belonging to one delegated profile.
+
+Changing profiles closes access to the previous profile. Returning with fresh authorization can show its saved list offline. Replies from a previous visit cannot edit that list.
+
+Use an occurrence key when the same article can appear twice. The two placements share one article. For a descending timeline, a newer page containing 13 and 14 puts 14 and 13 before 12. If invalid entries are skipped, valid wire IDs still move the anchor. An unreadable anchor stops the page.
+
+A shifting offset can skip a live row. Without a stable snapshot, reaching the end cannot remove unseen rows. For expiring cursors, declare the expiry error. DBLayer replaces the cursor with one first-page request and reports repeated expiry.

@@ -1,5 +1,7 @@
 # DBlayer
 
+Read the [7.0 data source design](docs/data-sources.md) for local storage, REST, GraphQL and custom protocols. The usage guide below describes 6.x.
+
 ActiveRecord for Swift and Kotlin. Describe models once, store normalized data in SQLite, synchronize through GraphQL and receive live updates.
 
 One Rust core serves iOS and Android. Swift and Kotlin only get thin bindings and a typed, Rails-like API generated from your model files.
