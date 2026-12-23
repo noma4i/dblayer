@@ -161,26 +161,6 @@ fn out_cancel_is_refused_without_a_proof() {
 }
 
 #[test]
-fn out_cancel_of_a_restored_operation_depends_on_the_saved_pair() {
-    for pending in [None, Some((41, 1))] {
-        let mut restored = Twin::bare();
-        declare(&mut restored);
-        raw(&mut restored, OutboxInput::Online(Online(false)));
-        raw(&mut restored, OutboxInput::Restored {
-            ops: vec![crate::owners::write::outbox::StoredOp { op: model_op("r", Policy::Rollback, true), pending, ..stored(4, "r") }],
-            pending_lost: false,
-        });
-        raw(&mut restored, OutboxInput::RestoreReady { epoch: EPOCH });
-        let (sends, _) = raw(&mut restored, CANCEL);
-        if pending.is_none() {
-            assert!(rolled_back(&sends) && !mutated(&sends) && cancel_refusals(&sends) == 0 && cancelled_outcomes(&sends) == 1, "never sent: {sends:?}");
-        } else {
-            assert!(matches!(sends.as_slice(), [Sent::Transfer(TransferInput::CancelRefused { transfer_id: 1, cycle_id: 1 })]), "{sends:?}");
-        }
-    }
-}
-
-#[test]
 fn out_previous_final_mutation_distinguishes_a_restored_pair_from_row_removal() {
     let reserve = || OutboxInput::ReserveActiveReplacement {
         epoch: EPOCH, target: ReserveTarget::Transfer(12), transfer_id: 1, cycle_id: 1,

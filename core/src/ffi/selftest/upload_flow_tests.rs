@@ -127,6 +127,66 @@ async fn offline_cached_cancel_before_transport() {
     reopened.database.close_now();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn offline_reopen_withdraws_only_unsent_photo() {
+    for sent in [false, true] {
+        let world = World::new("server", "A", true);
+        world.answer_with("ChatUpdatePhoto", json!({"data": {"chatUpdatePhoto": {"__typename": "User", "id": "user", "name": "after-photo"}}}));
+        let (directory, photo) = source("photo.jpg", b"jpeg");
+        let database_path = directory.path().join("test.sqlite");
+        let (rig, credentials) = Rig::signed_on_file(&database_path, world.clone(), singleton_photo_model).await;
+        let database = &rig.database;
+        bound(database.refresh(database.session_epoch(), "User".into(), Some("profile".into()), "{}".into())).await.unwrap();
+        let upload = || database.upload(database.session_epoch(), "User".into(), crate::schema::SINGLETON.into(), "photo".into(), request(&photo, json!({})));
+        let held = super::rig_tests::Gate::new();
+        if sent {
+            world.fail_next("ChatUpdatePhoto", Fault::HoldCommitted(held.clone()));
+            bound(upload()).await.unwrap();
+            held.entered().await;
+        } else {
+            let prime = bound(upload()).await.unwrap();
+            bound(database.confirmed(prime, false)).await.unwrap();
+            database.set_online(false).await.unwrap();
+            bound(upload()).await.unwrap();
+        }
+        bound(crate::ffi::owners_drained(database)).await.unwrap();
+        assert_eq!(blob_requests(&rig), (1, 1, 1), "sent {sent}");
+        bound(database.close_database()).await.unwrap();
+        drop(rig);
+        let file = || rusqlite::Connection::open_with_flags(&database_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let ready = "SELECT count(*), max(upload.transfer_id), max(coalesce(upload.cycle_id, op.cycle_id)) FROM op JOIN sync_upload AS upload ON upload.transfer_id = op.transfer_id WHERE op.origin_kind = 'transfer' AND op.intent_state = 'ready'";
+        let (operations, transfer, cycle): (i64, Option<i64>, Option<i64>) = file().query_row(ready, [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).unwrap();
+        assert_eq!(operations, 1, "sent {sent}: one ready final operation before the reopen");
+        let pair = super::crash_image_support::saved_pair(&database_path);
+        assert_eq!(pair.is_some(), sent, "only a sent request holds a pair");
+        let wire = world.log().len();
+        let reopened = Rig::reopened(&database_path, &credentials.inner.value().expect("the saved credential"), world.clone(), singleton_photo_model, super::rig_tests::Start::SavedOffline).await;
+        let database = &reopened.database;
+        let named = || async {
+            let row = bound(database.peek_row(database.session_epoch(), "User".into(), "user".into())).await.unwrap().expect("the singleton row");
+            cell(&reopened, "User", &row, "name") == super::flow_fixtures::text("after-photo")
+        };
+        bound(crate::ffi::owners_drained(database)).await.unwrap();
+        assert_eq!(super::crash_image_support::queue_now(database).await, 1, "sent {sent}: queued before cancel");
+        assert_eq!(named().await, !sent, "sent {sent}: the row before cancel");
+        assert_eq!(bound(database.cancel_upload(database.session_epoch(), "User".into(), crate::schema::SINGLETON.into(), "photo".into())).await.unwrap(), !sent, "sent {sent}");
+        bound(crate::ffi::owners_drained(database)).await.unwrap();
+        assert_eq!(super::crash_image_support::queue_now(database).await, usize::from(sent), "sent {sent}: queued after cancel");
+        assert_eq!(world.log().len(), wire, "sent {sent}: no wire request while offline");
+        database.set_online(true).await.unwrap();
+        reopened.settle().await;
+        assert_eq!(super::crash_image_support::queue_now(database).await, 0, "sent {sent}");
+        assert_eq!(blob_requests(&reopened), (1, 1, 1), "sent {sent}: no new PUT, blob or application");
+        assert!(named().await, "sent {sent}: the applied photo is on the row");
+        let attempts: Vec<_> = world.log().into_iter().filter(|entry| entry.operation == "ChatUpdatePhoto").map(|entry| (entry.request_id, entry.sequence, entry.body)).collect();
+        assert_eq!(attempts, vec![attempts[0].clone(); 1 + usize::from(sent)], "sent {sent}: only a sent request is replayed, unchanged");
+        assert!(!sent || (attempts[0].0 == pair && attempts[0].1.is_some()), "{attempts:?}");
+        bound(database.close_database()).await.unwrap();
+        let outcome: String = file().query_row("SELECT iif(kind = 'confirmed', kind, kind || ':' || coalesce(value, '')) FROM outcome WHERE owner = 'transfer' AND id = ?1 AND cycle_id = ?2", [transfer, cycle], |row| row.get(0)).unwrap();
+        assert_eq!(outcome, if sent { "confirmed" } else { "discarded:upload_cancelled" });
+    }
+}
+
 /// P-XFER and D-479: a single upload held by the rate pause of its epoch is still unsent: cancel takes it back, and a second identical upload that is not cancelled goes out once when the pause ends.
 #[tokio::test(flavor = "multi_thread")]
 async fn rate_pause_cached_withdraw() {
