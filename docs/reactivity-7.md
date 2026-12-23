@@ -8,6 +8,29 @@ DBLayer 7 uses its own dependency graph in Rust. The model generator identifies 
 
 For example, changing a preview author's name updates the affected cards. If the list sorts by message time, the name change leaves the order untouched. If the list sorts by author name, Rust also updates the affected positions. Neither screen needs to compare lists or run a second query.
 
+## Which libraries do what
+
+| Component | Job in the 7.0 design |
+| --- | --- |
+| DBLayer's Rust graph | Match committed changes to active selections. Share calculations while keeping a separate cursor for each screen. |
+| SQLite through rusqlite | Store rows and indexes. Read related values from one consistent snapshot. |
+| [Tokio watch](https://docs.rs/tokio/1.53.2/tokio/sync/watch/) | Signal that a newer value is available. Rust keeps the value and checks access when the screen claims it. |
+| Swift Observation and Kotlin StateFlow | Notify the UI and expose the current Rust value. The app owns view state such as scroll position. |
+
+Current state and ordered events have different delivery rules. A badge can jump straight from 2 to 5. An event consumer needs the intervening occurrences. Rust keeps those in a bounded journal and reports a gap if history expires.
+
+The design borrows lazy evaluation from reactive_graph and batched list edits from eyeball-im. Neither runs a second graph. The choice of collection remains open. We will compare imbl's persistent vector with a contiguous vector on edits, moves and retained snapshots. The comparison includes memory after a slow screen releases its old value.
+
+## Following a reference
+
+Consider an inbox card displaying a preview and its author. The model declaration identifies the fields the card reads. Rust binds them to specific keys when the screen subscribes.
+
+1. Two screens show the same card. They share the calculation and accept values independently.
+2. A new preview points to an author missing locally. Rust publishes the preview with an absent author and tracks the missing key.
+3. The author arrives. The card gains the name without another write to the card. The previous author's name no longer affects it.
+4. One screen falls behind. If Rust cannot apply the next edits to that screen's accepted value, it supplies a complete current value. The other screen keeps receiving changes.
+5. The last screen releases the card. Rust removes dependencies that no remaining selection needs.
+
 ## Checking the cost of an edit
 
 A screen can receive one changed item even when the database reads every key. The 7.0 design lets you check both the visible result and the cost of producing it.
