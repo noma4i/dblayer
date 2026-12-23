@@ -128,3 +128,7 @@ Use Swift Observation or Kotlin StateFlow for current state. A stalled screen ca
 Two screens can share a calculation. Leaving one screen releases its interest without cancelling the other. A retained value does not keep a subscription alive. Ending an account invalidates its readers, including queued updates. Device observations remain available.
 
 Choose [read demand](design-7.md) separately. A local observation receives committed changes without requesting the network. Keeping 70 keys in memory does not start 70 requests.
+
+### Local data during account reset
+
+A local model belongs to the device unless you declare another scope. Keep the same subscription across account reset, even when no account was signed in. For example, a list with one local note still contains that note after reset. Adding a second note updates the original list. Closing the database ends the subscription.
