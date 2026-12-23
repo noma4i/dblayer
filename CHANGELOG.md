@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 6.63.0 - 2026-12-23
 
 ### Added
 
@@ -150,10 +150,3 @@
 ### Fixed
 
 - Keep Apple SQLite calls private when the app links system SQLite first.
-
-## 6.59.1 - 2026-12-14
-
-### Fixed
-
-- Finish new iterators on a released stream after one `closed` value.
-- End readers of retired entity sources exactly once, despite refused pulls.
