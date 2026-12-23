@@ -109,3 +109,5 @@ Without a bulk query, Rust limits simultaneous requests. A reconnect and a socke
 A screen keeps 70 distinct cards and observes their fields with Stale. All 70 expire offline. On reconnect the parent returns 20 complete cards and a next cursor. The first page covers those 20. The remaining 50 keep their previous timestamps. If the declared bulk query accepts 100 IDs, one request can refresh the remaining 50.
 
 Returning only the same IDs refreshes no card fields. A local observation can use the parent's updates, but it never requests the missing fields. Choose [collection demand](design-7.md) when cards beyond the first page must also stay current.
+
+For persistent selections, changing only the HTTPS port also changes the origin. A row saved for one origin remains available when you return to it. Sharing an HTTP client never shares the rows. Use a stored selection for this behavior. A direct read is transient.

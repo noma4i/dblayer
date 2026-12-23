@@ -2,13 +2,17 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::ffi::{ByteProgress, CableEvents, CableOutcome, Config, ConfigCode, DbError, HttpRequest, OpenDatabase, OpenOptions, OpenPorts, OperationDefinition, PutFile, PutTarget, RawFailure, RawOutcome, SessionStanding, Transport};
-use crate::schema::FieldSpec;
+use crate::ffi::{ByteProgress, CableEvents, CableOutcome, Cell, Config, ConfigCode, DbError, HttpRequest, OpenDatabase, OpenOptions, OpenPorts, OperationDefinition, PutFile, PutTarget, RawFailure, RawOutcome, SessionStanding, Transport};
+use crate::schema::{FieldSpec, ModelSpec, Storage};
 use crate::test_wait::within;
 use crate::transport::TransferIdentity;
+use crate::value::ScalarKind;
 use serde_json::{json, Value};
 
 const DOCUMENT: &str = "query Lookup($id: ID!) { note(id: $id) { id text } }";
+const PRIMARY: &str = "https://a.test/graphql";
+const OTHER_PORT: &str = "https://a.test:8443/graphql";
+const OTHER_HOST: &str = "https://b.test/graphql";
 
 #[derive(Default)]
 struct Endpoint { requests: Mutex<Vec<HttpRequest>>, unexpected: AtomicUsize }
@@ -19,8 +23,15 @@ impl Transport for Endpoint {
     fn rotate_connections(&self) {}
 
     async fn send(&self, request: HttpRequest) -> RawOutcome {
-        self.requests.lock().unwrap().push(request);
-        RawOutcome::response(200, r#"{"data":{"note":{"id":"7","text":"from server"}}}"#)
+        self.requests.lock().unwrap().push(request.clone());
+        let text = match request.url.as_str() {
+            PRIMARY => "alpha",
+            OTHER_PORT => "beta",
+            OTHER_HOST => "gamma",
+            "https://graphql.test/graphql" => "from server",
+            _ => return RawOutcome::Failed { failure: RawFailure::deadline() },
+        };
+        RawOutcome::response(200, json!({"data":{"note":{"id":"7","text":text}}}).to_string())
     }
 
     async fn open_cable(&self, _: String, _: HashMap<String, String>, _: u64, _: Arc<dyn CableEvents>) -> CableOutcome {
@@ -75,5 +86,55 @@ async fn disabling_message_protection_never_permits_cleartext_http() {
         assert!(http.requests.lock().unwrap().is_empty());
         assert_eq!(http.unexpected.load(Ordering::SeqCst), 0);
         assert!(matches!(result, Err(DbError::Config { code: ConfigCode::InvalidRequest, .. })), "expected cleartext refusal, got {:?}", result.map(|_| ()));
+    }).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn persisted_remote_rows_belong_to_the_graphql_origin() {
+    within(async {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("notes.sqlite");
+        let owner = OpenDatabase::new();
+        let http = Arc::new(Endpoint::default());
+        let mut model = ModelSpec::new("Note", vec![
+            FieldSpec::scalar("id", ScalarKind::Id),
+            FieldSpec::scalar("text", ScalarKind::Str),
+        ]);
+        model.storage = Storage::Disk;
+        let schema = json!({"models":[model],"operations":[{
+            "name":"Lookup","returns":FieldSpec::raw("Lookup"),
+            "lands":[{"model":"Note","root":"note"}]
+        }]}).to_string();
+        for (url, seed, expected) in [
+            (PRIMARY, true, "alpha"),
+            (PRIMARY, false, "alpha"),
+            (OTHER_PORT, true, "beta"),
+            (OTHER_PORT, false, "beta"),
+            (PRIMARY, false, "alpha"),
+            (OTHER_HOST, true, "gamma"),
+            (OTHER_HOST, false, "gamma"),
+            (PRIMARY, false, "alpha"),
+            (OTHER_PORT, false, "beta"),
+        ] {
+            let config = Config { path: Some(path.to_str().unwrap().to_owned()) };
+            let ports = OpenPorts { endpoint: Some(url.into()), transport: Some(http.clone()), ..Default::default() };
+            let options = OpenOptions { operations: vec![OperationDefinition { name: "Lookup".into(), document: DOCUMENT.into() }] };
+            let db = owner.open(config, schema.clone(), options, ports, None).await.unwrap();
+            let epoch = db.session_epoch();
+            if seed {
+                let previous = db.read_row(epoch, "Note".into(), "7".into()).await.unwrap();
+                assert!(previous.is_none(), "foreign row at {url}: {previous:?}");
+                db.set_online(true).await.unwrap();
+                db.call(epoch, "Lookup".into(), r#"{"id":"7"}"#.into()).await.unwrap();
+            }
+            let row = db.read_row(epoch, "Note".into(), "7".into()).await.unwrap();
+            db.close_database().await.unwrap();
+            let row = row.unwrap_or_else(|| panic!("missing persisted row at {url}"));
+            assert_eq!(row.id, "7", "{url}");
+            assert_eq!(row.cells, [Cell::Text { value: expected.into() }], "{url}");
+        }
+        let requests = http.requests.lock().unwrap();
+        assert_eq!(requests.iter().map(|r| r.url.as_str()).collect::<Vec<_>>(), [PRIMARY, OTHER_PORT, OTHER_HOST]);
+        assert_eq!(http.unexpected.load(Ordering::SeqCst), 0);
     }).await;
 }

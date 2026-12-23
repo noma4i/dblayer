@@ -5,3 +5,4 @@ V702	local-row	core	adding_a_nullable_field_preserves_an_accepted_local_row	red	
 V703	public-query	core	public_graphql_needs_no_custom_session	green	Public query without credentials	GraphQL
 V704	cleartext	core	disabling_message_protection_never_permits_cleartext_http	red	Refuse insecure origins before dispatch	GraphQL
 V705	migration-refusal	core	unmapped_local_type_change_refuses_open_and_preserves_original_row	red	Refuse unmapped scalar changes and preserve the original row	Schema evolution
+V706	graphql-origin	core	persisted_remote_rows_belong_to_the_graphql_origin	red	Isolate persisted remote rows by GraphQL origin	GraphQL
