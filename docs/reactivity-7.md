@@ -41,9 +41,13 @@ A screen that observes current state can skip intermediate values. A notificatio
 
 A state iterator accepts a value when the language delivers it to the iterator. If cancellation prevents that handoff, the next request gets the complete current value. Cancelling one request leaves the subscription available. Disposing of the iterator releases it. An ordered event iterator instead preserves the unaccepted event unless its history expires.
 
+Cancelling the entire stream has a different effect. The reader receives one final cancellation result. After it consumes that result, cleanup cannot produce a second ending. A later request on the same iterator returns end of iteration.
+
 ### Joining during a write
 
 Suppose a write finishes before a second screen subscribes, but the first screen still displays the previous title. Rust checks the committed database revision before sharing the result. The second screen waits for a snapshot covering the completed write. An error reading an earlier snapshot cannot end that new subscription.
+
+The two screens can show identical rows at different revisions. For example, screen A receives a list at revision 10. An unrelated settings change commits at revision 11. Screen B joins the list and receives a snapshot covering revision 11. Screen A keeps its original revision. If the next edit arrives as a delta, Rust uses each screen's own accepted version as its base.
 
 The same rule keeps upload progress consistent with the displayed row. If the latest progress needs a newer row, Rust keeps the compatible value and schedules another read. A screen can skip intermediate progress updates without moving back to an earlier displayed value for the same attempt.
 
