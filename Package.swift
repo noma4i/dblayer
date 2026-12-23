@@ -12,8 +12,8 @@ let package = Package(
   targets: [
     .binaryTarget(
       name: "DBlayer",
-      url: "https://github.com/noma4i/dblayer/releases/download/6.62.0/DBlayer.xcframework.zip",
-      checksum: "7048ba420f1d2b5cc0a9a96049c080e8695e391082ffc8c3c4b4795691d56510"
+      url: "https://github.com/noma4i/dblayer/releases/download/6.63.0/DBlayer.xcframework.zip",
+      checksum: "4159cff8f80e6ade445befef7d88a3f9f0e2957722998c3eb7d1ebdd287f37d5"
     ),
     .target(
       name: "DBlayerTesting",
