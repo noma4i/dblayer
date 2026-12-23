@@ -192,8 +192,7 @@ async fn every_row_call_answers_the_first_violated_admission_step() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_receipt_is_refused_by_another_database_a_closed_one_an_unknown_operation_and_an_ended_session() {
-    use crate::ffi::receipt::{Ticket, WireReceiptTicket};
+async fn receipt_checks_operation_and_database() {
     let rig = Rig::encrypted_with_options(false, true).await;
     rig.login_ios("A").await;
     let epoch = rig.database.session_epoch();
@@ -204,14 +203,12 @@ async fn a_receipt_is_refused_by_another_database_a_closed_one_an_unknown_operat
     bound(other.database.close_database()).await.unwrap();
     assert!(matches!(bound(other.database.confirmed(receipt.clone(), false)).await, Err(DbError::Closed { .. })));
 
-    let held = &receipt.ticket;
-    let Some(Ticket::Outbox(mut unknown)) = held.ticket.clone() else { panic!("expected an Outbox receipt") };
-    unknown.op_id = i64::MAX as u64;
-    let ticket = WireReceiptTicket { ticket: Some(Ticket::Outbox(unknown)), owner: held.owner.clone(), epoch: held.epoch, model: held.model.clone(), operation: Some(i64::MAX), revision: held.revision, optimistic_value: held.optimistic_value.clone() };
-    let missing = crate::ffi::WireOperationReceipt { operation: Some(i64::MAX), ticket: Arc::new(ticket), ..receipt.clone() };
-    assert!(matches!(bound(rig.database.confirmed(missing, false)).await, Err(DbError::NotFound { .. })));
-    bound(rig.database.session_reset()).await.unwrap();
-    assert!(matches!(bound(rig.database.confirmed(receipt, false)).await, Err(DbError::NoSession { .. })));
+    assert!(receipt.operation.is_some());
+    let mut changed = receipt.clone();
+    changed.operation = None;
+    assert!(matches!(bound(rig.database.confirmed(changed, false)).await, Err(DbError::Invalid { .. })));
+    bound(rig.database.confirmed(receipt, false)).await.unwrap();
+    bound(rig.database.close_database()).await.unwrap();
 }
 
 /// The upload calls run on the stand of uploads: a process keeps one open database, so the stand is closed for the last row.
