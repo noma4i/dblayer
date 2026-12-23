@@ -65,26 +65,41 @@ async fn the_cable_closes_stream_shows_the_server_close() {
     rig.database.close_now();
 }
 
+/// The operation, account and `chatId` of each request the server got after its first `from` ones.
+fn requests_after(world: &World, from: usize) -> Vec<(String, String, serde_json::Value)> {
+    world.log().into_iter().skip(from).map(|entry| {
+        let body: serde_json::Value = serde_json::from_str(&entry.body).unwrap();
+        (entry.operation, entry.account, body["variables"]["chatId"].clone())
+    }).collect()
+}
+
+fn thread_of(account: &str, chat: &str) -> (String, String, serde_json::Value) { ("Thread".into(), account.into(), json!(chat)) }
+
 /// D-479 (3): a sealed `RATE_LIMITED` with `retryAfter` fails the call at once and holds every request of the session until the pause ends.
 #[tokio::test(flavor = "multi_thread")]
 async fn sealed_rate_limit_holds_the_session_requests_until_retry_after() {
     let rig = Rig::signed_as(World::new("server", "A", true), false, |_| {}).await;
     let epoch = rig.database.session_epoch();
+    rig.settle().await;
+    let signed_in = rig.world.hits();
     rig.world.fail_next("Thread", super::rig_tests::Fault::Answer(json!({"error": "RATE_LIMITED", "retryAfter": 30})));
-    let refused = super::rig_tests::bound(rig.database.load(epoch, "Message".into(), "thread".into(), json!({"chatId": "c1"}).to_string())).await;
+    let refused = bound(rig.database.load(epoch, "Message".into(), "thread".into(), json!({"chatId": "c1"}).to_string())).await;
     assert!(matches!(refused, Err(crate::ffi::DbError::Session { code: crate::ffi::SessionCode::RateLimited, .. })), "the refused call ends with RateLimited: {refused:?}");
     let sent = rig.world.hits();
     let waiting = { let database = rig.database.clone(); rig.spawn(async move { database.load(epoch, "Message".into(), "thread".into(), json!({"chatId": "c2"}).to_string()).await }) };
+    rig.settle().await;
     rig.clock.advance(29_999);
     rig.settle().await;
+    assert!(!waiting.is_finished(), "the read is still pending during the pause");
     assert_eq!(rig.world.hits(), sent, "no request leaves during the pause");
     rig.clock.advance(1);
-    super::rig_tests::bound(waiting).await.unwrap().expect("the request after the pause is answered");
-    assert_eq!(rig.world.hits(), sent + 1, "the waiting request leaves once after the pause");
+    bound(waiting).await.unwrap().expect("the request after the pause is answered");
+    rig.settle().await;
+    assert_eq!(requests_after(&rig.world, signed_in), vec![thread_of("A", "c1"), thread_of("A", "c2")], "the refused request, then the waiting one, each once");
     rig.database.close_now();
 }
 
-/// D-479 (3): a session reset ends the pause of the rate limit, so the login of the next account leaves at once.
+/// D-479 (3): a session reset ends the pause of the rate limit, so the login and the reads of the next account leave at once.
 #[tokio::test(flavor = "multi_thread")]
 async fn registration_rate_limit_ends_at_reset() {
     let rig = Rig::encrypted().await;
@@ -99,6 +114,12 @@ async fn registration_rate_limit_ends_at_reset() {
     rig.settle().await;
     assert_eq!(rig.world.hits() - reset, 1, "the login left before the pause of the old session ended");
     bound(login).await.unwrap().expect("the login after the reset is answered");
+    let next = rig.database.session_epoch();
+    assert_ne!(next, epoch, "the next account has its own epoch");
+    let signed_in = rig.world.hits();
+    bound(rig.database.load(next, "Message".into(), "thread".into(), json!({"chatId": "c2"}).to_string())).await.expect("the read of the next account is not held");
+    rig.settle().await;
+    assert_eq!(requests_after(&rig.world, signed_in), vec![thread_of("B", "c2")], "the read of the next account");
     rig.database.close_now();
 }
 
