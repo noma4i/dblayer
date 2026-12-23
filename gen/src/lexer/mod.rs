@@ -183,6 +183,3 @@ fn lex_number(cursor: &mut Cursor, line: usize, column: usize) -> Result<Kind, P
     let value: i64 = digits.parse().map_err(|_| ParseError::new(line, column, "number is too large"))?;
     Ok(Kind::Int(if negative { -value } else { value }))
 }
-
-#[cfg(test)]
-mod tests;

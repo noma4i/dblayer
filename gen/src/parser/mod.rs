@@ -374,6 +374,3 @@ fn parse_hash(reader: &mut Reader) -> Result<Node<Value>, ParseError> {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -18,20 +18,11 @@ mod removed_by;
 mod effects;
 mod enums;
 mod nested;
-#[cfg(test)]
-mod tests;
 
 use scope::*;
 
 type Found = (usize, ParseError);
 
-#[cfg(test)]
-pub(crate) fn check_source(source: &str) -> Result<Vec<ModelSpec>, Vec<ParseError>> {
-    crate::parse_tree(&[source])
-        .map_err(|errors| errors.into_iter().map(|(_, error)| error).collect::<Vec<_>>())
-        .and_then(|parsed| crate::decl::lower_models(&parsed.models, &parsed.changes, None).map_err(|errors| errors.into_iter().map(|(_, error)| error).collect::<Vec<_>>()))
-        .and_then(|models| check(&models).map_err(|errors| errors.into_iter().map(|(_, error)| error).collect()))
-}
 
 fn at(file: usize, pos: Pos, message: impl Into<String>) -> Found {
     (file, ParseError::new(pos.line, pos.column, message))

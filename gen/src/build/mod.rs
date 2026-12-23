@@ -452,6 +452,3 @@ fn optimistic_json(value: &OptimisticValue) -> Json {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

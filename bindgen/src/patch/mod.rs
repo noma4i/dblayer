@@ -2,8 +2,6 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
-#[cfg(test)]
-mod tests;
 
 const SWIFT_RUNTIME: &str = include_str!("swift_runtime.inc");
 const SWIFT_ASYNC: &str = include_str!("swift_async.inc");

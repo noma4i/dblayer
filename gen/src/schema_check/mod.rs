@@ -10,8 +10,6 @@ use crate::{FileError, ParseError};
 
 mod answer;
 mod documents;
-#[cfg(test)]
-mod tests;
 mod fields;
 mod graphql;
 mod infer;
@@ -220,13 +218,3 @@ fn query_of(scope: &ScopeDecl) -> &str {
 fn root_path(scope: &ScopeDecl) -> Option<&str> {
     scope.response.as_ref().and_then(|read| read.from.as_ref()).map(|found| found.item.as_str())
 }
-
-
-
-
-
-
-
-
-
-

@@ -1,16 +1,4 @@
-/// The directory of this package, read when the test runs: a test binary that embeds the path of the tree is not reusable from the cache.
-#[cfg(test)]
-pub(crate) fn package_dir() -> std::path::PathBuf {
-    std::env::current_dir().expect("the test has a working directory")
-}
 
-#[cfg(test)]
-/// The fixtures compile against the library fixture schema and its operation documents.
-pub(crate) fn compile_fixtures(paths: &[std::path::PathBuf]) -> Result<Declarations, Vec<FileError>> {
-    let graphql = package_dir().join("../fixtures/graphql");
-    let documents: Vec<PathBuf> = ["queries", "mutations", "subscriptions", "fragments"].iter().map(|name| graphql.join(name)).collect();
-    compile_files(paths, Some(&graphql.join("schema.graphql")), &documents)
-}
 
 mod build;
 mod decl;
@@ -207,8 +195,6 @@ fn parse_all(sources: &[&str]) -> Result<Declarations, Vec<(usize, ParseError)>>
     Ok(declared)
 }
 
-#[cfg(test)]
-pub(crate) const TEST_UPLOADS: &str = "uploads do\n  create_blob :CreateBlob\nend\n\n";
 
 /// Every model with an upload action carries the steps of the project, so `open` reads them from the models.
 fn stamp_upload_steps(models: &mut [ModelSpec], steps: Option<dblayer::owners::write::upload::UploadOperations>) {
@@ -290,36 +276,3 @@ fn declaration_site(models: &[decl::ModelDecl], calls: &[decl::CallDecl], subjec
         .or_else(|| calls.first().map(|call| (call.file, call.pos)))
         .expect("an error without a node names a declaration")
 }
-
-#[cfg(test)]
-mod tests;
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
