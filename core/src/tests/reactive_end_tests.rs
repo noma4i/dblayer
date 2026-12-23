@@ -1,4 +1,4 @@
-use crate::ffi::{Cell, Config, Database, EndCause, OpenDatabase, OpenOptions, OpenPorts, QueryOrder, QuerySpec, ReadClaim, ReadRequest, ReadStream, ReadValue};
+use crate::ffi::{Cell, Config, Database, EndCause, OpenDatabase, OpenOptions, OpenPorts, QueryOrder, QuerySpec, ReadClaim, ReadRequest, ReadStream, ReadValue, RowEdit, WireRow};
 use crate::schema::{FieldSpec, ModelSpec, Storage};
 use crate::test_wait::within;
 use crate::value::{ScalarKind, SortDirection};
@@ -118,5 +118,65 @@ async fn state_iterator_delivers_the_first_terminal_cause_after_both_cancel_and_
             "each reader must get its first terminal decision once: pairs [pulls in termination order, pulls reversed], readers [cancel then release, release then cancel]"
         );
         notes.database.close_database().await.unwrap();
+    }).await;
+}
+
+fn contents(rows: &[WireRow]) -> Vec<(String, Vec<Cell>)> {
+    rows.iter().map(|row| (row.id.clone(), row.cells.clone())).collect()
+}
+
+fn apply(mut held: Vec<WireRow>, edits: &[RowEdit]) -> Option<Vec<WireRow>> {
+    if edits.len() > 256 {
+        return None;
+    }
+    for edit in edits {
+        match edit.clone() {
+            RowEdit::Insert { index, row } if index as usize <= held.len() && held.iter().all(|other| other.id != row.id) => held.insert(index as usize, row),
+            RowEdit::Rewrite { index, row, temporary: None } if held.get(index as usize)?.id == row.id => held[index as usize] = row,
+            RowEdit::Remove { index, id } if held.get(index as usize)?.id == id => {
+                held.remove(index as usize);
+            }
+            RowEdit::Move { from, to } if (from as usize) < held.len() && (to as usize) < held.len() => {
+                let row = held.remove(from as usize);
+                held.insert(to as usize, row);
+            }
+            _ => return None,
+        }
+    }
+    Some(held)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn device_reader_keeps_delivering_local_rows_after_a_session_reset() {
+    within(async {
+        let notes = open_notes().await;
+        let stream = notes.database.subscribe_values(notes.database.session_epoch(), ReadRequest::List { query: notes.query.clone() });
+        let ReadClaim::Claimed { reader } = stream.claim_reader().await else { panic!("the only reader was refused") };
+        let Some(ReadValue::Snapshot { revision: first, rows: held, .. }) = stream.pull(reader).await else { panic!("the stream gave no complete initial value") };
+        let kept = (notes.id.clone(), vec![Cell::Text { value: "kept".into() }]);
+        assert_eq!(contents(&held), [kept.clone()]);
+
+        notes.database.session_reset().await.unwrap();
+        let after_reset = notes.database.read_query(notes.database.session_epoch(), notes.query.clone()).await.map(|rows| contents(&rows));
+
+        let added_id = notes.database.create(notes.database.session_epoch(), "Note".into(), r#"{"text":"added"}"#.into(), "{}".into()).await.unwrap().optimistic_value.unwrap().id;
+        assert_ne!(added_id, notes.id);
+        let after_insert = notes.database.read_query(notes.database.session_epoch(), notes.query.clone()).await.map(|rows| contents(&rows));
+
+        let delivery = stream.pull(reader).await;
+        let delivered = match &delivery {
+            Some(ReadValue::Snapshot { revision, rows, .. }) if *revision > first => Some(contents(rows)),
+            Some(ReadValue::Delta { base, revision, edits, .. }) if *base == first && *revision > first => apply(held, edits).map(|rows| contents(&rows)),
+            _ => None,
+        };
+        notes.database.close_database().await.unwrap();
+
+        let mut expected = vec![kept.clone(), (added_id, vec![Cell::Text { value: "added".into() }])];
+        expected.sort_by(|left, right| left.0.cmp(&right.0));
+        assert_eq!(
+            (after_reset, after_insert, delivered),
+            (Ok(vec![kept]), Ok(expected.clone()), Some(expected)),
+            "outcomes [query after reset, query after insert, list of the first delivery to the original reader]; initial revision {first}, first delivery {delivery:?}"
+        );
     }).await;
 }

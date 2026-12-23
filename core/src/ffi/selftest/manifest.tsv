@@ -11,3 +11,4 @@ V708	nodes-reopen	core	anonymous_public_nodes_survive_offline_reopen	red	Serve a
 V709	reader-exhaustion	core	state_iterator_stays_exhausted_after_releasing_its_cancelled_reader	red	A consumed state iterator stays exhausted after reader release	Delivery
 V710	terminal-cause	core	state_iterator_delivers_the_first_terminal_cause_after_both_cancel_and_release	red	Each reader receives its first terminal cause exactly once	Delivery
 V711	foreign-after-close	core	state_iterator_refuses_a_foreign_reader_after_its_database_closed	red	Refuse a foreign reader after database close without consuming the owner's result	Delivery
+V712	device-reader-reset	core	device_reader_keeps_delivering_local_rows_after_a_session_reset	red	Keep a device subscription delivering local rows across an account reset	Delivery
