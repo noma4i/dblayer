@@ -50,6 +50,12 @@ The first operation that ends a stream determines the result for its reader. Sup
 
 After the iterator consumes that result, cleanup cannot produce a second ending. A later request on the same iterator returns end of iteration.
 
+### Opening the same database again
+
+Closing the database ends each live iterator with Closed. If cancellation already won, the original iterator keeps Cancelled until its first successful read of that result. You can consume the result even after reopening the same file.
+
+Subscribe again to read the reopened database. The old iterator cannot read the new rows or consume an update intended for the new subscription. You never need to drain an old iterator before opening the file again.
+
 ### Joining during a write
 
 Suppose a write finishes before a second screen subscribes, but the first screen still displays the previous title. Rust checks the committed database revision before sharing the result. The second screen waits for a snapshot covering the completed write. An error reading an earlier snapshot cannot end that new subscription.
