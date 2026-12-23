@@ -128,6 +128,7 @@ fn build_field(attribute: &AttributeDecl, owner: &str) -> FieldSpec {
     field.derived = attribute.derived;
     field.optional = attribute.optional;
     field.parse_json = attribute.parse_json;
+    field.drop_invalid = attribute.drop_invalid;
     field.id_from_parent = attribute.id_from.clone();
     field.link = attribute.link.as_ref().map(|(model, id)| dblayer::schema::FieldLink { model: model.clone(), id: id.clone() });
     field.app_type = match &attribute.ty {

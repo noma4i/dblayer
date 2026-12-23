@@ -185,6 +185,7 @@ pub(super) fn attribute(cx: &mut Cx, call: &Call, site: Site, owner: &Owner) -> 
         values: None,
         as_name: None,
         parse_json: false,
+        drop_invalid: false,
         reset_after: None,
         block: AttributeBlock::None,
     };
@@ -272,6 +273,15 @@ pub(super) fn attribute(cx: &mut Cx, call: &Call, site: Site, owner: &Owner) -> 
             cx.fail(pair_pos(pair), "`parse:` accepts only `:json` on a `:json` attribute");
         } else {
             decl.parse_json = true;
+        }
+    }
+    if let Some(pair) = line.opt(cx, "on_invalid") {
+        let object_list = matches!(decl.ty, TypeRef::NamedList(_)) && !decl_is_union_block(call);
+        let server_site = matches!(site, Site::Model | Site::Nested);
+        if !server_site || !object_list || !matches!(pair.value.item, Value::Symbol(ref action) if action == "drop") {
+            cx.fail(pair_pos(pair), "`on_invalid:` accepts only `:drop` on a typed object array of a server model or nested object");
+        } else {
+            decl.drop_invalid = true;
         }
     }
     if let Some(pair) = line.opt(cx, "reset_after") {

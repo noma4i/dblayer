@@ -46,24 +46,40 @@ fn item_model() -> ModelSpec {
     listed(ModelSpec::new("Item", fields))
 }
 
-/// Loads a page that holds `node` and gives the outcome of the load and the stored row.
-async fn land_in(model: ModelSpec, node: Value) -> (Result<(), DbError>, Option<WireRow>) { land_twice(model, node, None).await.0 }
+/// The `Items` documents of the fixture families: each selects every key that its pages return.
+const ITEM_DOCUMENT: &str = "query Items { items { id name kind count attachment { __typename ... on Note { body tag } ... on Future { size } } } }";
+const READING_DOCUMENT: &str = "query Items { items { id box { name tier rank code ref flag ratio when mood extra inner { v } } frame { v } } }";
+const LIST_DOCUMENT: &str = "query Items { items { id tags blocks { __typename ... on Text { body } } dates box { nums } } }";
 
-/// `land_in` with a good node after the first one: the outcome and row of the first, then of the second, and the revision before and after the first.
-async fn land_twice(model: ModelSpec, node: Value, next: Option<Value>) -> ((Result<(), DbError>, Option<WireRow>), Option<(Result<(), DbError>, Option<WireRow>)>, (i64, i64)) {
+/// Loads a page that holds `node` and gives the outcome of the load and the stored row.
+async fn land_in(model: ModelSpec, node: Value, document: &str) -> (Result<(), DbError>, Option<WireRow>) { land_query(model, node, None, document, None).await.0 }
+
+/// The reports of the elements a list left out: model, list path, index, field and source.
+#[derive(Default)]
+struct Reports(Mutex<Vec<(String, String, u64, String, String)>>);
+
+impl crate::ffi::DecodeIssueSink for Reports {
+    fn report(&self, model: String, list: String, index: u64, field: String, source: String) {
+        self.0.lock().unwrap().push((model, list, index, field, source));
+    }
+}
+
+/// `land_in` with the sink of the decode issues of the database, optionally, and a good node after the first one: the outcome and row of the first, then of the second, and the revision before and after the first.
+async fn land_query(model: ModelSpec, node: Value, next: Option<Value>, document: &str, decode_issues: Option<Arc<dyn crate::ffi::DecodeIssueSink>>) -> ((Result<(), DbError>, Option<WireRow>), Option<(Result<(), DbError>, Option<WireRow>)>, (i64, i64)) {
     let mut models: Vec<ModelSpec> = serde_json::from_str(&moment_models(OnFailure::Rollback)).unwrap();
     let name = model.key.to_string();
     models.push(model);
     resolve_types(&mut models);
+    let serialized = serde_json::to_string(&models).unwrap();
     let server = Server::new();
     let mut encrypted = crate::transport::encrypted::tests::protocol_tests::config();
     encrypted.endpoints.session_operations.insert("login_link".into(), crate::ffi::EncryptedSessionOperation { path: "/api/auth/login_link".into(), class: EncryptedOperationClass::Authenticated });
     let answer = Arc::new(Mutex::new(json!([node])));
     let http = Items { server: server.clone(), answer: answer.clone() };
-    let ports = OpenPorts { partial_operations: true, transport: Some(Arc::new(Wire(server))), encrypted: Some(encrypted), credentials: Some(Arc::new(Held(Arc::new(MemoryCredentials::default())))), http: Some(Arc::new(http)), endpoint: Some(crate::ffi::FAKE_ENDPOINT.into()), ..Default::default() };
-    let db = within(Database::open_with_clock(Config { path: None }, crate::ffi::specs(serde_json::to_string(&models).unwrap()), ports, TestClock::new(1_000_000))).await.unwrap();
+    let ports = OpenPorts { partial_operations: true, transport: Some(Arc::new(Wire(server))), encrypted: Some(encrypted), credentials: Some(Arc::new(Held(Arc::new(MemoryCredentials::default())))), http: Some(Arc::new(http)), endpoint: Some(crate::ffi::FAKE_ENDPOINT.into()), decode_issues, ..Default::default() };
+    let db = within(Database::open_with_clock(Config { path: None }, crate::ffi::specs(serialized), ports, TestClock::new(1_000_000))).await.unwrap();
     db.register_operations(OPERATIONS.into()).await.unwrap();
-    db.register_operations(r#"[{"name":"Items","document":"query Items { items { id name } }","rootPath":"items"}]"#.into()).await.unwrap();
+    db.register_operations(json!([{"name": "Items", "document": document, "rootPath": "items"}]).to_string()).await.unwrap();
     db.set_online(true).await.unwrap();
     within(db.session_call("login_link".into(), json!({"account": "A"}).to_string())).await.unwrap();
     let epoch = db.session_epoch();
@@ -85,14 +101,14 @@ async fn land_twice(model: ModelSpec, node: Value, next: Option<Value>) -> ((Res
     ((outcome, row), then, (before, after))
 }
 
-async fn land(node: Value) -> (Result<(), DbError>, Option<WireRow>) { land_in(item_model(), node).await }
+async fn land(node: Value) -> (Result<(), DbError>, Option<WireRow>) { land_in(item_model(), node, ITEM_DOCUMENT).await }
 
 /// P-DATA-64: a top-level scalar that does not read as its type refuses the row. Entry: page answer. Observed: the load fails and no row is stored. Catches: the field dropped and the row stored without it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn data_nested_decode_error_lands_nothing() {
     let good = || json!({"id": "i1", "name": "n", "count": 5});
     for (case, count) in [("an object", json!({})), ("an array", json!([1]))] {
-        let ((outcome, row), then, (before, after)) = land_twice(item_model(), json!({"id": "i1", "name": "n", "count": count}), Some(good())).await;
+        let ((outcome, row), then, (before, after)) = land_query(item_model(), json!({"id": "i1", "name": "n", "count": count}), Some(good()), ITEM_DOCUMENT, None).await;
         assert!(outcome.is_err(), "{case}: the window ended without an error");
         assert!(row.is_none(), "{case}: the row is stored");
         assert_eq!(after, before, "{case}: the revision moved");
@@ -182,7 +198,7 @@ async fn data_nested_decode_table() {
         ("a declared enum value", json!({"mood": "loud"}), (8, text("loud"))),
     ];
     for (case, members, (at, want)) in ok {
-        let (outcome, row) = land_in(reading_model(), boxed(members.clone())).await;
+        let (outcome, row) = land_in(reading_model(), boxed(members.clone()), READING_DOCUMENT).await;
         assert!(outcome.is_ok(), "{case}: {outcome:?}");
         let Some(Cell::Seq { items }) = row.map(|row| row.cells[0].clone()) else { panic!("{case}: no box") };
         assert_eq!(items[*at], *want, "{case}");
@@ -201,7 +217,7 @@ async fn data_nested_decode_table() {
         ("a required object of the row is null", json!({"id": "i1", "frame": null})),
     ];
     for (case, node) in bad {
-        let (outcome, row) = land_in(reading_model(), node.clone()).await;
+        let (outcome, row) = land_in(reading_model(), node.clone(), READING_DOCUMENT).await;
         assert!(outcome.is_err() && row.is_none(), "{case}: the row landed");
     }
 }
@@ -216,13 +232,52 @@ async fn data_list_element_of_another_type_refuses_row() {
         ("a nested list element that is text", json!({"id": "i1", "tags": [], "blocks": [], "box": {"nums": [1, "2"]}})),
         ("a union element without a typename", json!({"id": "i1", "tags": [], "blocks": [{"__typename": "Text", "body": "a"}, {"body": "b"}]})),
     ] {
-        let (outcome, row) = land_in(model(), node).await;
+        let (outcome, row) = land_in(model(), node, LIST_DOCUMENT).await;
         assert!(outcome.is_err() && row.is_none(), "{case}: the row landed");
     }
-    let (outcome, row) = land_in(model(), json!({"id": "i1", "tags": [1, "2", 3], "blocks": [{"__typename": "Text", "body": "a"}], "dates": ["2026-10-14T10:00:00+10:00", 1700000000000i64], "box": {"nums": [1, 2]}})).await;
+    let (outcome, row) = land_in(model(), json!({"id": "i1", "tags": [1, "2", 3], "blocks": [{"__typename": "Text", "body": "a"}], "dates": ["2026-10-14T10:00:00+10:00", 1700000000000i64], "box": {"nums": [1, 2]}}), LIST_DOCUMENT).await;
     assert!(outcome.is_ok(), "{outcome:?}");
     let cells = row.unwrap().cells;
     assert_eq!(cells[0], Cell::Seq { items: vec![Cell::Int { value: 1 }, Cell::Int { value: 2 }, Cell::Int { value: 3 }] });
     let text = |value: &str| Cell::Text { value: value.into() };
     assert_eq!(cells[2], Cell::Seq { items: vec![text("2026-10-14T00:00:00.000Z"), text("2023-11-14T22:13:20.000Z")] }, "a date list of the row is canonical");
+}
+
+fn dropping_cards() -> FieldSpec {
+    let mut cards = typed(FieldSpec::array("cards"), "Card", vec![FieldSpec::scalar("body", ScalarKind::Str)]);
+    cards.drop_invalid = true;
+    cards
+}
+
+fn card(body: &str) -> Cell { Cell::Seq { items: vec![Cell::Text { value: body.into() }] } }
+
+/// P-DATA-126: an unreadable element between readable siblings of a `drop_invalid` list. Entry: page answer. Observed: the load succeeds, the row holds the first and last elements in order and the sink gets one report. Catches: the whole row refused, a sibling lost, a missing, repeated or wrong report.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unreadable_member_between_valid_siblings() {
+    let model = listed(ModelSpec::new("Item", vec![FieldSpec::scalar("id", ScalarKind::Id), dropping_cards()]));
+    let node = json!({"id": "i1", "cards": [{"body": "first"}, {"body": null}, {"body": "last"}]});
+    let reports = Arc::new(Reports::default());
+    let (outcome, row) = land_query(model, node, None, "query Items { items { id cards { body } } }", Some(reports.clone())).await.0;
+    assert!(outcome.is_ok(), "{outcome:?}");
+    assert_eq!(row.expect("the parent is stored").cells[0], Cell::Seq { items: vec![card("first"), card("last")] });
+    assert_eq!(*reports.0.lock().unwrap(), vec![("Item".to_string(), "cards".to_string(), 1, "body".to_string(), "server".to_string())]);
+}
+
+/// P-DATA-126: the same in a list inside an object of a union variant. Entry: page answer. Observed: the union keeps its variant, the object its other member and the readable elements, one report names the path through the union and the object. Catches: the enclosing object or union refused or emptied, a path without them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unreadable_member_of_a_list_in_a_union_variant_keeps_the_union() {
+    let holder = typed(FieldSpec::object("box"), "Box", vec![FieldSpec::scalar("title", ScalarKind::Str), dropping_cards()]);
+    let note = FieldSpec::variant("note", "Note", vec![holder]);
+    let attachment = FieldSpec::union("attachment", "Attachment", vec![note]).nullable();
+    let model = listed(ModelSpec::new("Item", vec![FieldSpec::scalar("id", ScalarKind::Id), attachment]));
+    let node = json!({"id": "i1", "attachment": {"__typename": "Note", "box": {"title": "t", "cards": [{"body": "first"}, {"body": null}, {"body": "last"}]}}});
+    let reports = Arc::new(Reports::default());
+    let document = "query Items { items { id attachment { __typename ... on Note { box { title cards { body } } } } } }";
+    let (outcome, row) = land_query(model, node, None, document, Some(reports.clone())).await.0;
+    assert!(outcome.is_ok(), "{outcome:?}");
+    let text = |value: &str| Cell::Text { value: value.into() };
+    let kept = Cell::Seq { items: vec![card("first"), card("last")] };
+    let boxed = Cell::Seq { items: vec![text("t"), kept] };
+    assert_eq!(row.expect("the parent is stored").cells[0], Cell::Seq { items: vec![text("Note"), Cell::Seq { items: vec![boxed] }] });
+    assert_eq!(*reports.0.lock().unwrap(), vec![("Item".to_string(), "attachment.box.cards".to_string(), 1, "body".to_string(), "server".to_string())]);
 }

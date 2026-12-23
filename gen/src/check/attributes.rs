@@ -4,6 +4,7 @@ use dblayer::value::ScalarKind;
 
 use super::{at, Found};
 use crate::decl::{AttributeBlock, AttributeDecl, ModelDecl, Pos, TypeRef};
+use dblayer::schema::Storage;
 
 pub(super) struct AttributeCheck<'a, F: FnMut(Pos, String)> {
     pub node: &'a ModelDecl,
@@ -19,6 +20,9 @@ impl<F: FnMut(Pos, String)> AttributeCheck<'_, F> {
                 report(attribute.pos, format!("attribute `{}` is declared twice", attribute.name));
             }
             check_local(attribute, report);
+            if node.storage == Storage::Local || attribute.local {
+                refuse_drop(attribute, report);
+            }
             check_block(attribute, report);
         }
         for group in &node.ephemeral {
@@ -27,6 +31,7 @@ impl<F: FnMut(Pos, String)> AttributeCheck<'_, F> {
                     report(attribute.pos, format!("attribute `{}` is declared twice", attribute.name));
                 }
                 check_ephemeral(attribute, report);
+                refuse_drop(attribute, report);
                 check_block(attribute, report);
             }
         }
@@ -53,6 +58,25 @@ fn check_local(attribute: &AttributeDecl, report: &mut impl FnMut(Pos, String)) 
     }
 }
 
+fn refuse_drop(attribute: &AttributeDecl, report: &mut impl FnMut(Pos, String)) {
+    if attribute.drop_invalid {
+        report(attribute.pos, format!("attribute `{}` cannot set `on_invalid`: local, ephemeral and edge values do not support it", attribute.name));
+    }
+    match &attribute.block {
+        AttributeBlock::None => {}
+        AttributeBlock::Fields(inner) => {
+            for field in inner {
+                refuse_drop(field, report);
+            }
+        }
+        AttributeBlock::Union { shared, variants } => {
+            for field in shared.iter().flat_map(|shared| &shared.item).chain(variants.iter().flat_map(|variant| variant.fields.iter().flatten())) {
+                refuse_drop(field, report);
+            }
+        }
+    }
+}
+
 fn check_ephemeral(attribute: &AttributeDecl, report: &mut impl FnMut(Pos, String)) {
     let name = &attribute.name;
     if attribute.reset_after.is_some() && attribute.default.is_none() {
@@ -75,6 +99,7 @@ pub(super) fn check_edges(edges: &[AttributeDecl], report: &mut impl FnMut(Pos, 
         } else if edge.default.is_some() {
             report(edge.pos, format!("edge `{name}` cannot set `default`"));
         }
+        refuse_drop(edge, report);
         check_block(edge, report);
     }
 }
@@ -147,24 +172,26 @@ struct TypeUse<'a> {
     pos: Pos,
     file: usize,
     declares: bool,
+    union: bool,
+    drops: bool,
 }
 
 fn collect_types<'a>(attributes: &'a [AttributeDecl], file: usize, out: &mut Vec<TypeUse<'a>>) {
     for attribute in attributes {
         let (TypeRef::Named(name) | TypeRef::NamedList(name)) = &attribute.ty else { continue };
         match &attribute.block {
-            AttributeBlock::None => out.push(TypeUse { name, pos: attribute.pos, file, declares: false }),
+            AttributeBlock::None => out.push(TypeUse { name, pos: attribute.pos, file, declares: false, union: false, drops: attribute.drop_invalid }),
             AttributeBlock::Fields(inner) => {
-                out.push(TypeUse { name, pos: attribute.pos, file, declares: true });
+                out.push(TypeUse { name, pos: attribute.pos, file, declares: true, union: false, drops: false });
                 collect_types(inner, file, out);
             }
             AttributeBlock::Union { shared, variants } => {
-                out.push(TypeUse { name, pos: attribute.pos, file, declares: true });
+                out.push(TypeUse { name, pos: attribute.pos, file, declares: true, union: true, drops: false });
                 if let Some(shared) = shared {
                     collect_types(&shared.item, file, out);
                 }
                 for variant in variants {
-                    out.push(TypeUse { name: &variant.type_name, pos: variant.pos, file, declares: variant.fields.is_some() });
+                    out.push(TypeUse { name: &variant.type_name, pos: variant.pos, file, declares: variant.fields.is_some(), union: false, drops: false });
                     if let Some(fields) = &variant.fields {
                         collect_types(fields, file, out);
                     }
@@ -190,5 +217,8 @@ pub(super) fn check_types(nodes: &[ModelDecl], errors: &mut Vec<Found>) {
     }
     for item in uses.iter().filter(|item| !item.declares && !declared.contains(item.name)) {
         errors.push(at(item.file, item.pos, format!("type `{}` is not declared by any `do ... end` block", item.name)));
+    }
+    for item in uses.iter().filter(|item| item.drops && uses.iter().any(|other| other.union && other.name == item.name)) {
+        errors.push(at(item.file, item.pos, format!("`on_invalid:` does not apply to a list of union `{}`", item.name)));
     }
 }

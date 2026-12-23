@@ -71,6 +71,7 @@ pub struct AttributeDecl {
     pub values: Option<Vec<String>>,
     pub as_name: Option<String>,
     pub parse_json: bool,
+    pub drop_invalid: bool,
     pub reset_after: Option<String>,
     pub block: AttributeBlock,
 }
