@@ -10,6 +10,10 @@
 
 - Refuse uploads below Android 13 (API 33) with a scheduler error.
 
+### Fixed
+
+- Release SQLite file handles before an awaited close returns.
+
 ## 6.62.0 - 2026-12-23
 
 ### Added

@@ -2,7 +2,7 @@
 
 ## In your app
 
-Open a database in memory or in a temporary directory and give it a mock transport. `DB.close()` and `DBlayer.close()` are async. Calling it before the first `open` fails with `NotOpen`, and calling it on a closed database is a success. The mock replies by operation name, can delay or fail replies, and can break a subscription. A mock transport alone opens a database without a session, which serves local models. For server models, sign in with `openSigned` (see below).
+Open a database in memory or in a temporary directory and give it a mock transport. `DB.close()` and `DBlayer.close()` are async. Calling it before the first `open` fails with `NotOpen`, and calling it on a closed database is a success. An awaited close releases the SQLite file handles of the writer and the readers without a second open. To test this, check the handles right after the close. A check made only after a reopen misses retained handles. Never remove the WAL or SHM file separately. The mock replies by operation name, can delay or fail replies, and can break a subscription. A mock transport alone opens a database without a session, which serves local models. For server models, sign in with `openSigned` (see below).
 
 ```swift
 import DBlayerTesting
