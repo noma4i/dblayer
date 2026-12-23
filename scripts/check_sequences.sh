@@ -58,7 +58,7 @@ verify_stage_bytes() {
   mkdir -p "$tmp/ios" "$tmp/android"
   unzip -q "$stage/DBlayer.xcframework.zip" -d "$tmp/ios" || fail 'cannot unzip the staged XCFramework'
   unzip -q "$stage/dblayer-android.zip" -d "$tmp/android" || fail 'cannot unzip the staged Android archive'
-  for slice in macos-arm64_x86_64 ios-arm64_x86_64-simulator ios-arm64; do
+  for slice in macos-arm64_x86_64 ios-arm64_x86_64-simulator ios-arm64 tvos-arm64 tvos-arm64-simulator; do
     [ -s "$tmp/ios/DBlayer.xcframework/$slice/DBlayer.framework/DBlayer" ] || fail "staged XCFramework lacks $slice"
   done
   bash "$root/scripts/check_artifact_provenance.sh" --apple-inputs > "$tmp/apple-inputs" || fail 'cannot read the Swift build inputs of the tree'

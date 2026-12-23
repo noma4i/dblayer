@@ -6,8 +6,8 @@ Android 13 (API 33) or newer.
 
 | Tool | Why |
 | ---- | --- |
-| Xcode (iOS 17+, macOS 14+) | Swift package and iOS simulator build |
-| Homebrew `rustup` with targets `aarch64-apple-ios`, `aarch64-apple-ios-sim`, `x86_64-apple-ios`, `aarch64-apple-darwin`, `x86_64-apple-darwin`, `aarch64-linux-android`, `x86_64-linux-android`, `armv7-linux-androideabi`, `i686-linux-android` | Rust core for every platform |
+| Xcode (iOS 17+, tvOS 26+, macOS 14+) | Swift package and Apple builds |
+| Homebrew `rustup` with targets `aarch64-apple-ios`, `aarch64-apple-ios-sim`, `x86_64-apple-ios`, `aarch64-apple-tvos`, `aarch64-apple-tvos-sim`, `aarch64-apple-darwin`, `x86_64-apple-darwin`, `aarch64-linux-android`, `x86_64-linux-android`, `armv7-linux-androideabi`, `i686-linux-android` | Rust core for every platform |
 | Android NDK | Android libraries (linker `<triple>33-clang`) |
 | JDK 17 and Gradle 9 | Kotlin module |
 
@@ -72,8 +72,8 @@ The summary line counts CPU seconds of waited children plus the CPU of the proce
 
 Single steps:
 
-Apple builds set minimum deployment versions explicitly: iOS 17 and macOS 14, including the bundled SQLite library.
-The native build fingerprint includes both deployment versions.
+Apple builds set minimum deployment versions explicitly: iOS 17, tvOS 26 and macOS 14, including the bundled SQLite library.
+The native build fingerprint includes these deployment versions.
 
 | Command | Does |
 | ------- | ---- |

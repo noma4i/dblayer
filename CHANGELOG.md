@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Support tvOS 26 on arm64 devices and arm64 simulators.
+- Keep committed tvOS rows in a local Caches file until the system evicts it.
+
 ## 6.61.0 - 2026-12-22
 
 ### Added

@@ -63,10 +63,12 @@ The title is the version. The text is the `CHANGELOG.md` section of that version
 
 | File                          | Contents                                                   | Where it goes        |
 | ----------------------------- | ---------------------------------------------------------- | -------------------- |
-| `DBlayer.xcframework.zip`     | Binary `DBlayer` module for Apple device, simulator, macOS | SwiftPM downloads it |
+| `DBlayer.xcframework.zip`     | Binary `DBlayer` module for iOS, tvOS and macOS            | SwiftPM downloads it |
 | `dblayer-android.zip`         | Four Android ABI libraries and Kotlin bindings             | Unzip into `kotlin/` |
 | `dblayer-gen-macos-universal` | Model generator for macOS arm64 and x86_64                 | Run as `dblayer-gen` |
 
 Only these three files are release attachments.
+
+The full Apple binary supports tvOS 26 on arm64 devices and arm64 simulators. The release script and the sequence lanes refuse a binary without the `tvos-arm64` or `tvos-arm64-simulator` slice. An app on tvOS keeps its database in `Caches`: committed local rows last while the file is intact, and eviction loses pending local writes.
 
 `scripts/build_ios.sh` renames every `sqlite3_*` symbol in a copy of each Apple slice before it assembles the XCFramework. The build fails if a name keeps no prefix or has no definition.

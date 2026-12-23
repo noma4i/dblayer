@@ -24,7 +24,8 @@ release_script = source / "scripts/release.sh"
 version = "1.2.3"
 attachments = ["DBlayer.xcframework.zip", "dblayer-android.zip", "dblayer-gen-macos-universal"]
 binding_path = "swift/Sources/DBlayer/dblayer.swift"
-slices = ("macos-arm64_x86_64", "ios-arm64_x86_64-simulator", "ios-arm64")
+tvos_slices = ("tvos-arm64", "tvos-arm64-simulator")
+slices = ("macos-arm64_x86_64", "ios-arm64_x86_64-simulator", "ios-arm64", *tvos_slices)
 macos_binary = "DBlayer.xcframework/macos-arm64_x86_64/DBlayer.framework/DBlayer"
 real_git = shutil.which("git")
 pool = ThreadPoolExecutor(max_workers=8)
@@ -88,12 +89,14 @@ fi
         (repo / "core/src/ffi/selftest").mkdir(parents=True)
         (repo / "core/src/ffi/selftest/manifest.tsv").write_text("version\t1\nid\taliases\tlane\ttest\tstate\ts1\tprovenance\n" + "".join(f"{n}\t\t{lane}\tT.{lane}{n}\tx\tx\tx\n" for lane, count in (("core", 3), ("swift", 2), ("kotlin", 2)) for n in range(count)))
     (repo / "scripts/build_ios.sh").write_text("""#!/bin/bash
-mkdir -p swift/DBlayerFFI.xcframework/{macos-arm64_x86_64,ios-arm64_x86_64-simulator,ios-arm64} swift/Sources/DBlayer
+mkdir -p swift/DBlayerFFI.xcframework/{macos-arm64_x86_64,ios-arm64_x86_64-simulator,ios-arm64,tvos-arm64,tvos-arm64-simulator} swift/Sources/DBlayer
 printf '%s' "${STUB_BINDING:-generated-bindings}" > swift/Sources/DBlayer/dblayer.swift
 printf info > swift/DBlayerFFI.xcframework/Info.plist
 printf binary > swift/DBlayerFFI.xcframework/macos-arm64_x86_64/libdblayer.a
 printf binary > swift/DBlayerFFI.xcframework/ios-arm64_x86_64-simulator/libdblayer.a
 printf binary > swift/DBlayerFFI.xcframework/ios-arm64/libdblayer.a
+printf binary > swift/DBlayerFFI.xcframework/tvos-arm64/libdblayer.a
+printf binary > swift/DBlayerFFI.xcframework/tvos-arm64-simulator/libdblayer.a
 """)
     (repo / "scripts/build_kotlin.sh").write_text("""#!/bin/bash
 mkdir -p kotlin/src/main/jniLibs/{arm64-v8a,armeabi-v7a,x86_64,x86} kotlin/src/main/kotlin/com/noma4i/dblayer
@@ -105,7 +108,8 @@ set -eu
 echo "build_swift_binary $*" >> "$TEST_EVENTS"
 [ -s "$1/DBlayerFFI.xcframework/Info.plist" ] && [ -s "$1/Sources/DBlayer/dblayer.swift" ]
 [ ! -e "$2" ]
-for slice in macos-arm64_x86_64 ios-arm64_x86_64-simulator ios-arm64; do
+for slice in macos-arm64_x86_64 ios-arm64_x86_64-simulator ios-arm64 tvos-arm64 tvos-arm64-simulator; do
+  [ "$slice" != "${STUB_MISSING_SLICE:-}" ] || continue
   framework="$2/DBlayer.xcframework/$slice/DBlayer.framework"
   mkdir -p "$framework"
   case "$slice" in
@@ -186,8 +190,9 @@ for i, arg in enumerate(a):
 import pathlib, sys
 a=sys.argv[1:]
 if a[0] == "-create": pathlib.Path(a[a.index("-output")+1]).write_text("generator")
+elif not pathlib.Path(a[-1]).is_file(): sys.exit("lipo: cannot open input file " + a[-1])
 elif a[0] == "-info": print("Architectures in the fat file: arm64 x86_64")
-elif a[0] == "-archs": print("arm64" if "/ios-arm64/" in a[-1] else "arm64 x86_64")
+elif a[0] == "-archs": print("arm64" if any(f"/{name}/" in a[-1] for name in ("ios-arm64", "tvos-arm64", "tvos-arm64-simulator")) else "arm64 x86_64")
 ''',
         "gradle": '''#!/usr/bin/env python3
 import io, os, pathlib, sys, zipfile
@@ -314,6 +319,7 @@ with tempfile.TemporaryDirectory(prefix="dblayer-release-modes-") as directory:
         first_package = subprocess.check_output([real_git, "-C", str(repo), "show", f"{version}:Package.swift"])
         assert b"https://github.com/noma4i/dblayer/releases/download/1.2.3/DBlayer.xcframework.zip" in first_package
         assert b'.binaryTarget(\n      name: "DBlayer",' in first_package and b'path: "swift/Sources/DBlayerTesting"' in first_package, first_package
+        assert b'platforms: [.iOS(.v17), .tvOS("26.0"), .macOS(.v14)],' in first_package, first_package
         assert b"dblayerFFI" not in first_package and b'path: "swift/Sources/DBlayer"' not in first_package, first_package
         package_head = subprocess.check_output([real_git, "-C", str(repo), "rev-parse", version + "^{commit}"], text=True).strip()
         run(["bash", "scripts/release.sh", version, "--publish"], repo, env)
@@ -607,7 +613,7 @@ with tempfile.TemporaryDirectory(prefix="dblayer-release-modes-") as directory:
     def block_20():
         sequences_script = release_script.parent / "check_sequences.sh"
 
-        def swift_lane(name, results):
+        def swift_lane(name, results, missing=None):
             root = base / name
             for script in ("check_sequences.sh", "check_bounded.sh", "check_steps.sh", "check_artifact_provenance.sh"):
                 (root / "scripts").mkdir(parents=True, exist_ok=True)
@@ -624,7 +630,7 @@ with tempfile.TemporaryDirectory(prefix="dblayer-release-modes-") as directory:
             stage = root / "stage"
             stage.mkdir()
             with zipfile.ZipFile(stage / "DBlayer.xcframework.zip", "w") as archive:
-                for slice_name in slices:
+                for slice_name in (name for name in slices if name != missing):
                     archive.writestr(f"DBlayer.xcframework/{slice_name}/DBlayer.framework/DBlayer", "binary")
             with zipfile.ZipFile(stage / "dblayer-android.zip", "w") as archive:
                 archive.writestr("src/main/kotlin/com/noma4i/dblayer/dblayer.kt", "kt")
@@ -662,6 +668,10 @@ with tempfile.TemporaryDirectory(prefix="dblayer-release-modes-") as directory:
             archive.writestr("DBlayer.xcframework/extra", "tampered")
         run(["bash", "scripts/check_sequences.sh", str(stage), "--lane", "swift"], root, env, expected=1, contains="differ from SHA256SUMS")
         print("ok the sequence lanes refuse a tampered asset and a binary of another tree")
+        for missing in tvos_slices:
+            root, stage, env = swift_lane(f"swift-without-{missing}", [("a", True)], missing)
+            run(["bash", "scripts/check_sequences.sh", str(stage), "--lane", "swift"], root, env, expected=1, contains=f"staged XCFramework lacks {missing}\n")
+        print("ok the sequence lanes refuse a staged binary without a tvOS slice")
 
     def block_21():
         root = base / "consumers"
@@ -698,6 +708,12 @@ with tempfile.TemporaryDirectory(prefix="dblayer-release-modes-") as directory:
         raw, raw_env = fixture(base / "raw-swift")
         refused(raw, dict(raw_env, STUB_RAW_SWIFT="1"), base / "raw-swift/events", "raw Swift")
         assert_no_release(raw, raw_env, base / "raw-swift/events")
+        for missing in tvos_slices:
+            repo, env = fixture(base / f"without-{missing}")
+            events_file = base / f"without-{missing}/events"
+            refused(repo, dict(env, STUB_MISSING_SLICE=missing), events_file, f"/{missing}/DBlayer.framework/DBlayer")
+            assert_no_release(repo, env, events_file)
+        print("ok a built binary without a tvOS slice refuses publication")
         tampered, tampered_env = fixture(base / "tampered-asset")
         run(["bash", "scripts/release.sh", version], tampered, tampered_env)
         stage = tampered / "target/release-1.2.3"

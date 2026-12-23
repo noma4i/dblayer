@@ -138,6 +138,8 @@ raw_swift="$(unzip -Z1 "$stage/DBlayer.xcframework.zip")" || fail 'cannot list t
 check_archs "$binary/macos-arm64_x86_64/DBlayer.framework/DBlayer" 'arm64 x86_64'
 check_archs "$binary/ios-arm64_x86_64-simulator/DBlayer.framework/DBlayer" 'arm64 x86_64'
 check_archs "$binary/ios-arm64/DBlayer.framework/DBlayer" 'arm64'
+check_archs "$binary/tvos-arm64/DBlayer.framework/DBlayer" 'arm64'
+check_archs "$binary/tvos-arm64-simulator/DBlayer.framework/DBlayer" 'arm64'
 check_archs "$stage/dblayer-gen-macos-universal" 'arm64 x86_64'
 for archive in "${archives[@]}"; do unzip -l "$stage/$archive"; done
 for abi in arm64-v8a armeabi-v7a x86_64 x86; do [ -f "$tmp/dblayer-android.zip/src/main/jniLibs/$abi/libdblayer.so" ] || fail "missing Android ABI $abi"; done
@@ -177,7 +179,7 @@ import PackageDescription
 
 let package = Package(
   name: "DBlayer",
-  platforms: [.iOS(.v17), .macOS(.v14)],
+  platforms: [.iOS(.v17), .tvOS("26.0"), .macOS(.v14)],
   products: [
     .library(name: "DBlayer", targets: ["DBlayer"]),
     .library(name: "DBlayerTesting", targets: ["DBlayerTesting"])
