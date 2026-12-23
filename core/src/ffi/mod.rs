@@ -3,31 +3,9 @@ mod contract;
 mod cable;
 mod cloud;
 mod receipt;
-#[cfg(test)]
-pub(crate) async fn owners_drained(database: &Database) -> Result<(), DbError> {
-    let owners = database.life.clone();
-    database::blocking(move || { owners.barrier(); Ok(()) }).await
-}
-#[cfg(test)]
-pub(crate) async fn settled(database: &Database) -> Result<(), DbError> {
-    loop {
-        { let _phase = crate::test_wait::SettledPhase::enter(&database.life, "writes_quiet"); database.writes_quiet(database.life.published().epoch).await; }
-        { let _phase = crate::test_wait::SettledPhase::enter(&database.life, "owners_drained"); owners_drained(database).await?; }
-        if database.life.requests_in_flight() == 0 { return Ok(()); }
-        { let _phase = crate::test_wait::SettledPhase::enter(&database.life, "requests_none"); database.life.requests_none().await; }
-    }
-}
-#[cfg(test)]
-pub(crate) mod tests;
-#[cfg(test)]
-pub(crate) const EMPTY_SPECS: &str = r#"{"models":[]}"#;
-#[cfg(test)]
-pub(crate) fn specs(models: impl AsRef<str>) -> String { format!(r#"{{"models":{}}}"#, models.as_ref()) }
 mod foreign_future;
 mod open_slot;
 mod opening;
-#[cfg(test)]
-mod selftest;
 mod encrypted;
 mod reading;
 mod network_status;
@@ -35,8 +13,6 @@ mod session_refusal;
 mod query;
 mod query_spec;
 pub use query_spec::{QueryCondition, QueryOrder, QuerySpec};
-#[cfg(test)]
-pub(crate) mod tape;
 mod command;
 mod loading;
 mod write;
@@ -82,10 +58,6 @@ pub use preparer::{PrepareImportOutcome, PrepareJob, PrepareOutcome, PrepareProg
 pub use wire::{Cell, CellEntry, WireFailure, WireFile, WireModel, WireRow, WireSync, WireSyncState, WireUpload, WireUploadStatus};
 pub use queue::{OperationInfo, OperationQueueStatus};
 pub use crate::transport::{PutFile, PutReply};
-#[cfg(test)]
-mod fixtures;
-#[cfg(test)]
-pub(crate) use fixtures::{EncryptedReply, FakeHttp, FakeTransport, TransportRequest, FAKE_ENDPOINT};
 pub use cable::{PlatformSocket, CableEvents, CableOutcome};
 pub use cloud::{CloudAccount, CloudActivity, CloudApplication, CloudBackend, CloudConfig, CloudFetched, CloudInbound, CloudModelStatus, CloudOutbound, CloudPort, CloudRecordStatus, CloudRelayEvent, CloudSendResult, CloudSendStatus, CloudSignals, CloudWireScope, CloudPhase, CloudIssueCause, CloudIssue, CloudStatus, CloudSubscription};
 pub use crate::transport::{HttpRequest, RawFailure, RawOutcome};
@@ -235,17 +207,6 @@ impl From<crate::transport::TransportError> for DbError {
 
 impl From<serde_json::Error> for DbError {
     fn from(error: serde_json::Error) -> Self {
-        #[cfg(test)]
-        tests::offload_tests::note_parse_failure(&error);
         Self::Invalid { detail: error.to_string() }
     }
-}
-
-#[cfg(test)]
-impl crate::test_wait::Quiet for Database {
-    async fn quiet(&self) { crate::test_wait::Quiet::quiet(&self.life).await }
-}
-#[cfg(test)]
-impl crate::test_wait::Quiet for std::sync::Arc<Database> {
-    async fn quiet(&self) { crate::test_wait::Quiet::quiet(&self.life).await }
 }

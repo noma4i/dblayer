@@ -29,10 +29,6 @@ impl Record {
         self.data.get(field).and_then(Value::as_str)
     }
 
-    #[cfg(test)]
-    pub fn json(&self) -> String {
-        Value::Object(self.data.clone()).to_string()
-    }
 }
 
 fn object_bytes(data: &Map<String, Value>) -> usize {

@@ -64,30 +64,7 @@ impl UploadOperations {
         }
     }
 
-    #[cfg(test)]
-    pub fn test_steps() -> Self {
-        Self::empty().create_blob("CreateBlob").multipart("InitMultipart", "PresignParts", "CompleteMultipart", "AbortMultipart")
-    }
 
-    #[cfg(test)]
-    pub fn empty() -> Self {
-        Self { create_blob: None, multipart: None }
-    }
 
-    #[cfg(test)]
-    pub fn create_blob(mut self, name: &str) -> Self {
-        self.create_blob = Some(UploadOperation::new(name));
-        self
-    }
 
-    #[cfg(test)]
-    pub fn multipart(mut self, initiate: &str, presign: &str, complete: &str, abort: &str) -> Self {
-        self.multipart = Some(MultipartOperations {
-            initiate: UploadOperation::new(initiate),
-            presign: UploadOperation::new(presign),
-            complete: UploadOperation::new(complete),
-            abort: UploadOperation::new(abort),
-        });
-        self
-    }
 }

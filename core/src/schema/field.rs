@@ -126,15 +126,7 @@ impl FieldSpec {
         Self::with_kind(name, FieldKind::Enum { values: values.iter().map(|value| value.to_string()).collect() })
     }
 
-    #[cfg(test)]
-    pub fn parent_id(name: &str, parent: &str) -> Self {
-        Self { id_from_parent: Some(parent.to_string()), ..Self::scalar(name, ScalarKind::Id) }
-    }
 
-    #[cfg(test)]
-    pub fn read_from(self, path: &str) -> Self {
-        Self { from: Some(path.to_string()), ..self }
-    }
 
     pub fn nullable(self) -> Self {
         Self { nullable: true, ..self }
@@ -152,10 +144,6 @@ impl FieldSpec {
         Self { indexed: true, ..self }
     }
 
-    #[cfg(test)]
-    pub fn with_default(self, value: Value) -> Self {
-        Self { default: Some(value), ..self }
-    }
 
     pub fn read(&self, input: &Map<String, Value>) -> Option<Value> {
         if let Some(value) = input.get(&self.name) {
@@ -340,4 +328,3 @@ impl AssociationSpec {
         Ok(())
     }
 }
-

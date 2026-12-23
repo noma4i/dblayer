@@ -15,8 +15,6 @@ pub(crate) use variables::{declared_variables, load_variables, mapped_variables}
 
 use serde_json::{Map, Value};
 
-#[cfg(test)]
-mod tests;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CodecError {

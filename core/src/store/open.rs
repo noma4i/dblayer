@@ -192,20 +192,5 @@ impl Store {
         Ok(Store::from_connection(connection, clock))
     }
 
-    #[cfg(test)]
-    pub fn journal_mode(&self) -> Result<String, StoreError> {
-        let inner = self.lock();
-        Ok(inner.connection.query_row(include_str!("sql/open/journal_mode.sql"), [], |row| row.get(0))?)
-    }
 
-    #[cfg(test)]
-    pub fn table_exists(&self, name: &str) -> Result<bool, StoreError> {
-        let inner = self.lock();
-        let found: Option<i64> = rusqlite::OptionalExtension::optional(inner.connection.query_row(
-            include_str!("sql/open/table_exists.sql"),
-            [name],
-            |row| row.get(0),
-        ))?;
-        Ok(found.is_some())
-    }
 }

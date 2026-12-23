@@ -81,8 +81,6 @@ pub struct OutboxState {
     pub(super) resets: BTreeMap<(String, String, String), (ScheduleId, u64)>,
     pub(super) drained: bool,
     pub(super) author: BatchAuthor,
-    #[cfg(test)]
-    pub(super) quiet_waiters: Vec<ReplyId>,
     pub(super) closing: bool,
     pub(super) queue_error: Option<String>,
     pub phase: Phase,
@@ -153,8 +151,6 @@ impl OutboxState {
             resets: BTreeMap::new(),
             drained: false,
             author: BatchAuthor::Outbox,
-            #[cfg(test)]
-            quiet_waiters: Vec::new(),
             closing: false,
             queue_error: None,
             phase: Phase::Restoring,
@@ -1063,8 +1059,6 @@ impl OutboxState {
             OutboxInput::SelectedTransfer { reply, version, .. } => { if self.selection_current(reply, version, fx) { if let Some(transfer) = self.peers.transfer { fx.push(Effect::Send(Outbound::new(transfer, super::transfer::TransferInput::SelectConfirmed { reply }))); } } }
             OutboxInput::Outcome { receipt, reply, discard_on_failure } => self.outcome(receipt, reply, discard_on_failure, fx),
             OutboxInput::Resolve { .. } => {}
-            #[cfg(test)]
-            OutboxInput::WhenQuiet { .. } => {}
             OutboxInput::Online(Online(on)) => self.access_changed(now, on, on, fx),
             OutboxInput::Access { physical, ordinary } => self.access_changed(now, physical, ordinary, fx),
             OutboxInput::ActivateEpoch(epoch) => self.begin_epoch(epoch),
@@ -1107,11 +1101,6 @@ impl StateOwner for Outbox {
     type Input = OutboxInput;
     type Effect = OutboxEffect;
 
-    #[cfg(test)]
-    fn diagnostic(state: &Self::State) -> Option<String> {
-        let ops = state.ops.iter().map(|(id, op)| format!("{id}:{:?}:retry={}", op.stage, op.waiting_retry)).collect::<Vec<_>>();
-        Some(format!("phase={:?}, online={:?}, ops={ops:?}, batches={:?}, quiet_waiters={:?}", state.phase, state.online, state.batches.keys().collect::<Vec<_>>(), state.quiet_waiters))
-    }
 
     fn step(state: &mut OutboxState, input: OutboxInput, now: crate::runtime::Time) -> Effects<Self> {
         let mut fx: Effects<Self> = Vec::new();
@@ -1129,8 +1118,6 @@ impl StateOwner for Outbox {
             }
             match &input {
                 OutboxInput::Submit { reply, .. } | OutboxInput::Retry { reply, .. } | OutboxInput::Discard { reply, .. } | OutboxInput::DiscardTransfer { reply, .. } | OutboxInput::Outcome { reply, .. } | OutboxInput::Resolve { reply, .. } | OutboxInput::LocalWrite { reply, .. } | OutboxInput::SendAgain { reply, .. } => OutboxState::reply(&mut fx, *reply, OutboxAnswer::Err(Fault::Ended(crate::ffi::EndCause::Closed))),
-                #[cfg(test)]
-                OutboxInput::WhenQuiet { reply } => OutboxState::reply(&mut fx, *reply, OutboxAnswer::Err(Fault::Ended(crate::ffi::EndCause::Closed))),
                 OutboxInput::ReserveOp { target, .. } => state.opened(&mut fx, *target, Err(Fault::Ended(crate::ffi::EndCause::Closed))),
                 OutboxInput::ReserveActiveReplacement { target, .. } => state.replaced(&mut fx, *target, Err(Fault::Ended(crate::ffi::EndCause::Closed))),
                 OutboxInput::ReserveReplacement { target, .. } => if let Some(transfer) = state.peers.transfer { fx.push(Effect::Send(Outbound::new(transfer, TransferInput::ReplacementReserved { target: *target, result: Err(Fault::Ended(crate::ffi::EndCause::Closed)) }))); },
@@ -1148,23 +1135,12 @@ impl StateOwner for Outbox {
             OutboxState::reply(&mut fx, reply, OutboxAnswer::Resolved(resolved));
             return fx;
         }
-        #[cfg(test)]
-        if let OutboxInput::WhenQuiet { reply } = input {
-            state.quiet_waiters.push(reply);
-        } else if state.phase == Phase::Restoring {
-            state.restoring(now, input, &mut fx);
-        } else {
-            state.handle(now, input, &mut fx);
-        }
-        #[cfg(not(test))]
         if state.phase == Phase::Restoring {
             state.restoring(now, input, &mut fx);
         } else {
             state.handle(now, input, &mut fx);
         }
         state.run_waiting_commands(&mut fx);
-        #[cfg(test)]
-        state.release_quiet(&mut fx);
         fx
     }
 

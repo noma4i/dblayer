@@ -102,8 +102,6 @@ pub(super) fn add(builder: &mut RuntimeBuilder, wiring: &Arc<Wiring>, ports: &Po
             crate::owners::read::windows::WindowKind::Relation { relation, params } => read_db.window_saved(&key.model, &relation, &params).map_err(|error| error.to_string()),
             crate::owners::read::windows::WindowKind::Nodes { .. } => Ok(None),
         })).counted_by(handle.clone());
-        #[cfg(test)]
-        let io = io.flights_in(wiring.flights.clone());
         io
     });
 
@@ -229,9 +227,6 @@ impl super::Life {
         });
     }
 
-    /// The platform calls that wait for an outcome of `Windows` now.
-    #[cfg(test)]
-    pub fn waiting_calls(&self) -> usize { self.wiring.outcomes.waiting() }
 
     /// The caller of `id` gives up: the window decides whether the request goes on for the others.
     pub fn leave_load(&self, key: WindowKey, id: u64) { self.wiring.to_windows(WindowsInput::InterestMinus { key, id }); }

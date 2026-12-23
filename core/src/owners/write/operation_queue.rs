@@ -3,11 +3,7 @@
 use crate::owners::write::operation_status::{Operation, OperationStatus};
 use crate::value::sync::OperationFailure;
 
-#[cfg(test)]
-thread_local! { static COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
-#[cfg(test)]
-pub(crate) fn take_comparisons() -> usize { COMPARISONS.with(|count| count.replace(0)) }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum QueueStatus {
@@ -53,7 +49,6 @@ pub(crate) fn queue_of(operations: &[Operation]) -> Result<Vec<QueuedOperation>,
     let mut open = operations.iter().filter_map(|operation| opened(operation).transpose()).collect::<Result<Vec<_>, _>>()?;
     let mut blocking = std::collections::HashMap::new();
     for item in &mut open {
-        #[cfg(test)] COMPARISONS.with(|count| count.set(count.get() + 1));
         let key = (item.model.clone(), item.row_id.clone());
         item.blocked_by = blocking.get(&key).copied();
         if matches!(item.status, QueueStatus::Failed | QueueStatus::Unconfirmed) { blocking.insert(key, item.seq); }

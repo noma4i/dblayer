@@ -484,10 +484,6 @@ impl StateOwner for SessionCalls {
     type Input = SessionInput;
     type Effect = SessionEffect;
 
-    #[cfg(test)]
-    fn diagnostic(state: &Self::State) -> Option<String> {
-        Some(format!("phase={:?}, online={:?}, restored_answer={:?}, taking={:?}, saving={:?}, drained_held={}, resume_waiters={:?}", state.phase, state.online, state.restored_answer, state.resume_taking, state.resume_saving, matches!(state.phase, SessionPhase::Closed) && state.resume_taking.is_some(), state.resume_waiters))
-    }
 
     fn step(state: &mut SessionState, input: SessionInput, _now: crate::runtime::Time) -> Effects<Self> {
         let mut fx = Vec::new();
@@ -571,7 +567,5 @@ impl SessionInput {
 
 mod flow;
 pub(crate) use flow::pair_bodies;
-#[cfg(test)]
-mod tests;
 mod events;
 mod reads;

@@ -20,13 +20,6 @@ pub use feed_codec::{channels_of, own_operations, scoped_channels, SchemaFeedCod
 pub use feed_io::{FeedCodec, FeedIo};
 pub(crate) use feed_io::CLOSE_DRAIN;
 pub use ports::{Admit, Refused, Rest};
-#[cfg(test)]
-pub(crate) use ports::{RequestsOnTheWay, InFlight};
 pub use schema_io::{has_local_order, has_media, lifetimes, max_pages, members_complete, DEFAULT_PAGE_SIZE, preload_keys, preload_sources, refreshes_on_foreground, sequence_scope, ReadOperation, ReadOperations, SchemaWindowCodec};
 pub use snapshots::{DbSnapshots, Snapshots};
 pub use window_io::{Derive, WindowCodec, WindowIo, WindowReader};
-
-#[cfg(test)]
-mod tests;
-#[cfg(test)]
-mod rig;

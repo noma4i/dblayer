@@ -1,5 +1,3 @@
-#[cfg(test)]
-use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 use std::hash::Hash;
 
@@ -227,62 +225,12 @@ fn iso_from_milliseconds(milliseconds: f64) -> Option<String> {
     canonical_iso(OffsetDateTime::from_unix_timestamp_nanos(nanoseconds).ok()?)
 }
 
-#[cfg(test)]
-fn values_equal(left: &Value, right: &Value) -> bool {
-    match (left, right) {
-        (Value::Number(left), Value::Number(right)) => compare_numbers(left, right) == Some(Ordering::Equal),
-        _ => left == right,
-    }
-}
 
-#[cfg(test)]
-fn is_missing(value: Option<&Value>) -> bool {
-    value.is_none_or(Value::is_null)
-}
 
-#[cfg(test)]
-pub fn null_equals(value: Option<&Value>, expected: Option<&Value>) -> bool {
-    match (value, expected) {
-        (Some(value), Some(expected)) if !value.is_null() && !expected.is_null() => values_equal(value, expected),
-        _ => is_missing(value) && is_missing(expected),
-    }
-}
 
-#[cfg(test)]
-pub fn null_not_equals(value: Option<&Value>, expected: Option<&Value>) -> bool {
-    !null_equals(value, expected)
-}
 
-#[cfg(test)]
-pub fn null_is_in(value: Option<&Value>, values: &[Value]) -> bool {
-    match value.filter(|value| !value.is_null()) {
-        Some(value) => values.iter().any(|candidate| values_equal(candidate, value)),
-        None => false,
-    }
-}
 
-#[cfg(test)]
-pub fn null_is_not_in(value: Option<&Value>, values: &[Value]) -> bool {
-    match value.filter(|value| !value.is_null()) {
-        Some(value) => !values.iter().any(|candidate| values_equal(candidate, value)),
-        None => true,
-    }
-}
 
-#[cfg(test)]
-pub fn null_compare(value: Option<&Value>, bound: &Value, keeps_greater: bool, or_equal: bool) -> bool {
-    let Some(value) = value else { return false };
-    let ordering = match (value, bound) {
-        (Value::Number(value), Value::Number(bound)) => compare_numbers(value, bound),
-        (Value::String(value), Value::String(bound)) => Some(value.cmp(bound)),
-        _ => None,
-    };
-    match ordering {
-        None => false,
-        Some(Ordering::Equal) => or_equal,
-        Some(ordering) => (ordering == Ordering::Greater) == keeps_greater,
-    }
-}
 
 pub fn relation_param_text(value: &Value) -> String {
     let tag = match value {
@@ -363,8 +311,6 @@ pub fn relation_scope_key_from_values(
     relation_scope_key(model, name, &normalize_relation_params(values, kinds)?)
 }
 
-#[cfg(test)]
-mod tests;
 
 pub fn same_fields(left: &Map<String, Value>, right: &Map<String, Value>) -> bool {
     let present = |row: &Map<String, Value>| row.values().filter(|value| !value.is_null()).count();

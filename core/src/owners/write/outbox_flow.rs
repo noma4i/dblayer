@@ -823,20 +823,5 @@ impl OutboxState {
         self.drain(now, fx);
     }
 
-    /// No operation is being written, sent, landed or rolled back, and no local write is on its way.
-    #[cfg(test)]
-    fn is_quiet(&self) -> bool {
-        self.writes_active() == 0 && self.ops.values().all(|operation| match operation.stage {
-            Stage::Submitting | Stage::PersistingAttempt | Stage::Landing | Stage::RollingBack(_) | Stage::MarkingFailed | Stage::MarkingRetry | Stage::MarkingUnconfirmed => false,
-            Stage::Sending => operation.waiting_retry || !self.eligible(&operation.op.origin),
-            Stage::WaitingDeclaration | Stage::Queued | Stage::Failed | Stage::Unconfirmed | Stage::Done => true,
-        })
-    }
 
-    #[cfg(test)]
-    pub(super) fn release_quiet(&mut self, fx: &mut Effects<Outbox>) {
-        if !self.quiet_waiters.is_empty() && self.is_quiet() {
-            for reply in std::mem::take(&mut self.quiet_waiters) { Self::reply(fx, reply, OutboxAnswer::Ok); }
-        }
-    }
 }

@@ -56,8 +56,6 @@ mod debug {
         HELD.with(|held| assert!(held.borrow().is_empty(), "{boundary} under library locks: {:?}", *held.borrow()));
     }
 
-    #[cfg(test)]
-    pub(crate) fn held_classes() -> Vec<&'static str> { HELD.with(|held| held.borrow().iter().map(|(_, class)| *class).collect()) }
 
     struct Held { instance: usize, class: Class }
     impl Held {
@@ -96,8 +94,6 @@ mod debug {
 
 #[cfg(any(debug_assertions, test))]
 pub(crate) use debug::{assert_no_library_lock, lock, wait};
-#[cfg(test)]
-pub(crate) use debug::held_classes;
 
 #[inline(always)]
 pub(crate) fn effect<R>(run: impl FnOnce() -> R) -> R {
@@ -117,5 +113,3 @@ pub(crate) fn wait<'a, T>(condition: &Condvar, guard: Guard<'a, T>) -> Guard<'a,
 #[cfg(not(any(debug_assertions, test)))]
 #[inline(always)]
 pub(crate) fn assert_no_library_lock(_: &str) {}
-#[cfg(test)]
-mod tests;

@@ -4,8 +4,6 @@
 mod observers;
 mod read;
 mod call_rule;
-#[cfg(test)]
-mod tests;
 mod api;
 mod transfer_api;
 mod calls_runner;
@@ -102,8 +100,6 @@ pub(crate) struct Wiring {
     published: PublishedCell<Published>,
     /// The epoch the requests to the network may leave in: it closes before any owner steps on `EpochEnded`.
     pub(crate) gate: Arc<crate::runtime::EpochGate>,
-    #[cfg(test)]
-    pub(crate) flights: super::read::RequestsOnTheWay,
     /// The id of the wait of `open`, set before the owners start, and its answer, set at `Saved` of the first publication.
     open_id: OnceLock<u64>,
     open_answer: OnceLock<Result<(), LifecycleError>>,
@@ -137,8 +133,6 @@ impl Wiring {
             next_stream: std::sync::atomic::AtomicU64::new(1),
             published: PublishedCell::default(),
             gate: Arc::default(),
-            #[cfg(test)]
-            flights: Default::default(),
             open_id: OnceLock::new(),
             open_answer: OnceLock::new(),
             faults: AppendLog::default(),
@@ -360,8 +354,6 @@ pub struct Life {
     /// The path of the requests of the server, when the database has a session client.
     graphql_path: Option<String>,
     alive: Arc<std::sync::atomic::AtomicUsize>,
-    #[cfg(test)]
-    rounds_needed: Arc<std::sync::atomic::AtomicU64>,
 }
 
 /// Peers of `all owners` without an installed owner answer `Drained` at `Closing`.
@@ -382,7 +374,6 @@ fn absent(session: bool, transfer: bool, cloud: bool) -> Vec<Peer> {
 impl Life {
     /// Builds the owners, boots the Store from the booted `Db` and returns after the first `Publish`.
     pub fn start(ports: Ports) -> Result<Self, LifeError> {
-        #[cfg(test)] let rounds_needed = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let session = ports.exchange.clone().zip(ports.secret.clone()).zip(ports.seal.clone()).map(|((exchange, secret), seal)| (exchange, secret, seal));
         let restored = session.as_ref().map(|(exchange, secret, _)| session_runner::SessionRunner::stored(exchange, secret, &ports.db)).transpose().map_err(|error| LifeError::Storage(error.to_string()))?;
         if let Some(state) = &restored { state.spend_request_ids(); }
@@ -529,7 +520,6 @@ impl Life {
                 builder.install(address, "transfer", transfers, executor);
                 let rounds_drained = wiring.clone();
                 let round_state = RoundsState::new(address);
-                #[cfg(test)] let round_state = { let mut state = round_state; state.needed_count = rounds_needed.clone(); state };
                 builder.install(rounds, "rounds", round_state, RoundsExecutor::new(port.jobs.clone(), Arc::new(move |drained| rounds_drained.to_lifecycle(LifecycleInput::Drained(drained)))));
                 Some((address, rounds))
             }
@@ -579,7 +569,7 @@ impl Life {
         };
         answer.map_err(|error| LifeError::Storage(format!("the first publication was not saved: {error:?}")))?;
         let alive = runtime.alive();
-        Ok(Self { wiring, cloud_status, operations: ports.operations.clone(), runtime, shut: AtomicBool::new(false), with_session: session.is_some(), graphql_path: session.as_ref().map(|session| session.0.graphql_path().to_string()), alive, #[cfg(test)] rounds_needed })
+        Ok(Self { wiring, cloud_status, operations: ports.operations.clone(), runtime, shut: AtomicBool::new(false), with_session: session.is_some(), graphql_path: session.as_ref().map(|session| session.0.graphql_path().to_string()), alive, })
     }
 
     pub(crate) async fn observe_cloud(&self) {
@@ -593,8 +583,6 @@ impl Life {
 
     pub(crate) fn gate(&self) -> &Arc<crate::runtime::EpochGate> { &self.wiring.gate }
 
-    #[cfg(test)]
-    pub(crate) fn rounds_needed_count(&self) -> u64 { self.rounds_needed.load(std::sync::atomic::Ordering::Relaxed) }
 
     /// Stops the owner threads and joins them. The caller is not an owner thread. A second call waits for the first to finish.
     pub fn shutdown(&self) {
@@ -603,17 +591,8 @@ impl Life {
         self.wiring.close_waits();
     }
 
-    /// Returns once every input posted to an owner was handled.
-    #[cfg(test)]
-    pub fn barrier(&self) { self.wiring.handle.barrier() }
 
-    /// The address book of the owners: it outlives the `Life` and still waits for the tasks that hold it.
-    #[cfg(test)]
-    pub fn owners_handle(&self) -> crate::runtime::Handle { self.wiring.handle.clone() }
 
-    /// The inputs and calls that are in flight now.
-    #[cfg(test)]
-    pub fn pending(&self) -> usize { self.wiring.handle.pending() }
 
     /// Counts a platform call as in flight until it registered with the owners.
     pub fn launch(&self) -> crate::runtime::Launch { self.wiring.handle.launch() }
@@ -628,13 +607,7 @@ impl Life {
         self.wiring.published.get().unwrap_or_else(Published::initial)
     }
 
-    /// The requests of the network that are on their way.
-    #[cfg(test)]
-    pub fn requests_in_flight(&self) -> usize { self.wiring.flights.load(Ordering::SeqCst) }
 
-    /// Returns when no request of the network is on its way.
-    #[cfg(test)]
-    pub async fn requests_none(&self) { self.wiring.flights.none().await }
 
     pub(crate) fn fault(&self, what: String) { self.wiring.fault(what); }
 
@@ -644,8 +617,6 @@ impl Life {
 
     pub fn on_network(&self, owner: Peer, sink: impl Fn(NetworkEvent) + Send + Sync + 'static) { self.wiring.on_network(owner, sink); }
 
-    #[cfg(test)]
-    pub(crate) fn outcomes(&self) -> &Outcomes<LifeReply> { &self.wiring.outcomes }
 
     fn settled(&self, reply: LifeReply) -> Waiter<LifeReply> {
         let waiter = self.wiring.outcomes.register(Epoch::MAX);

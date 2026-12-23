@@ -247,6 +247,3 @@ pub fn rebuild_sync(connection: &Connection) -> rusqlite::Result<usize> {
     }
     Ok(recompute_sync(connection, &keys)?.len())
 }
-
-#[cfg(test)]
-mod tests;

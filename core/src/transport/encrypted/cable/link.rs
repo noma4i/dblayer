@@ -68,11 +68,6 @@ impl CableLink {
         Ok((Self { keys: Some(keys), sent: 0, received: 0 }, hello))
     }
 
-    #[cfg(test)]
-    pub(super) fn with_entropy(config: &EncryptedConfig, challenge: &Value, credential: &str, private: [u8; 32], response: [u8; 32]) -> Result<(Self, String), CableError> {
-        let (keys, hello) = CableKeys::with_entropy(config, challenge, credential, private, response)?;
-        Ok((Self { keys: Some(keys), sent: 0, received: 0 }, hello))
-    }
 
     pub fn seal(&mut self, body: Value) -> Result<String, CableError> {
         let keys = self.keys.as_ref().ok_or(CableError::Closed)?;

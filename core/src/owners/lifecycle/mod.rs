@@ -304,8 +304,6 @@ impl LifecycleState {
 
 pub struct Lifecycle;
 
-#[cfg(test)]
-pub(crate) static LOGIN_ENDING_INPUTS: [std::sync::atomic::AtomicUsize; 2] = [const { std::sync::atomic::AtomicUsize::new(0) }; 2];
 
 impl StateOwner for Lifecycle {
     const EPOCHED: bool = false;
@@ -314,21 +312,8 @@ impl StateOwner for Lifecycle {
     type Input = LifecycleInput;
     type Effect = LifecycleEffect;
 
-    #[cfg(test)]
-    fn diagnostic(state: &LifecycleState) -> Option<String> {
-        Some(format!("phase={:?}, restoring={:?}, starting={}", state.phase, state.restoring.as_ref().map(|restoring| (restoring.epoch, &restoring.start_waiting, &restoring.restore_waiting)), state.starting.is_some()))
-    }
 
     fn step(state: &mut LifecycleState, input: LifecycleInput, _now: Time) -> Effects<Self> {
-        #[cfg(test)]
-        if let LifecycleInput::CredentialCommitted(ref credential) = input {
-            let index = match &state.phase {
-                LifecyclePhase::Session { identity, .. } if *identity != credential.identity => Some(0),
-                LifecyclePhase::Ending { .. } if state.published.identity != Some(credential.identity) => Some(1),
-                _ => None,
-            };
-            if let Some(index) = index { LOGIN_ENDING_INPUTS[index].fetch_add(1, std::sync::atomic::Ordering::SeqCst); }
-        }
         let mut fx = Vec::new();
         state.run(input, &mut fx);
         fx.into_iter().map(Effect::Run).collect()

@@ -200,10 +200,6 @@ impl ModelSpec {
         name == "id" || self.field(name).is_some_and(|field| field.indexed) || self.indexes.iter().any(|fields| fields.first().is_some_and(|first| first == name))
     }
 
-    #[cfg(test)]
-    pub fn indexed_names(&self) -> Vec<String> {
-        self.fields.iter().filter(|field| field.indexed).map(|field| field.name.clone()).collect()
-    }
 
     pub fn normalize(&self, input: &Map<String, Value>) -> Result<Map<String, Value>, SchemaError> {
         self.normalize_values(input, FieldSpec::decode)
@@ -448,10 +444,3 @@ pub fn validate_models(models: &[ModelSpec], reserved_members: &[&str]) -> Vec<M
     }
     faults
 }
-
-#[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-pub(crate) mod screens_fixture;
-

@@ -307,9 +307,6 @@ pub enum OutboxInput {
     SelectedNone { reply: ReplyId, version: u64 },
     SelectedTransfer { reply: ReplyId, transfer_id: u64, version: u64 },
     Outcome { receipt: Receipt, reply: ReplyId, discard_on_failure: bool },
-    /// Answers `Ok` when no operation is on its way (the platform `settled`).
-    #[cfg(test)]
-    WhenQuiet { reply: ReplyId },
     /// The id a temporary id has after its `create` landed (the same id before).
     Resolve { model: String, row: String, reply: ReplyId },
     Online(Online),

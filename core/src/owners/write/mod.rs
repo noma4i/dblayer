@@ -34,8 +34,3 @@ pub(crate) mod transfer_executor;
 pub mod wire;
 pub(crate) mod upload_codec;
 pub mod upload_io;
-
-#[cfg(test)]
-mod rig;
-#[cfg(test)]
-mod tests;

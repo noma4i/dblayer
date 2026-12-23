@@ -263,12 +263,7 @@ struct ReadReaders {
 }
 
 impl ReadStream {
-    #[cfg(test)]
-    pub(crate) fn id(&self) -> u64 { self.stream }
 
-    /// The next value for a test that reads with the one reader of its stream.
-    #[cfg(test)]
-    pub(crate) async fn pull_next(&self) -> Option<ReadValue> { self.pull(0).await }
 
     fn life(&self) -> Option<Arc<Life>> { self.database.upgrade().map(|database| database.life.clone()) }
 
@@ -585,30 +580,6 @@ impl Database {
     }
 }
 
-#[cfg(test)]
-impl RowEdit {
-    pub(crate) fn replay(rows: &mut Vec<WireRow>, edits: &[RowEdit]) {
-        for edit in edits {
-            match edit {
-                RowEdit::Insert { index, row } => rows.insert(*index as usize, row.clone()),
-                RowEdit::Rewrite { index, row, .. } => rows[*index as usize] = row.clone(),
-                RowEdit::Remove { index, id } => assert_eq!(&rows.remove(*index as usize).id, id),
-                RowEdit::Move { from, to } => {
-                    let row = rows.remove(*from as usize);
-                    rows.insert(*to as usize, row);
-                }
-            }
-        }
-    }
-
-    pub(crate) fn carried(edits: &[RowEdit]) -> Vec<WireRow> {
-        edits.iter().filter_map(|edit| match edit { RowEdit::Insert { row, .. } | RowEdit::Rewrite { row, .. } => Some(row.clone()), _ => None }).collect()
-    }
-
-    pub(crate) fn removed(edits: &[RowEdit]) -> Vec<String> {
-        edits.iter().filter_map(|edit| match edit { RowEdit::Remove { id, .. } => Some(id.clone()), _ => None }).collect()
-    }
-}
 
 fn followed_read(spec: &crate::schema::ModelSpec) -> Option<&crate::schema::RelationSpec> {
     spec.changes.iter().find_map(|change| spec.relations.iter().find(|relation| relation.name == change.relation && relation.node == Some(crate::schema::NodeRead::One)))

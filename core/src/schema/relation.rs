@@ -132,10 +132,6 @@ pub struct RemoteSpec {
 }
 
 impl RemoteSpec {
-    #[cfg(test)]
-    pub fn supports_paging(&self) -> bool {
-        matches!(self.shape, RemoteShape::Connection { .. })
-    }
 
     pub fn coverage(&self) -> Coverage {
         match &self.shape {
@@ -357,10 +353,6 @@ impl RelationSpec {
         Self { is_global: true, ..Self::new(name, &[]) }
     }
 
-    #[cfg(test)]
-    pub fn is_local(&self) -> bool {
-        self.remote.is_none()
-    }
 
     pub fn is_singleton(&self) -> bool {
         self.is_global && self.remote.as_ref().is_some_and(|remote| remote.shape == RemoteShape::Single)
@@ -441,10 +433,6 @@ impl RelationSpec {
         params
     }
 
-    #[cfg(test)]
-    pub fn has_more(&self) -> bool {
-        self.remote.as_ref().is_some_and(RemoteSpec::supports_paging)
-    }
 
     pub fn scope_key(&self, model: &str, params: &BTreeMap<String, String>) -> Result<ListKey, ListKeyError> {
         relation_scope_key(model, &self.name, params)
@@ -515,4 +503,3 @@ impl RelationSpec {
         Ok(())
     }
 }
-

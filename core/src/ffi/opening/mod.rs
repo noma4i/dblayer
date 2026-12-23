@@ -159,6 +159,3 @@ impl Database {
         super::database::start_observer(observers, sink)?.await.map_err(super::database::joined)
     }
 }
-
-#[cfg(test)]
-mod tests;

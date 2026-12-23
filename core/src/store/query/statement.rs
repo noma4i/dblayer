@@ -1,7 +1,5 @@
 use rusqlite::types::Value as SqlValue;
 use serde::{Deserialize, Serialize};
-#[cfg(test)]
-use serde_json::Value;
 
 use crate::store::ddl::{fts_name, table_name};
 use crate::identity::{id_order_sql, permanent_row_flag, ModelKey, ListKey};
@@ -42,17 +40,6 @@ pub struct CompiledStatement {
     pub bindings: Vec<SqlValue>,
 }
 
-#[cfg(test)]
-impl CompiledStatement {
-    pub fn placeholder_count(&self) -> usize {
-        self.sql.matches('?').count()
-    }
-
-    #[cfg(test)]
-    pub fn is_balanced(&self) -> bool {
-        self.placeholder_count() == self.bindings.len()
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Order {
@@ -90,15 +77,7 @@ impl Query {
         Self { model: ModelKey::new(model), r#where: None, order: Vec::new(), limit: None, offset: None, include: Vec::new(), scope: None, stable: false }
     }
 
-    #[cfg(test)]
-    pub fn failed(model: &str) -> Self {
-        Self::new(model).filtered(Where::equal(SYNC_FIELD, Value::from("failed")))
-    }
 
-    #[cfg(test)]
-    pub fn pending(model: &str) -> Self {
-        Self::new(model).filtered(Where::equal(SYNC_FIELD, Value::from("pending")))
-    }
 
     pub fn filtered(self, clause: Where) -> Self {
         Self { r#where: Some(clause), ..self }
@@ -112,10 +91,6 @@ impl Query {
         Self { limit: Some(limit), ..self }
     }
 
-    #[cfg(test)]
-    pub fn offset_by(self, offset: u32) -> Self {
-        Self { offset: Some(offset), ..self }
-    }
 
     pub fn including(self, names: &[&str]) -> Self {
         Self { include: names.iter().map(|name| name.to_string()).collect(), ..self }

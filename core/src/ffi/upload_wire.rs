@@ -94,12 +94,6 @@ pub(super) fn object(json: &str) -> Result<Map<String, Value>, DbError> {
     }
 }
 
-#[cfg(test)]
-impl WireUploadRequest {
-    pub fn of(file: &UploadFile) -> Self {
-        Self { source: file.source.clone(), variables_json: Value::Object(file.variables.clone()).to_string() }
-    }
-}
 
 impl WireUploadRequest {
     pub fn into_file(self) -> Result<UploadFile, DbError> {

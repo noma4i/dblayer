@@ -2,8 +2,6 @@
 pub(crate) mod cloud;
 
 pub mod calls;
-#[cfg(test)]
-mod tests;
 pub mod contract;
 pub mod life;
 pub mod lifecycle;

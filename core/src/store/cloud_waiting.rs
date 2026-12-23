@@ -45,14 +45,6 @@ fn read_header(row: &rusqlite::Row<'_>) -> rusqlite::Result<WaitingEntry> {
     })
 }
 
-#[cfg(test)]
-pub(crate) fn entries(connection: &Connection, domain: &str, model: &str, row_id: &str) -> Result<Vec<WaitingEntry>, StoreError> {
-    let mut query = connection.prepare("SELECT w.seq, w.model, w.row_id, w.server_revision, w.deleted, w.system_fields FROM cloud_waiting w JOIN cloud_waiting_dependency d ON d.seq = w.seq AND d.domain = w.domain WHERE d.domain = ?1 AND d.model = ?2 AND d.row_id = ?3 ORDER BY w.seq")?;
-    let rows = query.query_map(params![domain, model, row_id], read_header)?;
-    let mut entries = rows.collect::<Result<Vec<_>, _>>()?;
-    read_fields(connection, &mut entries)?;
-    Ok(entries)
-}
 
 fn read_fields(connection: &Connection, entries: &mut [WaitingEntry]) -> Result<(), StoreError> {
     for entry in entries {

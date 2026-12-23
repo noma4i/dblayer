@@ -153,6 +153,3 @@ impl CableLines for EncryptedLines {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

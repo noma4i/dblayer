@@ -515,15 +515,11 @@ impl DeliveriesState {
 
     pub fn stage(&self, stream: StreamId) -> Option<DeliveryStage> { self.streams.get(&stream).map(|machine| machine.stage) }
 
-    #[cfg(test)]
-    pub fn journal_len(&self, stream: StreamId) -> usize { self.streams.get(&stream).map_or(0, |machine| machine.journal.len()) }
 
     pub fn read_id(&self, stream: StreamId) -> u64 { self.streams.get(&stream).map_or(0, |machine| machine.read_id) }
 
     pub fn streams(&self) -> usize { self.streams.len() }
 
-    #[cfg(test)]
-    pub fn streams_examined(&self) -> u64 { self.examined }
 
     fn index(&mut self, stream: StreamId) {
         if self.streams.get(&stream).is_some_and(|machine| machine.view.kind == Kind::Changes && machine.stage == DeliveryStage::Live) {
@@ -679,12 +675,6 @@ impl StateOwner for Deliveries {
     type Input = DeliveryInput;
     type Effect = DeliveryEffect;
 
-    #[cfg(test)]
-    fn diagnostic(state: &DeliveriesState) -> Option<String> {
-        let queues: Vec<String> = state.streams.iter().filter(|(_, machine)| machine.view.kind == Kind::Operations).map(|(id, machine)| format!("{id:?}: stage={:?}, read_id={}, read_inflight={}, read_seen={}, read_position={}, journal={}, operations={}, waiting_pull={}, items=[{}]", machine.stage, machine.read_id, machine.read_inflight, machine.read_seen, machine.read_position, machine.journal.len(), machine.operations.as_ref().map_or_else(|| "none".to_string(), |items| items.len().to_string()), machine.waiting.is_some(), machine.operations.iter().flatten().map(|item| format!("{}:{:?}:upload={}", item.seq, item.status, item.upload.is_some())).collect::<Vec<_>>().join(", "))).collect();
-        let rows: Vec<String> = state.streams.iter().filter(|(_, machine)| machine.view.kind != Kind::Operations).map(|(id, machine)| format!("{id:?}: kind={:?}, model={}, stage={:?}, read_id={}, read_inflight={}, read_seen={}, journal={}, waiting_pull={}, window={:?}, held_state={}, pending_read={}, rows={}, count={:?}", machine.view.kind, machine.view.model, machine.stage, machine.read_id, machine.read_inflight, machine.read_seen, machine.journal.len(), machine.waiting.is_some(), machine.window.phase, machine.held_state.is_some(), machine.pending_read.is_some(), machine.rows.len(), machine.count)).collect();
-        Some(format!("revision={}, operation streams [{}], streams [{}]", state.revision, queues.join("; "), rows.join("; ")))
-    }
 
     fn step(state: &mut DeliveriesState, input: DeliveryInput, _now: crate::runtime::Time) -> Effects<Self> {
         let mut out: Effects<Self> = Vec::new();

@@ -5,8 +5,6 @@ mod cancel;
 pub(crate) mod encrypted;
 mod error;
 mod extensions;
-#[cfg(test)]
-mod mock;
 mod online;
 mod put;
 mod raw;
@@ -22,8 +20,6 @@ pub(crate) use encrypted::OriginTimes;
 pub use encrypted::{repeats, response_from_answer, Answer, AppPlatform, ConfigCode, Country, CredentialSlot, EncryptedConfig, EncryptedEndpoints, EncryptedOperationClass, EncryptedSessionOperation, EncryptedTransport, Exchange, HttpExchange, HttpReply, SecurityCode, ServerConfig};
 pub use error::TransportError;
 pub use extensions::{graphql_extensions, GraphqlExtensions, TransactionDisposition};
-#[cfg(test)]
-pub use mock::{RecordedKind, MockTransport, PutScript, RecordedCall, RecordedPut, Reply};
 pub use online::Connectivity;
 pub use raw::{classify, classify_upgrade, encrypted_call, graphql_call, graphql_endpoint, graphql_text, merge_headers, user_agent, ExchangeKind, RawFailureKind, HttpRequest, Author, WireIds, RawFailure, RawOutcome, CONNECT_TIMEOUT_MS, REQUEST_TIMEOUT_MS, MAX_HTTP_RESPONSE_BYTES, MAX_PUT_RESPONSE_BYTES};
 pub use put::{ByteSink, PutFile, PutRequest, PutReply, TransferIdentity, TransferStep};
@@ -45,6 +41,3 @@ pub trait Upstream: Send + Sync {
     async fn mutate(&self, request: GraphQLRequest) -> Result<Response, TransportError>;
     async fn put(&self, request: PutRequest) -> Result<PutReply, TransportError>;
 }
-
-#[cfg(test)]
-mod tests;

@@ -19,8 +19,6 @@ pub(crate) struct FileDirectories {
     directory: Option<PathBuf>,
     cache: PathBuf,
     scratch: bool,
-    #[cfg(test)]
-    source_reads: std::sync::atomic::AtomicU64,
 }
 
 fn suffixed(path: &Path, suffix: &str) -> PathBuf {
@@ -36,24 +34,11 @@ fn ignore_missing(result: io::Result<()>) -> io::Result<()> {
     }
 }
 
-#[cfg(test)]
-fn names(directory: &Path) -> io::Result<Vec<String>> {
-    let entries = match fs::read_dir(directory) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error),
-    };
-    let mut names = entries.map(|entry| {
-        entry?.file_name().into_string().map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid file name"))
-    }).collect::<io::Result<Vec<_>>>()?;
-    names.sort();
-    Ok(names)
-}
 
 impl FileDirectories {
     pub(crate) fn beside(database: &Path) -> Self {
         let directory = suffixed(database, ".files");
-        Self { cache: directory.join("cache"), directory: Some(directory), scratch: false, #[cfg(test)] source_reads: Default::default() }
+        Self { cache: directory.join("cache"), directory: Some(directory), scratch: false, }
     }
 
     pub(crate) fn remove_all(&self) -> io::Result<()> {
@@ -65,7 +50,7 @@ impl FileDirectories {
 
     pub(crate) fn scratch() -> Self {
         let directory = std::env::temp_dir().join(format!("dblayer-{}", uuid::Uuid::new_v4()));
-        Self { cache: directory.join("cache"), directory: Some(directory), scratch: true, #[cfg(test)] source_reads: Default::default() }
+        Self { cache: directory.join("cache"), directory: Some(directory), scratch: true, }
     }
 
     /// Removes the directory and the cache of a scratch (in-memory) database; an on-disk database keeps its files.
@@ -160,7 +145,6 @@ impl FileDirectories {
 
     fn copy_admitted(&self, id: &str, source: &Path, keep_partial: bool) -> io::Result<CopiedSource> {
         let _admitted = COPY_ADMISSION.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        #[cfg(test)] self.source_reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let result = self.copy_into(id, source, keep_partial);
         if !matches!(&result, Ok(CopiedSource::Ready { .. })) {
             self.discard(&[id.to_string()])?;
@@ -169,11 +153,7 @@ impl FileDirectories {
         result
     }
 
-    #[cfg(test)]
-    pub(crate) fn source_reads(&self) -> u64 { self.source_reads.load(std::sync::atomic::Ordering::Relaxed) }
 
-    #[cfg(test)]
-    pub(crate) fn record_source_read(&self) { self.source_reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
 
     fn copy_into(&self, id: &str, source: &Path, keep_partial: bool) -> io::Result<CopiedSource> {
         use sha2::{Digest, Sha256};
@@ -225,7 +205,6 @@ impl FileDirectories {
     }
 
     pub(crate) fn materialize(&self, id: &str, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
-        #[cfg(test)] super::tests::directories_tests::record_io(id, "materialize");
         let target = self.cache_target(id, name);
         if !target.exists() {
             static WRITERS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -250,7 +229,6 @@ impl FileDirectories {
 
     pub(crate) fn discard(&self, ids: &[String]) -> io::Result<()> {
         for id in ids {
-            #[cfg(test)] super::tests::directories_tests::record_io(id, "discard");
             if let Some(path) = self.path(id) {
                 ignore_missing(fs::remove_file(suffixed(&path, PART_SUFFIX)))?;
                 ignore_missing(fs::remove_file(path))?;
@@ -260,15 +238,7 @@ impl FileDirectories {
         Ok(())
     }
 
-    #[cfg(test)]
-    pub(crate) fn directory_entries(&self) -> io::Result<Vec<String>> {
-        self.directory.as_deref().map(names).unwrap_or_else(|| Ok(Vec::new())).map(|entries| entries.into_iter().filter(|entry| entry != "cache").collect())
-    }
 
-    #[cfg(test)]
-    pub(crate) fn cache_entries(&self) -> io::Result<Vec<String>> {
-        names(&self.cache)
-    }
 
 
 }

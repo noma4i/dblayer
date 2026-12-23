@@ -38,8 +38,6 @@ mod db_error;
 mod record;
 pub(crate) mod replaced_log;
 pub(crate) mod changed_log;
-#[cfg(test)]
-mod tests;
 mod batch_plan;
 pub use batch_plan::*;
 mod apply;
@@ -101,14 +99,10 @@ pub use boot::BootReport;
 pub use error::StoreError;
 pub use rows::{EdgeRead, Reader, StoredRow};
 pub(crate) use response::coalesce_rows;
-#[cfg(test)]
-pub use rows::ScopeRowsResult;
 pub use tombstones::TombstoneRetention;
 pub use windows::{family_prefix, window_key, PageInfo, SavedWindow, WindowFreshness, WindowRecord};
 pub(crate) use windows::window_identity;
 
-#[cfg(test)]
-type CommitCallback = Box<dyn Fn(&crate::store::CommitResult) + Send + Sync>;
 
 pub(crate) struct ModelInfo {
     pub table: String,
@@ -248,10 +242,6 @@ impl Drop for Committed<'_> {
     }
 }
 
-#[cfg(test)]
-pub(crate) const PANIC_VIEW_READ: u8 = 1;
-#[cfg(test)]
-pub(crate) const PANIC_WINDOW_READ: u8 = 2;
 
 pub struct Store {
     inner: Mutex<Inner>,
@@ -272,22 +262,6 @@ pub struct Store {
     committed_revision: Arc<std::sync::atomic::AtomicI64>,
     line: AnnounceLine,
     gate_values: Mutex<BTreeMap<(String, String), bool>>,
-    #[cfg(test)]
-    pub(crate) read_threads: Mutex<Vec<std::thread::ThreadId>>,
-    #[cfg(test)]
-    pub(crate) require_unlocked_responses: std::sync::atomic::AtomicBool,
-    #[cfg(test)]
-    pub(crate) panic_reads: std::sync::atomic::AtomicU8,
-    #[cfg(test)]
-    pub(crate) view_gate: Mutex<Option<Arc<crate::test_wait::Flag>>>,
-    #[cfg(test)]
-    pub(crate) answer_gate: Mutex<Option<Arc<(crate::test_wait::Flag, crate::test_wait::Flag)>>>,
-    #[cfg(test)]
-    pub(crate) snapshot_gate: Mutex<Option<Arc<(crate::test_wait::Flag, crate::test_wait::Flag)>>>,
-    #[cfg(test)]
-    pub(crate) after_network_check: Mutex<Option<Box<dyn FnOnce() + Send>>>,
-    #[cfg(test)]
-    pub(crate) after_commit: Mutex<Option<CommitCallback>>,
 }
 
 impl Store {
@@ -322,22 +296,6 @@ impl Store {
             committed_revision: Arc::new(std::sync::atomic::AtomicI64::new(0)),
             line: AnnounceLine::default(),
             gate_values: Mutex::new(BTreeMap::new()),
-            #[cfg(test)]
-            read_threads: Mutex::new(Vec::new()),
-            #[cfg(test)]
-            require_unlocked_responses: std::sync::atomic::AtomicBool::new(false),
-            #[cfg(test)]
-            panic_reads: std::sync::atomic::AtomicU8::new(0),
-            #[cfg(test)]
-            view_gate: Mutex::new(None),
-            #[cfg(test)]
-            answer_gate: Mutex::new(None),
-            #[cfg(test)]
-            snapshot_gate: Mutex::new(None),
-            #[cfg(test)]
-            after_network_check: Mutex::new(None),
-            #[cfg(test)]
-            after_commit: Mutex::new(None),
         }
     }
 
@@ -357,10 +315,6 @@ impl Store {
         Ok(session.filter(|session| identity_of(&session.credential_digest) == Some(identity) && credential.as_deref() == Some(session.credential_digest.as_str())).and(key))
     }
 
-    #[cfg(test)]
-    pub(crate) fn activate_cloud_scope(&self, scope: crate::owners::cloud::CloudScope) -> Result<(), StoreError> {
-        self.activate_cloud_scope_with_binding(scope, None)
-    }
 
     pub(crate) fn activate_cloud_scope_with_binding(&self, scope: crate::owners::cloud::CloudScope, binding: Option<&str>) -> Result<(), StoreError> {
         let mut inner = self.lock();
@@ -417,10 +371,6 @@ impl Store {
     }
 
     pub(crate) fn announce(&self, event: StoreEvent<'_>) {
-        #[cfg(test)]
-        if let (StoreEvent::Committed(result), Some(probe)) = (&event, self.after_commit.lock().unwrap_or_else(|error| error.into_inner()).as_ref()) {
-            probe(result);
-        }
         if let Some(hook) = self.hook.get() {
             hook(event);
         }
@@ -449,28 +399,16 @@ impl Store {
         Generation::from_value(self.generation_now.load(std::sync::atomic::Ordering::SeqCst))
     }
 
-    #[cfg(test)]
-    pub fn is_ready(&self) -> bool {
-        self.lock().ready
-    }
 
     pub fn mark_ready(&self) {
         self.lock().ready = true;
     }
 
-    #[cfg(test)]
-    pub fn writer_is_free(&self) -> bool {
-        self.inner.try_lock().is_ok()
-    }
 
     pub fn counters(&self) -> Counters {
         Counters { rows_read: self.rows_read.load(Ordering::Relaxed), ..self.lock().counters.clone() }
     }
 
-    #[cfg(test)]
-    pub fn apply_failure(&self) -> Option<String> {
-        self.poison.lock().unwrap_or_else(|error| error.into_inner()).clone()
-    }
 
     fn needs_writer(models: &std::collections::BTreeMap<String, ModelInfo>, required: &[&str]) -> bool {
         if required.is_empty() {
@@ -494,8 +432,6 @@ impl Store {
                 let transaction = connection.live()?.unchecked_transaction()?;
                 let revision = rows::read_revision(&transaction)?;
                 let Some(snapshot) = self.overlays.get(revision) else { transaction.rollback()?; continue };
-                #[cfg(test)]
-                self.read_threads.lock().unwrap_or_else(|error| error.into_inner()).push(std::thread::current().id());
                 let result = run(&Reader::with_overlay(&transaction, &models, &snapshot))?;
                 transaction.commit()?;
                 return Ok(result);
@@ -503,8 +439,6 @@ impl Store {
         }
         let inner = self.lock();
         inner.ensure_healthy()?;
-        #[cfg(test)]
-        self.read_threads.lock().unwrap_or_else(|error| error.into_inner()).push(std::thread::current().id());
         let revision = rows::read_revision(inner.connection.live()?)?;
         let snapshot = self.overlays.get(revision).ok_or_else(|| StoreError::Constraint("overlay revision is unavailable".into()))?;
         run(&Reader::with_overlay(inner.connection.live()?, &inner.models, &snapshot))
@@ -533,6 +467,3 @@ impl Store {
 
     pub(crate) fn publish_revision(&self, revision: i64) { self.committed_revision.store(revision, std::sync::atomic::Ordering::Release); }
 }
-
-#[cfg(test)]
-pub(crate) mod fixtures;

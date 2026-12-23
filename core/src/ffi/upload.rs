@@ -57,7 +57,6 @@ impl Database {
 
     /// The size of the file and the number of its steps: a single step for a small file, parts for a large one.
     fn source_of(&self, path: &str, held: bool) -> Result<(Source, bool), DbError> {
-        #[cfg(test)] self.db.files().record_source_read();
         let total = crate::blocking::blocking_unit(|| std::fs::metadata(path)).map_err(|error| invalid(format!("the source file is unreadable: {error}")))?.len();
         if total == 0 { return Err(invalid(crate::store::files::EMPTY_SOURCE)); }
         let sizing = self.upload_operations()?.sizing(&self.upload_config);
@@ -418,25 +417,7 @@ impl Database {
 }
 
 impl Database {
-    /// Answers when the writes of the epoch have no work that runs without a new external event: no transfer step in the process, no batch in flight, no operation on its way. A backoff, the network and a slot are waits for an event. The end of the epoch and `close` answer too.
-    /// Transfer answers, Outbox answers, Transfer answers again: when Transfer stepped no input in between, the first answer still held at the Outbox answer, so both owners were quiet at one moment. Otherwise the work Transfer handed over is waited for in the next round.
-    #[cfg(test)]
-    pub(crate) async fn writes_quiet(&self, epoch: u64) {
-        loop {
-            let Some(before) = self.transfers_quiet_at(epoch).await else { return };
-            if self.await_life(self.life.operations_quiet(epoch)).await.is_err() { return }
-            if before.is_none() || self.transfers_quiet_at(epoch).await == Some(before) { return }
-        }
-    }
 
-    #[cfg(test)]
-    async fn transfers_quiet_at(&self, epoch: u64) -> Option<Option<u64>> {
-        match self.await_life(self.life.transfers_quiet(epoch)).await {
-            Ok(LifeReply::Transfer(TransferAnswer::Quiet(handled))) => Some(Some(handled)),
-            Ok(LifeReply::Transfer(TransferAnswer::Err(crate::owners::write::outbox::Fault::NoSession))) => Some(None),
-            _ => None,
-        }
-    }
 
     /// `send` with a file: the row is written like a `create`, the final mutation is the declared upload action.
     pub(super) async fn send_upload(&self, request: super::command::CommandRequest) -> Result<WireOperationReceipt, DbError> {

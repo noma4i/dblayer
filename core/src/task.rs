@@ -6,11 +6,6 @@ use tokio::task::JoinHandle;
 
 use crate::runtime::Launch;
 
-#[cfg(test)]
-#[allow(clippy::disallowed_methods)]
-pub(crate) fn spawn<F>(work: F) -> JoinHandle<F::Output> where F: Future + Send + 'static, F::Output: Send + 'static {
-    tokio::spawn(work)
-}
 
 #[allow(clippy::disallowed_methods)]
 pub(crate) fn spawn_on<F>(runtime: &Handle, work: F) -> JoinHandle<F::Output> where F: Future + Send + 'static, F::Output: Send + 'static {

@@ -8,8 +8,6 @@ pub(super) struct Window {
     pub(super) announced: Option<WindowState>,
     /// The batch that marks the saved window stale before the machine leaves memory.
     pub(super) marking: Option<RequestId>,
-    #[cfg(test)]
-    pub(super) steps: u64,
 }
 
 pub(super) struct Opening {
@@ -79,7 +77,7 @@ impl Window {
             fx: RefCell::new(Vec::new()),
         };
         let mut ctx = Ctx { request_ids: ids.0, next_attempt: ids.1, now };
-        Self { machine: facts.uninitialized_state_machine().init_with_context(&mut ctx), opening, announced: None, marking: None, #[cfg(test)] steps: 0 }
+        Self { machine: facts.uninitialized_state_machine().init_with_context(&mut ctx), opening, announced: None, marking: None, }
     }
 
     pub(super) fn handle(&mut self, event: Ev, ids: (&mut RequestIds, &mut u32), now: i64) -> Vec<Emit> {
@@ -127,8 +125,6 @@ impl Window {
     }
 
     pub(super) fn run(&mut self, event: Ev, ids: (&mut RequestIds, &mut u32), now: i64) -> Vec<Emit> {
-        #[cfg(test)]
-        { self.steps += 1; }
         let previous = self.request_id();
         let mut ctx = Ctx { request_ids: ids.0, next_attempt: ids.1, now };
         self.machine.handle_with_context(&event, &mut ctx);
@@ -264,13 +260,8 @@ pub struct WindowsState {
     pub(super) held_loads: BTreeMap<InterestId, WindowsInput>,
     /// `InterestMinus` of a registered call with the ids that were reserved when it came: it applies after they registered.
     pub(super) held_leaves: Vec<(BTreeSet<InterestId>, WindowKey, InterestId)>,
-    #[cfg(test)]
-    pub(super) rested: Option<Rested>,
 }
 
-/// What a stand reads back of the windows that left memory: the Store keeps it in the saved window.
-#[cfg(test)]
-pub type Rested = Arc<dyn Fn(&WindowKey, Option<(SavedWindow, WindowState)>) + Send + Sync>;
 
 /// The owners `Windows` sends inputs to.
 #[derive(Clone, Copy, Debug)]
@@ -282,14 +273,9 @@ pub struct WindowsPeers {
 impl WindowsState {
     /// `online` is the value of the first addressed `Online`, `None` before it.
     pub fn new(epoch: Epoch, online: Option<bool>, peers: WindowsPeers) -> Self {
-        Self { epoch, online, online_seq: 0, saving: false, generation: 0, preload: Vec::new(), preload_gates: BTreeMap::new(), open_gates: BTreeSet::new(), operations_awaited: false, identity: false, ended: None, sources: BTreeSet::new(), request_ids: RequestIds::Process, next_attempt: 1, windows: BTreeMap::new(), max_pages: Arc::new(|_| u32::MAX), members_complete: Arc::new(|_| false), lifetimes: Arc::new(|_| (300_000, 300_000)), media: Arc::new(|_| false), local_order: Arc::new(|_| false), sequence_scope: Arc::new(|_| None), sequence: BTreeMap::new(), next_read: 1, on_foreground: Arc::new(|_| false), foreground_seen: 0, store_seen: 0, peers, held_nowait: Vec::new(), reserved: BTreeSet::new(), held_loads: BTreeMap::new(), held_leaves: Vec::new(), #[cfg(test)] rested: None }
+        Self { epoch, online, online_seq: 0, saving: false, generation: 0, preload: Vec::new(), preload_gates: BTreeMap::new(), open_gates: BTreeSet::new(), operations_awaited: false, identity: false, ended: None, sources: BTreeSet::new(), request_ids: RequestIds::Process, next_attempt: 1, windows: BTreeMap::new(), max_pages: Arc::new(|_| u32::MAX), members_complete: Arc::new(|_| false), lifetimes: Arc::new(|_| (300_000, 300_000)), media: Arc::new(|_| false), local_order: Arc::new(|_| false), sequence_scope: Arc::new(|_| None), sequence: BTreeMap::new(), next_read: 1, on_foreground: Arc::new(|_| false), foreground_seen: 0, store_seen: 0, peers, held_nowait: Vec::new(), reserved: BTreeSet::new(), held_loads: BTreeMap::new(), held_leaves: Vec::new(), }
     }
 
-    #[cfg(test)]
-    pub fn with_local_request_ids(mut self) -> Self {
-        self.request_ids = RequestIds::Local(1);
-        self
-    }
 
     /// Keys that `EpochStarted` loads with `Interest+(PRELOAD)`.
     pub fn with_preload(mut self, keys: Vec<WindowKey>) -> Self {
@@ -319,14 +305,7 @@ impl WindowsState {
         self
     }
 
-    #[cfg(test)]
-    pub fn with_rested(mut self, rested: Rested) -> Self {
-        self.rested = Some(rested);
-        self
-    }
 
-    #[cfg(test)]
-    pub fn held(&self) -> usize { self.held_nowait.len() }
 
     pub fn with_members_complete(mut self, members_complete: MembersComplete) -> Self {
         self.members_complete = members_complete;
@@ -373,8 +352,6 @@ impl WindowsState {
 
     pub fn windows(&self) -> usize { self.windows.len() }
 
-    #[cfg(test)]
-    pub fn window_steps(&self) -> u64 { self.windows.values().map(|window| window.steps).sum() }
 
     /// The read of the saved window the key waits for.
     pub fn reading(&self, key: &WindowKey) -> Option<u64> { self.windows.get(key).and_then(|window| window.opening.as_ref().map(|opening| opening.read_id)) }
@@ -390,8 +367,6 @@ impl WindowsState {
     }
 
     fn drop_window(&mut self, key: &WindowKey) {
-        #[cfg(test)]
-        self.rest(key);
         if let Some(window) = self.windows.remove(key) {
             self.store_seen = self.store_seen.max(window.machine.landed_revision);
             if let Some(scope) = (self.sequence_scope)(key) {
@@ -403,17 +378,6 @@ impl WindowsState {
         }
     }
 
-    #[cfg(test)]
-    fn rest(&self, key: &WindowKey) {
-        let (Some(rested), Some(window)) = (&self.rested, self.windows.get(key)) else { return };
-        let facts = &window.machine;
-        if facts.fresh_until == 0 {
-            rested(key, None);
-            return;
-        }
-        let saved = SavedWindow { landed_at: facts.landed_at, fresh_until: facts.fresh_until, stale: !facts.fresh, owed: false, cursor: facts.cursor.clone(), pages: facts.page_count, has_rows: facts.has_rows, generation: self.generation, marker: facts.marker.clone(), members: facts.members, sequence_fresh: None };
-        rested(key, Some((saved, window.load_state())));
-    }
 
     fn create(&mut self, key: &WindowKey, read_id: u64, now: i64) {
         let ids = (&mut self.request_ids, &mut self.next_attempt);
@@ -619,11 +583,6 @@ impl StateOwner for Windows {
     type Input = WindowsInput;
     type Effect = WindowsEffect;
 
-    #[cfg(test)]
-    fn diagnostic(state: &WindowsState) -> Option<String> {
-        let windows: Vec<String> = state.windows.iter().map(|(key, window)| format!("{key:?}: stage={:?}, interest={:?}, waiters={:?}", window.stage(), window.interest(), window.waiters())).collect();
-        Some(format!("online={:?}, held_loads={}, held_nowait={}, windows [{}]", state.online, state.held_loads.len(), state.held_nowait.len(), windows.join("; ")))
-    }
 
     fn step(state: &mut WindowsState, input: WindowsInput, turn: crate::runtime::Time) -> Effects<Self> {
         let now = i64::try_from(turn.0).unwrap_or(i64::MAX);

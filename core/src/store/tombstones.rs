@@ -1,9 +1,7 @@
-#[cfg(test)]
-use std::collections::BTreeSet;
 
 use rusqlite::{params, Connection};
 
-use super::{Store, StoreError};
+use super::StoreError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TombstoneRetention {
@@ -62,32 +60,4 @@ pub(crate) fn prune_tombstones(
         )?;
     }
     Ok(removed)
-}
-
-impl Store {
-    #[cfg(test)]
-    pub fn mark_tombstone(&self, model: &str, id: &str, seq: i64, deleted_at: i64) -> Result<(), StoreError> {
-        self.write(|inner| write_tombstone(&inner.connection, model, id, seq, deleted_at))
-    }
-
-    #[cfg(test)]
-    pub fn is_tombstoned(&self, model: &str, id: &str) -> Result<bool, StoreError> {
-        self.read(&[model], |reader| reader.is_tombstoned(model, id))
-    }
-
-    #[cfg(test)]
-    pub fn tombstoned_ids(&self, model: &str, ids: &[String]) -> Result<BTreeSet<String>, StoreError> {
-        self.read(&[model], |reader| reader.tombstoned_ids(model, ids))
-    }
-
-    #[cfg(test)]
-    pub fn tombstone_count(&self) -> Result<i64, StoreError> {
-        let inner = self.lock();
-        Ok(inner.connection.query_row(include_str!("sql/tombstones/prune_tombstones_select_tombstone.sql"), [], |row| row.get(0))?)
-    }
-
-    #[cfg(test)]
-    pub fn evict_tombstones(&self, retention: &TombstoneRetention) -> Result<usize, StoreError> {
-        self.write(|inner| prune_tombstones(&inner.connection, inner.now_ms(), retention, None))
-    }
 }

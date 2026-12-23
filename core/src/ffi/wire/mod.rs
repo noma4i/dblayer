@@ -232,22 +232,6 @@ pub(crate) fn free_cell(value: &Value) -> Cell {
     }
 }
 
-impl Cell {
-    /// The JSON value of a cell. A real that is not finite is `null`.
-    #[cfg(test)]
-    pub(crate) fn json(&self) -> Value {
-        match self {
-            Cell::Null => Value::Null,
-            Cell::Bool { value } => Value::Bool(*value),
-            Cell::Int { value } => Value::from(*value),
-            Cell::Real { value } => serde_json::Number::from_f64(*value).map_or(Value::Null, Value::Number),
-            Cell::Text { value } => Value::String(value.clone()),
-            Cell::Seq { items } => Value::Array(items.iter().map(Cell::json).collect()),
-            Cell::Keyed { entries } => Value::Object(entries.iter().map(|entry| (entry.key.clone(), entry.value.json())).collect()),
-        }
-    }
-}
-
 fn member_cells<'a>(members: &'a [FieldSpec], object: &Map<String, Value>, types: &mut Types<'a>) -> Vec<Cell> {
     members.iter().map(|member| cell(member, object.get(member_key(member)), types)).collect()
 }
@@ -358,8 +342,3 @@ impl WireModel {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;
-
-

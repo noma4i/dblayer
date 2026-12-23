@@ -53,19 +53,6 @@ pub fn unowned_pending(connection: &Connection) -> rusqlite::Result<bool> {
     connection.query_row(include_str!("sql/session_state/unowned_pending.sql"), [], |row| row.get(0))
 }
 
-#[cfg(test)]
-pub fn start(connection: &Connection, credential_digest: &str) -> rusqlite::Result<()> {
-    let transaction = connection.unchecked_transaction()?;
-    if session(&transaction)?.is_some_and(|session| session.credential_digest == credential_digest) {
-        return transaction.commit();
-    }
-    transaction.execute_batch(include_str!("sql/session_state/start_delete_encrypted_pending.sql"))?;
-    transaction.execute(
-        include_str!("sql/session_state/start_insert_encrypted_session.sql"),
-        [credential_digest],
-    )?;
-    transaction.commit()
-}
 
 pub fn pending(connection: &Connection) -> rusqlite::Result<Option<Pending>> {
     connection
@@ -115,13 +102,6 @@ pub fn store_pending(connection: &Connection, pending: &Pending) -> rusqlite::Re
     Ok(())
 }
 
-#[cfg(test)]
-pub fn commit(connection: &Connection, sequence: i64) -> rusqlite::Result<()> {
-    let transaction = connection.unchecked_transaction()?;
-    transaction.execute(include_str!("sql/session_state/commit_update_encrypted_session.sql"), [sequence])?;
-    transaction.execute(include_str!("sql/session_state/commit_delete_encrypted_pending.sql"), [])?;
-    transaction.commit()
-}
 
 fn encode_stored(answer: &StoredAnswer) -> (&'static str, Option<String>) {
     match answer {

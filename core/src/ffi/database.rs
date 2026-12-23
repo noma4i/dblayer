@@ -29,8 +29,6 @@ pub(super) fn executor() -> Result<&'static Runtime, DbError> {
 pub(super) struct Starter {
     runtime: OnceLock<Runtime>,
     starting: Mutex<()>,
-    #[cfg(test)]
-    cold_entries: (Mutex<usize>, std::sync::Condvar),
 }
 
 impl Starter {
@@ -38,28 +36,14 @@ impl Starter {
         Self {
             runtime: OnceLock::new(),
             starting: Mutex::new(()),
-            #[cfg(test)]
-            cold_entries: (Mutex::new(0), std::sync::Condvar::new()),
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn cold_entries_reach(&self, count: usize, within: std::time::Duration) -> bool {
-        let (entries, reached) = &self.cold_entries;
-        let guard = entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (guard, _) = reached.wait_timeout_while(guard, within, |entries| *entries < count).unwrap_or_else(std::sync::PoisonError::into_inner);
-        *guard >= count
-    }
 }
 
 pub(super) fn started(slot: &Starter, build: impl FnOnce() -> std::io::Result<Runtime>) -> Result<&Runtime, DbError> {
     if let Some(runtime) = slot.runtime.get() {
         return Ok(runtime);
-    }
-    #[cfg(test)]
-    {
-        *slot.cold_entries.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) += 1;
-        slot.cold_entries.1.notify_all();
     }
     let _starting = slot.starting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(runtime) = slot.runtime.get() {
@@ -74,8 +58,6 @@ pub(super) fn joined(error: tokio::task::JoinError) -> DbError {
     if error.is_cancelled() { DbError::Interrupted { detail: error.to_string(), discard_reason: None } } else { DbError::Runtime { detail: error.to_string() } }
 }
 
-#[cfg(test)]
-thread_local! { pub(super) static CALLER: std::cell::Cell<Option<std::thread::ThreadId>> = const { std::cell::Cell::new(None) }; }
 
 /// What a bridge call runs under: the barrier of the owners it counts in and the place of the call in the order of its database.
 pub(super) struct Scope { life: Option<Arc<crate::owners::life::Life>>, place: Option<Arc<crate::runtime::Place>>, order: Option<Arc<crate::runtime::CallOrder>> }
@@ -111,8 +93,6 @@ pub(super) async fn on_core<T: Send + 'static>(scope: Scope, work: impl std::fut
             }
         }
     }
-    #[cfg(test)]
-    let caller = std::thread::current().id();
     let start = Arc::new(Start::default());
     let launch = life.map(|life| life.launch());
     let seen = start.clone();
@@ -127,10 +107,6 @@ pub(super) async fn on_core<T: Send + 'static>(scope: Scope, work: impl std::fut
         if let Some(place) = &place { place.turn().await; }
         let mut first = true;
         let output = std::future::poll_fn(|cx| {
-            #[cfg(test)]
-            CALLER.set(Some(caller));
-            #[cfg(test)]
-            let _caller = crate::runtime::OnExit::new(|| CALLER.set(None));
             let polled = crate::runtime::polling_place(place.as_ref(), || std::future::Future::poll(work.as_mut(), cx));
             let stop = std::mem::take(&mut first) && polled.is_pending() && seen.cancelled.load(std::sync::atomic::Ordering::SeqCst);
             if stop { std::task::Poll::Ready(None) } else { polled.map(Some) }
@@ -145,14 +121,6 @@ pub(super) async fn on_core<T: Send + 'static>(scope: Scope, work: impl std::fut
 }
 
 pub(super) async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, DbError> + Send + 'static) -> Result<T, DbError> {
-    #[cfg(test)]
-    let work = {
-        let caller = CALLER.get().unwrap_or_else(|| std::thread::current().id());
-        move || {
-            super::tests::offload_tests::note_blocking_thread(caller);
-            work()
-        }
-    };
     crate::task::spawn_blocking_on(executor()?.handle(), None, work).await.map_err(joined)?
 }
 
@@ -205,27 +173,14 @@ pub(super) struct Encrypted {
 }
 
 impl Database {
-    #[cfg(test)]
-    pub(crate) fn store_revision(&self) -> Result<i64, crate::store::StoreError> { self.db.revision_seq() }
 
     fn start(config: Config, models_json: String, (transport, endpoint): (Option<Arc<dyn Transport>>, Option<String>), (clock, preparer, decode_issues): (Arc<dyn Clock>, Option<Arc<dyn super::Preparer>>, Option<Arc<dyn super::DecodeIssueSink>>), cloud: Option<super::CloudConfig>) -> Result<Arc<Self>, DbError> {
         Self::start_prepared(config, models_json, (clock, preparer, decode_issues), cloud, |db, clock| {
-            #[cfg(test)]
-            if transport.is_some() { super::tests::signed_session_tests::signed_session(db); }
             let _ = db;
             Ok(Wiring { transport: transport.map(|transport| ForeignTransport::plain(transport, endpoint, clock.clone()).map(|plain| Arc::new(plain) as Arc<dyn core::Upstream>)).transpose()?, encrypted: None, cable: None, seal: None })
         })
     }
 
-    #[cfg(test)]
-    pub(super) fn start_with(
-        config: Config,
-        models_json: String,
-        clock: Arc<dyn Clock>,
-        wire: impl FnOnce(&Arc<Store>, &Arc<dyn Clock>) -> Result<Wiring, DbError>,
-    ) -> Result<Arc<Self>, DbError> {
-        Self::start_prepared(config, models_json, (clock, None, None), None, wire)
-    }
 
     /// The saved prepare settings are imported before the owners restore the transfers.
     fn start_prepared(
@@ -522,8 +477,6 @@ impl Database {
 }
 
 impl Database {
-    #[cfg(test)]
-    pub(crate) async fn run(&self, epoch: u64, operation: String, variables_json: String) -> Result<String, DbError> { self.run_departing(&Default::default(), epoch, operation, variables_json).await }
     async fn run_departing(&self, departure: &super::encrypted::Departure, epoch: u64, operation: String, variables_json: String) -> Result<String, DbError> {
         self.remote()?;
         let variables_json = self.offload(move || Ok(parse_json::<Value>(&variables_json)?.to_string())).await?;
@@ -607,9 +560,4 @@ impl Database {
         let wire = self.wire(model)?;
         Ok(self.db.peek_row(model, row_id)?.map(|row| wire.row(&row)))
     }
-}
-
-#[cfg(test)]
-impl Database {
-    pub(crate) fn peek_row_now(&self, _epoch: u64, model: String, row_id: String) -> Result<Option<WireRow>, DbError> { self.read_wire_row(&model, &id(&row_id)?) }
 }

@@ -49,45 +49,13 @@ impl Where {
         Where::Equal { field: field.to_string(), value }
     }
 
-    #[cfg(test)]
-    pub fn not_equal(field: &str, value: Value) -> Self {
-        Where::NotEqual { field: field.to_string(), value }
-    }
 
-    #[cfg(test)]
-    pub fn compare(field: &str, op: CompareOp, value: Value) -> Self {
-        Where::Compare { field: field.to_string(), op, value }
-    }
 
-    #[cfg(test)]
-    pub fn in_list(field: &str, values: Vec<Value>) -> Self {
-        Where::InList { field: field.to_string(), values }
-    }
 
-    #[cfg(test)]
-    pub fn not_in_list(field: &str, values: Vec<Value>) -> Self {
-        Where::NotInList { field: field.to_string(), values }
-    }
 
-    #[cfg(test)]
-    pub fn is_null(field: &str) -> Self {
-        Where::IsNull { field: field.to_string() }
-    }
 
-    #[cfg(test)]
-    pub fn all_of(clauses: Vec<Where>) -> Self {
-        Where::AllOf { clauses }
-    }
 
-    #[cfg(test)]
-    pub fn any_of(clauses: Vec<Where>) -> Self {
-        Where::AnyOf { clauses }
-    }
 
-    #[cfg(test)]
-    pub fn search(text: &str, whole_words: bool) -> Self {
-        Where::Search { text: text.to_string(), whole_words }
-    }
 
     pub(super) fn searches(&self) -> Vec<(&str, bool)> {
         match self {
@@ -116,15 +84,6 @@ impl Where {
         }
     }
 
-    #[cfg(test)]
-    pub fn is_null_safe(&self) -> bool {
-        match self {
-            Where::InList { values, .. } => !values.iter().any(Value::is_null),
-            Where::AllOf { clauses } | Where::AnyOf { clauses } => clauses.iter().all(Where::is_null_safe),
-            Where::Not { clause } => clause.is_null_safe(),
-            _ => true,
-        }
-    }
 
     pub(super) fn compile(&self, model: &ModelSpec, bindings: &mut Vec<SqlValue>) -> Result<String, QueryError> {
         match self {

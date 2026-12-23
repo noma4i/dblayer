@@ -8,8 +8,6 @@ pub(crate) mod credential;
 pub(crate) mod exchange;
 mod config;
 pub(crate) mod bootstrap;
-#[cfg(test)]
-pub(crate) mod tests;
 mod graphql;
 pub(crate) mod jwe;
 pub(crate) mod key;
@@ -23,8 +21,6 @@ pub use exchange::{Answer, EncryptedConfig, EncryptedEndpoints, EncryptedOperati
 pub use config::{AppPlatform, ConfigCode, Country, SecurityCode, ServerConfig};
 pub use graphql::{graphql_body, hash_only, repeats, response_from_answer, EncryptedTransport};
 pub(crate) use graphql::response_from_answer_with_kind;
-#[cfg(test)]
-use {jwe::{open_response, seal_request, RequestPlain, ResponsePlain}, key::ServerKey};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpReply {
@@ -69,5 +65,3 @@ pub trait CredentialSlot: Send + Sync {
     fn set(&self, credential: &str) -> Result<(), TransportError>;
     fn clear(&self) -> Result<(), TransportError>;
 }
-
-

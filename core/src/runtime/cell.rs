@@ -33,8 +33,6 @@ pub(crate) struct Ran {
     pub stamp: EpochStamp,
     pub dropped: bool,
     pub input: String,
-    #[cfg(test)]
-    pub typed: Option<super::owner::Typed>,
     pub effects: String,
     pub failed: bool,
 }
@@ -47,16 +45,9 @@ struct PendingStep<O: StateOwner> {
     failures: Vec<EffectId>,
 }
 
-#[cfg(test)]
-pub(crate) struct Taps<O: StateOwner> {
-    pub inputs: Vec<Box<dyn FnMut(&O::Input) + Send>>,
-    pub effects: Vec<Box<dyn FnMut(&[Effect<O>]) + Send>>,
-}
 
 pub(crate) struct Cell<O: StateOwner> {
     pub state: O::State,
-    #[cfg(test)]
-    pub taps: Taps<O>,
     queue: VecDeque<Item<O>>,
     pending: Option<PendingStep<O>>,
     epoch: Option<Epoch>,
@@ -73,7 +64,7 @@ pub(crate) struct Cell<O: StateOwner> {
 
 impl<O: StateOwner> Cell<O> {
     pub fn new(state: O::State) -> Self {
-        Self { state, #[cfg(test)] taps: Taps { inputs: Vec::new(), effects: Vec::new() }, queue: VecDeque::new(), pending: None, epoch: None, last_epoch: None, schedule: BTreeMap::new(), keys: HashMap::new(), sequence: 0, dropped: 0, now: Time(0), executor_dead: false, jitter: Box::new(super::process_seed), retry_owner: None }
+        Self { state, queue: VecDeque::new(), pending: None, epoch: None, last_epoch: None, schedule: BTreeMap::new(), keys: HashMap::new(), sequence: 0, dropped: 0, now: Time(0), executor_dead: false, jitter: Box::new(super::process_seed), retry_owner: None }
     }
 
     pub fn set_retry_owner(&mut self, name: &str) {
@@ -89,8 +80,6 @@ impl<O: StateOwner> Cell<O> {
 
     pub fn dropped(&self) -> u64 { self.dropped }
 
-    #[cfg(test)]
-    pub fn waits(&self) -> Vec<(u64, bool)> { self.schedule.iter().map(|(key, scheduled)| (key.0 .0, scheduled.retry)).collect() }
 
     pub fn next_due(&self) -> Option<Time> { self.schedule.keys().next().map(|key| key.0) }
 
@@ -159,16 +148,12 @@ impl<O: StateOwner> Cell<O> {
                 self.epoch = Some(epoch);
                 self.purge_schedule(|stamp| stamp != EpochStamp::Epoch(epoch) && stamp != EpochStamp::Control);
                 let Some(input) = O::epoch_started(epoch) else {
-                    return Some(Ran { stamp: EpochStamp::Control, dropped: false, input: if trace { format!("EpochStarted({epoch})") } else { String::new() }, #[cfg(test)] typed: None, effects: String::new(), failed: false });
+                    return Some(Ran { stamp: EpochStamp::Control, dropped: false, input: if trace { format!("EpochStarted({epoch})") } else { String::new() }, effects: String::new(), failed: false });
                 };
                 (EpochStamp::Control, input, false)
             }
         };
         let input_label = label(trace, &input);
-        #[cfg(test)]
-        let typed = trace.then(|| Message::typed(&input));
-        #[cfg(test)]
-        self.taps.inputs.iter_mut().for_each(|tap| tap(&input));
         let mut failed = false;
         let mut failures: Vec<EffectId> = Vec::new();
         let effects = match catch_unwind(AssertUnwindSafe(|| O::step(&mut self.state, input, self.now))) {
@@ -181,12 +166,10 @@ impl<O: StateOwner> Cell<O> {
             }
         };
         let effects_label = label(trace, &effects);
-        #[cfg(test)]
-        self.taps.effects.iter_mut().for_each(|tap| tap(&effects));
         let out = self.owner_stamp();
         self.pending = Some(PendingStep { effects: effects.into(), stamp: out, ended, failed, failures });
         let failed = if self.pending.as_ref().is_some_and(|pending| pending.effects.is_empty()) { self.finish_step(name, runner) } else { false };
-        Some(Ran { stamp, dropped: false, input: input_label, #[cfg(test)] typed, effects: effects_label, failed })
+        Some(Ran { stamp, dropped: false, input: input_label, effects: effects_label, failed })
     }
 
     pub fn emit_one(&mut self, name: &str, runner: &mut dyn EffectRunner<O>, back: &Back<O>) -> (Option<Emitted>, bool) {
@@ -271,7 +254,7 @@ impl<O: StateOwner> Cell<O> {
 
     fn drop_input(&mut self, stamp: EpochStamp, trace: bool, input: &O::Input) -> Ran {
         self.dropped += 1;
-        Ran { stamp, dropped: true, input: label(trace, input), #[cfg(test)] typed: trace.then(|| Message::typed(input)), effects: String::new(), failed: false }
+        Ran { stamp, dropped: true, input: label(trace, input), effects: String::new(), failed: false }
     }
 
     fn owner_stamp(&self) -> EpochStamp {

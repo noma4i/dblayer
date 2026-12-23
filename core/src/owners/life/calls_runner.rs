@@ -99,12 +99,8 @@ impl CallsRunner {
         if !self.wiring.gate.has_transport() { return back.reply(EpochStamp::Control, CallsInput::TransportError { call_id, error: CallError::Invalid }); }
         let back = back.clone();
         let (launch, gate) = (self.wiring.handle.launch(), self.wiring.gate.clone());
-        #[cfg(test)]
-        let flight = crate::owners::read::InFlight::start(&self.wiring.flights);
         let task = crate::task::spawn_on(&self.executor, crate::runtime::counted(Some(launch), async move {
             let _watch = back.watch(call_id);
-            #[cfg(test)]
-            let _flight = flight;
             let variables: Value = serde_json::from_str(&variables).unwrap_or(Value::Null);
             let request = GraphQLRequest::new(document.clone(), operation, variables).why(reason).by(crate::transport::WireIds::new(crate::transport::Author::Calls, request_id, crate::transport::WireIds::next_attempt()));
             crate::lock::assert_no_library_lock("Transport::request");

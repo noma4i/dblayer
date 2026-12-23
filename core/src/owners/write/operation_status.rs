@@ -67,23 +67,6 @@ pub struct Operation {
 }
 
 impl Operation {
-    #[cfg(test)]
-    pub fn new(action_key: &str, row_ids: Vec<RowId>, base_revision: i64, created_at: i64) -> Self {
-        Self {
-            id: OperationId(0),
-            action_key: action_key.to_string(),
-            status: OperationStatus::Pending,
-            row_ids,
-            temp_id: None,
-            base_revision,
-            created_at,
-            dedupe_key: None,
-            client_mutation_id: String::new(),
-            attempts: 0,
-            error: None,
-            since: created_at,
-        }
-    }
 
     pub fn action_key(model: &str, action: &str) -> String {
         format!("{model}:{action}")

@@ -196,10 +196,6 @@ pub(super) fn mark_families(connection: &Connection, families: &[(String, String
 
 impl Store {
 
-    #[cfg(test)]
-    pub fn save_window(&self, record: &WindowRecord) -> Result<(), StoreError> {
-        self.write(|inner| upsert_window(&inner.connection, record, inner.now_ms()))
-    }
 
     pub fn window(&self, key: &str) -> Result<Option<WindowRecord>, StoreError> {
         let inner = self.lock();
@@ -221,32 +217,7 @@ impl Store {
 
 
 
-    #[cfg(test)]
-    pub(crate) fn invalidate_family(&self, model: &str, relation: &str, since: i64) -> Result<usize, StoreError> {
-        self.write(|inner| {
-            mark_families(&inner.connection, &[(model.to_string(), relation.to_string())], since)
-        })
-    }
 
-    #[cfg(test)]
-    fn max_window_sequence(&self) -> Result<i64, StoreError> {
-        let inner = self.lock();
-        inner.ensure_healthy()?;
-        max_sequence(&inner.connection)
-    }
 
-    #[cfg(test)]
-    pub(crate) fn invalidate_family_now(&self, model: &str, relation: &str) -> Result<usize, StoreError> {
-        let since = self.max_window_sequence()? + 1;
-        self.invalidate_family(model, relation, since)
-    }
 
-    #[cfg(test)]
-    pub fn stale_window_keys(&self) -> Result<Vec<String>, StoreError> {
-        let inner = self.lock();
-        inner.ensure_healthy()?;
-        let mut statement = inner.connection.prepare(include_str!("sql/windows/stale_window_keys.sql"))?;
-        let keys = statement.query_map([], |row| row.get(0))?;
-        Ok(keys.collect::<Result<_, _>>()?)
-    }
 }

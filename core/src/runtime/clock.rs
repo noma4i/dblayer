@@ -74,12 +74,6 @@ impl ManualClock {
         for wake in wakers { wake(); }
     }
 
-    #[cfg(test)]
-    pub fn set(&self, now: Duration) {
-        *crate::lock::lock(&self.now) = now;
-        crate::lock::effect(|| self.changed.notify_waiters());
-        self.wake(); // lock-ok: clock guard ended at statement
-    }
 }
 
 impl Clock for ManualClock {
@@ -108,4 +102,3 @@ impl Clock for ManualClock {
         })
     }
 }
-

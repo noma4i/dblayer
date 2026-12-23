@@ -13,17 +13,10 @@ pub struct TraceEntry {
     pub owner: &'static str,
     pub stamp: EpochStamp,
     pub input: String,
-    #[cfg(test)]
-    pub typed: Option<super::owner::Typed>,
     pub effects: String,
     pub dropped: bool,
 }
 
-#[cfg(test)]
-impl TraceEntry {
-    /// Whether the input of the step is an `I` for which `check` holds.
-    pub fn input_is<I: 'static>(&self, check: impl FnOnce(&I) -> bool) -> bool { self.typed.as_ref().is_some_and(|typed| typed.is::<I>(check)) }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Lane {
@@ -68,8 +61,6 @@ trait ErasedSlot {
     fn push_control(&mut self, control: Control);
     fn set_now(&mut self, now: Time);
     fn as_any(&self) -> &dyn Any;
-    #[cfg(test)]
-    fn as_any_mut(&mut self) -> &mut dyn Any;
 }
 
 enum Arrival<O: StateOwner> {
@@ -128,8 +119,6 @@ impl<O: StateOwner> ErasedSlot for Slot<O> {
 
     fn as_any(&self) -> &dyn Any { self }
 
-    #[cfg(test)]
-    fn as_any_mut(&mut self) -> &mut dyn Any { self }
 }
 
 type FailureTarget = Box<dyn Fn(&str) -> Vec<(usize, Box<dyn Message>)>>;
@@ -267,7 +256,7 @@ impl DetScheduler {
     }
 
     fn finish_step(&mut self, index: usize, ran: Ran) {
-        self.trace.push(TraceEntry { slot: index, owner: self.slots[index].name(), stamp: ran.stamp, input: ran.input, #[cfg(test)] typed: ran.typed, effects: ran.effects, dropped: ran.dropped });
+        self.trace.push(TraceEntry { slot: index, owner: self.slots[index].name(), stamp: ran.stamp, input: ran.input, effects: ran.effects, dropped: ran.dropped });
         if ran.failed {
             self.report_failure(index);
         }
@@ -319,21 +308,7 @@ impl DetScheduler {
         Ok(steps)
     }
 
-    /// Hands the typed input of every admitted step of the owner at `address` to `tap`, before the step runs.
-    #[cfg(test)]
-    pub fn tap_inputs<O: StateOwner>(&mut self, address: Address<O>, tap: impl FnMut(&O::Input) + Send + 'static) {
-        let slot = self.slots[address.index].as_any_mut().downcast_mut::<Slot<O>>();
-        assert!(slot.is_some(), "the address names an owner of this type");
-        if let Some(slot) = slot { slot.cell.taps.inputs.push(Box::new(tap)); }
-    }
 
-    /// Hands the typed effects of every step of the owner at `address` to `tap`, in the order of the step.
-    #[cfg(test)]
-    pub fn tap_effects<O: StateOwner>(&mut self, address: Address<O>, tap: impl FnMut(&[super::owner::Effect<O>]) + Send + 'static) {
-        let slot = self.slots[address.index].as_any_mut().downcast_mut::<Slot<O>>();
-        assert!(slot.is_some(), "the address names an owner of this type");
-        if let Some(slot) = slot { slot.cell.taps.effects.push(Box::new(tap)); }
-    }
 
     pub fn trace(&self) -> &[TraceEntry] { &self.trace }
 

@@ -153,17 +153,10 @@ pub struct WindowDebt {
 #[derive(Clone, Default)]
 pub struct NetworkLine {
     line: std::sync::Arc<std::sync::Mutex<()>>,
-    #[cfg(test)]
-    pub(crate) waiting: std::sync::Arc<(std::sync::Mutex<usize>, std::sync::Condvar)>,
 }
 
 impl NetworkLine {
     pub(crate) fn enter(&self) -> std::sync::MutexGuard<'_, ()> {
-        #[cfg(test)]
-        {
-            *self.waiting.0.lock().unwrap_or_else(|error| error.into_inner()) += 1;
-            self.waiting.1.notify_all();
-        }
         crate::lock::acquire(&self.line)
     }
 }

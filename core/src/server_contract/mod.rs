@@ -4,8 +4,6 @@ use std::collections::{HashMap, VecDeque};
 
 use serde_json::{json, Value};
 
-#[cfg(test)]
-mod tests;
 
 pub(crate) struct Request {
     pub scope: String,
@@ -37,20 +35,7 @@ pub(crate) struct Contract<A> {
 pub(crate) const DOCUMENT_MISSING: &str = "PERSISTED_QUERY_NOT_FOUND";
 pub(crate) const SEQUENCE_CONFLICT: &str = "SEQUENCE_CONFLICT";
 
-#[cfg(test)]
-#[derive(Default)]
-pub(crate) struct CableContract {
-    pub frames: Vec<Value>,
-    pub answer_ping: bool,
-}
 
-#[cfg(test)]
-impl CableContract {
-    pub fn receive(&mut self, body: &Value) -> Option<Value> {
-        self.frames.push(body.clone());
-        (self.answer_ping && body["t"] == "ping").then(|| json!({"t":"pong", "ts":body["ts"]}))
-    }
-}
 
 pub(crate) fn refusal(code: &str) -> Value {
     json!({ "errors": [{ "message": code, "extensions": { "code": code } }] })

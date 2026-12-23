@@ -73,14 +73,6 @@ pub(super) fn end_error(error: DbError) -> DbError {
 
 impl Database {
     pub(super) async fn outbox_answer(&self, waiter: crate::runtime::Waiter<LifeReply>, what: &str) -> Result<OutboxAnswer, DbError> {
-        #[cfg(test)]
-        {
-            let gate = self.db.answer_gate.lock().unwrap_or_else(|error| error.into_inner()).clone();
-            if let Some(gate) = gate {
-                gate.0.set();
-                let _ = super::database::blocking(move || Ok(gate.1.wait_blocking("the test released the answer of the owner"))).await;
-            }
-        }
         match self.await_life(waiter).await? {
             LifeReply::Outbox(OutboxAnswer::Err(fault)) => Err(refused(fault, what)),
             LifeReply::Outbox(answer) => Ok(answer),

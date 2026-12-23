@@ -54,20 +54,13 @@ pub struct WindowIo {
     reader: Option<WindowReader>,
     rest: Rest<WindowsEffect>,
     derive: Option<Derive>,
-    #[cfg(test)]
-    flights: Option<super::ports::RequestsOnTheWay>,
 }
 
 impl WindowIo {
     pub fn new(codec: Arc<dyn WindowCodec>, (admit, gate): (Admit, Arc<crate::runtime::EpochGate>), handle: Handle, rest: Rest<WindowsEffect>) -> Self {
-        Self { codec, admit, gate, handle, counted: None, open: Open::default(), reader: None, rest, derive: None, #[cfg(test)] flights: None }
+        Self { codec, admit, gate, handle, counted: None, open: Open::default(), reader: None, rest, derive: None, }
     }
 
-    #[cfg(test)]
-    pub fn flights_in(mut self, flights: super::ports::RequestsOnTheWay) -> Self {
-        self.flights = Some(flights);
-        self
-    }
 
     /// Starts the derive of the preload keys: the task holds the watch to its end.
     pub fn deriving(mut self, derive: Derive) -> Self {
@@ -95,13 +88,9 @@ impl WindowIo {
         self.open.insert((request, attempt), token.clone());
         let (codec, back, admit, gate) = (self.codec.clone(), back.clone(), self.admit.clone(), self.gate.clone());
         let launch = self.counted.as_ref().map(crate::runtime::Handle::launch);
-        #[cfg(test)]
-        let flights = self.flights.clone();
         spawn_on(&self.handle, crate::runtime::counted(launch, async move {
             let _watch = back.watch(request_task(request, attempt));
             gate.paused(Some(crate::runtime::Hold::Epoch(epoch))).await;
-            #[cfg(test)]
-            let _flight = flights.as_ref().map(super::ports::InFlight::start);
             let outcome = tokio::select! {
                 biased;
                 () = token.cancelled() => None,

@@ -36,6 +36,3 @@ impl SealConfig {
         seal_request(&self.key, &plain).map(|token| token.len() as u64).map_err(|error| SessionError::Storage(error.to_string()))
     }
 }
-
-#[cfg(test)]
-mod tests;

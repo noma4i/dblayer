@@ -17,9 +17,6 @@ impl Life {
         waiter
     }
 
-    /// Answers when no transfer has work that runs without a new external event.
-    #[cfg(test)]
-    pub fn transfers_quiet(&self, epoch: Epoch) -> Waiter<LifeReply> { self.transfer_call(epoch, |reply| TransferInput::WhenQuiet { reply }) }
 
     pub fn accept_upload(&self, epoch: Epoch, item: BatchItem) -> Waiter<LifeReply> { self.transfer_call(epoch, |reply| TransferInput::Accept { epoch, item: Box::new(item), reply }) }
 

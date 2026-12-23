@@ -369,9 +369,6 @@ pub enum TransferInput {
     OpReserved { target: super::outbox::ReserveTarget, result: Result<OpId, Fault> },
     ReplacementReserved { target: super::outbox::ReserveTarget, result: Result<(OpId, Option<super::outbox::ReplacementOperation>), Fault> },
     StepOk { transfer_id: TransferId, attempt_id: AttemptId, part: Option<u32>, upload_id: Option<String>, etag: Option<String> },
-    /// Answers when no transfer has work that runs without a new external event.
-    #[cfg(test)]
-    WhenQuiet { reply: ReplyId },
     UploadMinted { transfer_id: TransferId, attempt_id: AttemptId, request_id: u64, upload_id: String, key: Key },
     StepError { transfer_id: TransferId, attempt_id: AttemptId, temporary: bool, error: String },
     /// The step or `complete` of the attempt ended without a result: it is not sent again and no final mutation follows.
@@ -496,8 +493,6 @@ pub enum TransferAnswer {
     Receipts(Vec<Receipt>),
     Outcome(OutboxOutcome, Option<crate::store::Row>),
     Ok,
-    #[cfg(test)]
-    Quiet(u64),
     Cancelled(bool),
     Dimensions(Option<serde_json::Map<String, serde_json::Value>>, bool),
     Err(Fault),
@@ -713,8 +708,6 @@ pub struct Transfer {
     pub attempts: u32,
     /// Storage refusals in a row of the writes of the transfer (P-DATA-102).
     pub storage_refusals: u32,
-    #[cfg(test)]
-    pub(super) last_storage_refusal: Option<String>,
     pub in_flight: bool,
     pub waiting_retry: bool,
     pub next_step: NextStep,
@@ -924,8 +917,6 @@ pub struct TransferState {
     pub init_root: String,
     /// The held calls replay: a start waits until all of them are classified.
     pub starts_held: bool,
-    #[cfg(test)]
-    pub(super) quiet_waiters: Vec<ReplyId>,
     pub(super) handled: u64,
     pub closing: bool,
     pub(super) ended: bool,
@@ -979,8 +970,6 @@ impl TransferState {
             abort_root: "abortMultipart".into(),
             init_root: "initMultipart".into(),
             starts_held: false,
-            #[cfg(test)]
-            quiet_waiters: Vec::new(),
             handled: 0,
             closing: false,
             ended: false,

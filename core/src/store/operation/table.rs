@@ -18,31 +18,7 @@ pub(crate) fn client_mutation_id(connection: &Connection, seq: i64) -> rusqlite:
     connection.query_row(include_str!("../sql/operation/append_operation_select_op.sql"), [seq], |row| row.get(0))
 }
 
-#[cfg(test)]
-pub fn append_operation(connection: &Connection, operation: &mut Operation, input: &Value) -> rusqlite::Result<i64> {
-    connection.execute(
-        include_str!("../sql/operation/append_operation_insert_op.sql"),
-        params![
-            operation.action_key,
-            operation.status.as_sql(),
-            operation.temp_id.as_ref().map(RowId::as_str),
-            operation.base_revision,
-            operation.dedupe_key,
-            operation.created_at,
-        ],
-    )?;
-    let seq = connection.last_insert_rowid();
-    operation.client_mutation_id = client_mutation_id(connection, seq)?;
-    write_rows(connection, seq, &operation.row_ids)?;
-    write_value(connection, seq, "input", Some(input))?;
-    Ok(seq)
-}
 
-#[cfg(test)]
-pub fn set_status(connection: &Connection, sequence: i64, status: OperationStatus) -> rusqlite::Result<()> {
-    connection.execute(include_str!("../sql/operation/set_status.sql"), params![status.as_sql(), sequence])?;
-    Ok(())
-}
 
 pub fn operation_input(connection: &Connection, sequence: i64) -> rusqlite::Result<Option<Value>> {
     read_value(connection, sequence, "input")

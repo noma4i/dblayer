@@ -32,8 +32,6 @@ impl SessionState {
     pub fn queued(&self) -> usize { self.queue.len() }
 
 
-    #[cfg(test)]
-    pub fn awaiting_publication(&self) -> Option<(ReplyId, PublishWait)> { self.after_publish.as_ref().map(|held| (held.reply, held.wait)) }
 
     pub fn restored_direct(&self) -> Option<&PendingCall> { self.restored_direct.as_ref() }
 

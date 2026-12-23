@@ -105,12 +105,6 @@ impl Store {
         Ok(count)
     }
 
-    #[cfg(test)]
-    pub(crate) fn commit_deferred(&self, envelope: BatchPlan) -> Result<Committed<'_>, StoreError> {
-        let inner = self.lock();
-        inner.ensure_healthy()?;
-        self.write_envelope(inner, envelope)
-    }
 
     pub(crate) fn commit(&self, envelope: BatchPlan) -> Result<CommitResult, StoreError> {
         let inner = self.lock();
@@ -142,11 +136,6 @@ impl Store {
     fn attempt_in_epoch(&self, inner: &Inner, envelope: &BatchPlan, now_ms: i64) -> Result<(CommitResult, u32), StoreError> {
         let _network = envelope.network.as_ref().map(|network| network.enter());
         if envelope.network.as_ref().is_some_and(|network| !network.holds()) { return Err(StoreError::Plan(crate::store::PlanFault::NetworkMoved)); }
-        #[cfg(test)]
-        if envelope.network.is_some() {
-            let hook = self.after_network_check.lock().unwrap_or_else(|error| error.into_inner()).take();
-            if let Some(hook) = hook { hook(); }
-        }
         let committed = attempt(self, inner, envelope, now_ms)?;
         if let Some(newest) = committed.0.queue_operations.iter().filter(|(_, entry)| entry.is_some()).map(|(seq, _)| *seq).max() {
             self.newest_operation.fetch_max(newest, std::sync::atomic::Ordering::SeqCst);

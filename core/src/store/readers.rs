@@ -43,15 +43,6 @@ pub(super) fn stored_alias(connection: &Connection, model: &str, text: &str) -> 
     connection.prepare_cached(include_str!("sql/ddl/read_row_alias.sql"))?.query_row(rusqlite::params![model, text], |entry| entry.get(0)).optional()
 }
 
-#[cfg(test)]
-impl super::Store {
-    pub(crate) fn hold_readers(&self, held: &crate::test_wait::Flag, release: &crate::test_wait::Flag) {
-        let leases: Vec<_> = self.readers.iter().flat_map(|pool| (0..pool.connections.len()).map(|_| pool.lease())).collect();
-        held.set();
-        release.wait_blocking("release the readers of the pool");
-        drop(leases);
-    }
-}
 
 pub(super) struct Readers {
     connections: Vec<Mutex<Slot>>,

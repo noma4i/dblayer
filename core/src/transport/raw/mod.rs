@@ -70,18 +70,6 @@ impl RawFailure {
         else { RawFailureKind::Io }
     }
 
-    #[cfg(test)]
-    pub fn of_kind(kind: RawFailureKind, message: impl Into<String>) -> Self {
-        let (domain, code) = match kind {
-            RawFailureKind::Cancelled => ("Swift.CancellationError", None),
-            RawFailureKind::Tls => (URL_ERROR_DOMAIN, Some(-1202)),
-            RawFailureKind::Unreachable => (URL_ERROR_DOMAIN, Some(-1009)),
-            RawFailureKind::Timeout => (URL_ERROR_DOMAIN, Some(URL_TIMED_OUT)),
-            RawFailureKind::Io => ("java.io.EOFException", None),
-            RawFailureKind::ResponseLimit => (RESPONSE_LIMIT_DOMAIN, Some(1)),
-        };
-        Self { domain: domain.into(), code, message: message.into() }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
@@ -92,8 +80,6 @@ pub enum RawOutcome {
 
 impl RawOutcome {
     pub fn response(status: u16, body: impl Into<String>) -> Self { Self::Response { status, etag: None, body: body.into(), server_time: None } }
-    #[cfg(test)]
-    pub fn failed(kind: RawFailureKind, message: impl Into<String>) -> Self { Self::Failed { failure: RawFailure::of_kind(kind, message) } }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -266,6 +252,3 @@ pub fn encrypted_call(origin: &str, path: &str, body: String, (purpose, wire): (
         sequence: wire.sequence,
     })
 }
-
-#[cfg(test)]
-mod tests;

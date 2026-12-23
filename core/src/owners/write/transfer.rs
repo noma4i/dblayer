@@ -726,8 +726,6 @@ impl TransferState {
         fx.push(Effect::Schedule { id, after: std::time::Duration::ZERO, input: TransferInput::Tick { kind: TransferTick::Expire } });
     }
 
-    #[cfg(test)]
-    pub fn minted_attempt(&self, upload_id: &str) -> Option<AttemptId> { self.minted.get(upload_id).map(|debt| debt.attempt_id) }
 
     /// The Store refused the write of a minted `upload_id`: the debt stays, and with `retry` the write goes again after the backoff.
     pub(super) fn owe_minted(&mut self, pending: &Pending, retry: bool, fx: &mut Fx) {
@@ -987,12 +985,6 @@ impl TransferState {
             RejectReason::Storage(detail) => (false, Some(detail.clone())),
             RejectReason::Invalid(_) => (false, None),
         };
-        #[cfg(test)]
-        if let Some(detail) = &storage {
-            for id in pending.ids.iter().chain(pending.written.keys()) {
-                if let Some(transfer) = self.transfers.get_mut(id) { transfer.last_storage_refusal = Some(detail.clone()); }
-            }
-        }
         let mut olds = std::collections::BTreeMap::new();
         if pending.kind == StoreKind::SyncUpload {
             for id in &pending.ids {
@@ -1183,8 +1175,6 @@ impl TransferState {
                 self.op_reserved(now, target, result, fx);
             }
             TransferInput::StepOk { transfer_id, attempt_id, part, upload_id, etag } => self.step_ok(now, transfer_id, attempt_id, part, upload_id, etag, fx),
-            #[cfg(test)]
-            TransferInput::WhenQuiet { .. } => {}
             TransferInput::UploadMinted { transfer_id, request_id, upload_id, key, .. } => self.upload_minted(transfer_id, request_id, upload_id, key, fx),
             TransferInput::StepError { transfer_id, attempt_id, temporary, error } => self.step_error(now, transfer_id, attempt_id, (temporary, error), fx),
             TransferInput::StepTerminal { transfer_id, attempt_id, terminal } => self.step_terminal(now, transfer_id, attempt_id, terminal, fx),
@@ -1388,11 +1378,6 @@ impl StateOwner for Transfers {
     type Input = TransferInput;
     type Effect = TransferEffect;
 
-    #[cfg(test)]
-    fn diagnostic(state: &TransferState) -> Option<String> {
-        let transfers: Vec<String> = state.transfers.values().map(|transfer| format!("{}:{:?}:{}:retry={}:in_flight={}:next={:?}:upload_id={}:refusals={}:last_refusal={:?}", transfer.transfer_id, transfer.stage, transfer.key, transfer.waiting_retry, transfer.in_flight, transfer.next_step, transfer.upload_id.is_some(), transfer.storage_refusals, transfer.last_storage_refusal)).collect();
-        Some(format!("phase={:?}, transfers={transfers:?}, orphans={}, minted_debts={}, owed={}, retrying={}", state.phase, state.orphans.len(), state.minted.len(), state.orphan_owed.len(), state.retrying.len()))
-    }
 
     fn step(state: &mut TransferState, input: TransferInput, now: Time) -> Effects<Self> {
         let mut fx: Fx = Vec::new();
@@ -1400,17 +1385,8 @@ impl StateOwner for Transfers {
         if let TransferInput::EpochStarted(started) = &input {
             state.begin_epoch(started.epoch);
         }
-        #[cfg(test)]
-        if let TransferInput::WhenQuiet { reply } = input {
-            state.quiet_waiters.push(reply);
-        } else {
-            state.route(now, input, &mut fx);
-        }
-        #[cfg(not(test))]
         state.route(now, input, &mut fx);
         state.run_waiting_removals(now, &mut fx);
-        #[cfg(test)]
-        state.release_quiet(&mut fx);
         fx
     }
 

@@ -334,10 +334,6 @@ impl Store {
 
     /// Reads `query` in one snapshot that is not older than `floor`; gives the revision of the snapshot and the temporary ids swapped for server ids after `after` up to it.
     pub(crate) fn read_view(&self, query: &Query, count: bool, floor: i64, after: i64, window: Option<&crate::owners::read::windows::WindowKey>, held: Option<HeldVersion>, view: &crate::owners::read::deliveries::View, from: (i64, u64)) -> Result<ViewSnapshot, CoreError> {
-        #[cfg(test)]
-        assert!(self.panic_reads.load(std::sync::atomic::Ordering::SeqCst) & super::PANIC_VIEW_READ == 0, "the snapshot read failed");
-        #[cfg(test)]
-        if let Some(gate) = self.view_gate.lock().unwrap_or_else(|error| error.into_inner()).clone() { gate.wait_blocking("the view read waits for its gate"); }
         let model = query.model.as_str();
         self.read_models(&[model], |reader| {
             let version = self.view_version(reader, view, from)?;

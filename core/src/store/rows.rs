@@ -1,5 +1,3 @@
-#[cfg(test)]
-use std::collections::BTreeSet;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rusqlite::types::Value as SqlValue;
@@ -12,8 +10,6 @@ use crate::identity::touches::read_members;
 use crate::identity::RowId;
 use crate::value::fractional_between;
 
-#[cfg(test)]
-use super::Store;
 use crate::store::nodes::read_trees;
 use super::shape::{assemble, read_cells, read_tables, take_leaf};
 use super::{ModelInfo, StoreError};
@@ -110,12 +106,6 @@ pub struct StoredRow {
     pub row: Map<String, Value>,
 }
 
-#[cfg(test)]
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct ScopeRowsResult {
-    pub rows: Vec<Map<String, Value>>,
-    pub dangling_members: usize,
-}
 
 pub(crate) const MEMBER_EXISTS_SQL: &str = include_str!("sql/rows/placeholders.sql");
 
@@ -214,29 +204,7 @@ impl<'a> Reader<'a> {
         Ok(self.stored_rows(model, std::slice::from_ref(&id))?.remove(&id).is_some_and(|stored| stored.row.get(field) == Some(&Value::Bool(true))))
     }
 
-    #[cfg(test)]
-    pub fn row_count(&self, model: &str) -> Result<i64, StoreError> {
-        let info = self.model(model)?;
-        Ok(self.connection.query_row(&format!(include_str!("sql/rows/row_count.sql"), info.table), [], |row| row.get(0))?)
-    }
 
-    #[cfg(test)]
-    pub fn scope_rows(&self, model: &str, scope_key: &str, limit: Option<usize>) -> Result<ScopeRowsResult, StoreError> {
-        let members = self.scope_members(model, scope_key)?;
-        let ids: Vec<String> = members.into_iter().map(|(id, _)| id).collect();
-        let mut stored = self.stored_rows(model, &ids)?;
-        let mut result = ScopeRowsResult::default();
-        for id in ids {
-            match stored.remove(&id) {
-                Some(row) => result.rows.push(row.row),
-                None => result.dangling_members += 1,
-            }
-        }
-        if let Some(limit) = limit {
-            result.rows.truncate(limit);
-        }
-        Ok(result)
-    }
 
     pub fn scope_members(&self, model: &str, scope_key: &str) -> Result<Vec<(String, String)>, StoreError> {
         let mut statement = self.connection.prepare_cached(
@@ -376,37 +344,5 @@ impl<'a> Reader<'a> {
         Ok(found)
     }
 
-    #[cfg(test)]
-    pub fn tombstoned_ids(&self, model: &str, ids: &[String]) -> Result<BTreeSet<String>, StoreError> {
-        Ok(self.tombstones(model, ids)?.into_keys().collect())
-    }
 
-    #[cfg(test)]
-    pub fn is_tombstoned(&self, model: &str, id: &str) -> Result<bool, StoreError> {
-        Ok(self.tombstone_seq(model, id)?.is_some())
-    }
-}
-
-#[cfg(test)]
-impl Store {
-    pub fn point(&self, model: &str, id: &str) -> Result<Option<Map<String, Value>>, StoreError> {
-        self.read(&[model], |reader| reader.point(model, id))
-    }
-
-    #[cfg(test)]
-    pub fn rows_by_ids(&self, model: &str, ids: &[RowId]) -> Result<Vec<Map<String, Value>>, StoreError> {
-        let names: Vec<String> = ids.iter().map(|id| id.as_str().to_string()).collect();
-        let mut stored = self.read(&[model], |reader| reader.stored_rows(model, &names))?;
-        Ok(names.iter().filter_map(|name| stored.remove(name)).map(|row| row.row).collect())
-    }
-
-    pub fn scope_rows(&self, model: &str, scope_key: &str, limit: Option<usize>) -> Result<ScopeRowsResult, StoreError> {
-        let result = self.read(&[model], |reader| reader.scope_rows(model, scope_key, limit))?;
-        self.lock().counters.membership_missing_entity += result.dangling_members;
-        Ok(result)
-    }
-
-    pub fn row_count(&self, model: &str) -> Result<i64, StoreError> {
-        self.read(&[model], |reader| reader.row_count(model))
-    }
 }

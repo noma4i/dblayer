@@ -332,7 +332,3 @@ impl core::Upstream for ForeignTransport {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;
-

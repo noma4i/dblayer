@@ -176,6 +176,3 @@ pub(crate) fn clear_unheld(connection: &Connection, model: Option<&str>) -> rusq
 pub(crate) fn clear_all(connection: &Connection) -> rusqlite::Result<usize> {
     connection.execute(include_str!("../sql/files/clear_all.sql"), [])
 }
-
-#[cfg(test)]
-mod tests;

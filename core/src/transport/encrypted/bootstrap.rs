@@ -44,10 +44,6 @@ pub(super) fn request_digest(plain: &Value) -> String {
     Sha256::digest(text.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-#[cfg(test)]
-pub(super) fn accept(token: &str, response_key: &str, request_id: &str, digest: &str) -> Result<ServerConfig, TransportError> {
-    accept_announced(token, response_key, request_id, digest).map(|(config, _)| config)
-}
 
 /// The terms of write receipts in a config body: a malformed exclusion list announces none.
 fn receipt_terms(body: &Value) -> Option<ReceiptTerms> {

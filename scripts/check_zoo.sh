@@ -28,7 +28,7 @@ test_modules = set(re.findall(r"#\[cfg\(test\)\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\
 
 def in_test_module(path):
     parts = path.relative_to(source).parts
-    if parts == ("ffi", "tape.rs") or "tests" in parts[:-1] or any(part.endswith(("_tests", "_tests.rs")) for part in parts):
+    if "tests" in parts[:-1] or any(part.endswith(("_tests", "_tests.rs")) for part in parts):
         return True
     return parts[0] in test_modules or (len(parts) == 1 and parts[0][:-3] in test_modules)
 
@@ -49,7 +49,7 @@ clocks = [str(path.relative_to(root)) for path in files if re.search(r"^\s*pub f
 if len(clocks) > 1 and "set_clock" not in allowed:
     findings.append(f"Z1 several set_clock methods: {', '.join(sorted(clocks))}")
 
-supports = sorted(str(path.relative_to(root)) for path in source.rglob("support.rs"))
+supports = sorted(str(path.relative_to(root)) for path in source.rglob("*.rs") if path.stem == "support")
 if len(supports) > 1 and "support" not in allowed:
     findings.append(f"Z6 several support.rs files: {', '.join(supports)}")
 
@@ -97,7 +97,7 @@ for text in contents.values():
 
 for path in files:
     relative = str(path.relative_to(source))
-    if relative in ("transport/mock.rs", "test_wait.rs"):
+    if relative == "test_wait.rs":
         continue
     text = contents[path]
     code = code_only(text)
@@ -134,7 +134,7 @@ for path in files:
         if seen and re.search(r"\.wake\(|\blistener\.changed\(", line) and not re.search(r"lock-ok:\s*\S", line):
             findings.append(f"Z17 review callback after guard: {path.relative_to(root)}:{number}: {line.strip()}")
 
-task_support = ("test_wait.rs", "transport/mock.rs", "/fixtures.rs", "/rig.rs", "/spec_fixtures.rs", "/invariants/")
+task_support = ("test_wait.rs", "/fixtures.rs", "/rig.rs", "/spec_fixtures.rs", "/invariants/")
 spawn_forms = [
     re.compile(r"(?<![\w:.])(?:tokio::(?:task::)?)?spawn(?:_blocking|_local)?\s*\("),
     re.compile(r"\.\s*(?:spawn|spawn_blocking|spawn_local|spawn_on|spawn_blocking_on)\s*\("),
@@ -264,7 +264,7 @@ for path in files:
         number = code.count("\n", 0, match.start()) + 1
         findings.append(f"Z21 a blocking wait runs inside blocking_unit, so it never parks a worker of the shared executor: {path.relative_to(root)}:{number}: {contents[path].splitlines()[number - 1].strip()}")
 
-test_only = ("/fixtures.rs", "/spec_fixtures.rs", "/rig.rs", "/transport/mock.rs", "/invariants/", "/bin/", "/test_wait.rs", "/test_matrix.rs", "/ffi/selftest/")
+test_only = ("/fixtures.rs", "/spec_fixtures.rs", "/rig.rs", "/invariants/", "/bin/", "/test_wait.rs", "/test_matrix.rs", "/ffi/selftest/")
 panic_call = re.compile(r"\b(?:expect|unwrap)\(|\b(?:panic|unreachable|todo|unimplemented)!\(")
 panic_allowed = [entry[len("panic:"):] for entry in allowed if entry.startswith("panic:")]
 for path in files:
@@ -380,7 +380,7 @@ for relative in sorted(str(path.relative_to(source)) for path in files if str(pa
 clock_forms = re.compile(r"\btokio::time\b|\bInstant::now\b|\bSystemTime::now\b|\bUNIX_EPOCH\b")
 for path in files:
     relative = str(path.relative_to(source))
-    if relative in ("runtime/clock.rs", "runtime/test_clock.rs") or relative.startswith("bin/") or any(marker in "/" + relative for marker in task_support):
+    if relative == "runtime/clock.rs" or relative.startswith("bin/") or any(marker in "/" + relative for marker in task_support):
         continue
     code = code_only(contents[path])
     inside = test_regions(code)
@@ -536,7 +536,7 @@ for path in sorted(source.rglob("*.rs")):
         if double_rules.search(line) and f"z37:{relative}" not in allowed:
             findings.append(f"Z37 a double of the server keeps no pair memory, sequence rule or document registry of its own: it asks server_contract: {path.relative_to(root)}:{number}")
 
-contract_users = {"lib.rs", "ffi/mod.rs", "ffi/contract.rs", "transport/mock.rs"}
+contract_users = {"lib.rs", "ffi/mod.rs", "ffi/contract.rs"}
 for path in files:
     relative = str(path.relative_to(source))
     if relative.startswith(("server_contract/", "ffi/selftest/")) or relative in contract_users: continue

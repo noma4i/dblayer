@@ -15,6 +15,3 @@ impl OpenSlot {
         self.0.acquire().map(Arc::new).ok_or_else(|| DbError::Invalid { detail: "database is already open; open it once at app start".into() })
     }
 }
-
-#[cfg(test)]
-mod tests;

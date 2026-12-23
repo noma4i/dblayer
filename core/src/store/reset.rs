@@ -289,14 +289,6 @@ fn reset_session_cloud(transaction: &rusqlite::Transaction<'_>) -> Result<(), St
     Ok(())
 }
 
-impl Store {
-    #[cfg(test)]
-    pub fn reset_intent(&self) -> Result<Option<String>, StoreError> {
-        let inner = self.lock();
-        pending_intent(&inner.connection)
-    }
-}
-
 const SAVED_EPOCH_KEY: &str = "saved_epoch";
 const SAVED_GENERATION_KEY: &str = "saved_generation";
 

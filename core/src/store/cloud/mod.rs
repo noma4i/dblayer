@@ -198,10 +198,6 @@ pub(crate) fn stage(tx: &Transaction<'_>, domain: &str, record: &PendingRecord) 
     Ok(())
 }
 
-#[cfg(test)]
-pub(crate) fn pending(connection: &Connection, domain: &str, limit: u32) -> Result<Vec<PendingRecord>, StoreError> {
-    Ok(pending_with_fields(connection, domain, limit)?.into_iter().map(|(record, _)| record).collect())
-}
 
 fn pending_with_fields(connection: &Connection, domain: &str, limit: u32) -> Result<Vec<(PendingRecord, Option<Vec<u8>>)>, StoreError> {
     let sql = format!(include_str!("../sql/cloud_pending.sql"), OPEN_OPERATIONS = row_operation_sequences_sql("cloud_record.model", "cloud_record.row_id"));

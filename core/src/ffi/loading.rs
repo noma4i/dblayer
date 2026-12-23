@@ -279,10 +279,6 @@ impl Database {
         LoadSlot { life: self.life.clone(), waiter: Some(waiter), id, order: None }
     }
 
-    #[cfg(test)]
-    pub(crate) async fn load_all(&self, epoch: u64, model: String, relation: Option<String>, params_json: String, force: bool) -> Result<(), DbError> {
-        self.begin_load_all(epoch, model, relation, params_json, force)?.result().await
-    }
 
     fn node_relation(&self, model: &str, relation: &str, kind: NodeRead) -> Result<(), DbError> {
         let spec = self.db.spec(model)?;

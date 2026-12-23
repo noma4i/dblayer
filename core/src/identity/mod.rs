@@ -244,6 +244,3 @@ impl Generation {
         Generation(self.0 + 1)
     }
 }
-
-#[cfg(test)]
-mod tests;

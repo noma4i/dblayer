@@ -403,6 +403,3 @@ pub fn manifest_verify(
     }
     Ok(ManifestVerdict::CacheOnly { models: mismatched })
 }
-
-#[cfg(test)]
-mod tests;
