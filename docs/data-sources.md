@@ -103,3 +103,9 @@ batch operation: "ArticlesById", max: 100
 With 101 compatible IDs waiting together and enough room per request, Rust sends groups of 100 and 1. A second reader of the same ID shares its result. Releasing one reader leaves the others active. A failure at one position cannot erase another record.
 
 Without a bulk query, Rust limits simultaneous requests. A reconnect and a socket gap do not create separate refresh queues. Local reads remain available while remote reads wait.
+
+## When a parent page refreshes some cards
+
+A screen keeps 70 distinct cards and observes their fields with Stale. All 70 expire offline. On reconnect the parent returns 20 complete cards and a next cursor. The first page covers those 20. The remaining 50 keep their previous timestamps. If the declared bulk query accepts 100 IDs, one request can refresh the remaining 50.
+
+Returning only the same IDs refreshes no card fields. A local observation can use the parent's updates, but it never requests the missing fields. Choose [collection demand](design-7.md) when cards beyond the first page must also stay current.
