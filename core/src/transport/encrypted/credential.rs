@@ -81,9 +81,9 @@ fn verified(store: &Store, credential: String) -> Result<String, TransportError>
     }
 }
 
-fn storage(error: rusqlite::Error) -> TransportError {
+fn storage(error: crate::store::StoreError) -> TransportError {
     match error {
-        rusqlite::Error::FromSqlConversionFailure(..) => TransportError::Decode(format!("session storage: {error}")),
+        crate::store::StoreError::Sqlite(rusqlite::Error::FromSqlConversionFailure(..)) => TransportError::Decode(format!("session storage: {error}")),
         _ => TransportError::Storage(format!("session storage: {error}")),
     }
 }

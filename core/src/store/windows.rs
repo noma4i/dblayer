@@ -204,7 +204,7 @@ impl Store {
     pub fn window(&self, key: &str) -> Result<Option<WindowRecord>, StoreError> {
         let inner = self.lock();
         inner.ensure_healthy()?;
-        read_window(&inner.connection, key)
+        read_window(inner.connection.live()?, key)
     }
 
     pub fn window_freshness(&self, key: &str) -> Result<Option<WindowFreshness>, StoreError> {
@@ -212,6 +212,7 @@ impl Store {
         inner.ensure_healthy()?;
         Ok(inner
             .connection
+            .live()?
             .query_row(include_str!("sql/windows/window_freshness.sql"), params![key], |row| {
                 Ok(WindowFreshness { landed_at: row.get(0)?, stale_since: row.get(1)? })
             })

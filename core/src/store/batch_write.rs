@@ -108,8 +108,9 @@ impl Store {
         let inner = self.lock();
         if !inner.ready { return Err(StoreError::Refused); }
         let saves_pair = batch.ops.iter().any(|op| matches!(op, crate::owners::store::StoreOp::Pending { .. }));
-        let synchronized = saves_pair.then(|| Synchronized::on(&inner.connection)).transpose()?;
-        let transaction = inner.connection.unchecked_transaction()?;
+        let connection = inner.connection.live()?;
+        let synchronized = saves_pair.then(|| Synchronized::on(connection)).transpose()?;
+        let transaction = connection.unchecked_transaction()?;
         transaction.execute_batch(include_str!("sql/batch_write/write_batch_prepared_create_table_batch_file_deletions.sql"))?;
         transaction.execute_batch(&format!(include_str!("sql/batch_write/write_batch_prepared_create_table_batch_released_temps.sql"), flag = crate::identity::permanent_row_flag("OLD.row_id")))?;
         let base_revision = Reader::new(&transaction, &inner.models).revision_seq()?;

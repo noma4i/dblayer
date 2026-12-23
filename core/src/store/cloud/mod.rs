@@ -23,7 +23,7 @@ impl super::Store {
     pub(crate) fn bootstrap_cloud_chunk(&self, scope: &crate::owners::cloud::CloudScope) -> Result<bool, StoreError> {
         let inner = self.lock();
         inner.require_cloud_scope(scope)?;
-        let tx = inner.connection.unchecked_transaction()?;
+        let tx = inner.connection.live()?.unchecked_transaction()?;
         let domain = &scope.domain;
         let checkpoint: Option<(String, String, bool)> = tx.query_row(
             "SELECT model, row_id, done FROM cloud_bootstrap WHERE domain = ?1", [domain],
@@ -100,13 +100,13 @@ impl super::Store {
     pub(crate) fn cloud_resume(&self, scope: &crate::owners::cloud::CloudScope) -> Result<Option<Vec<u8>>, StoreError> {
         let inner = self.lock();
         inner.require_cloud_scope(scope)?;
-        progress(&inner.connection, &scope.domain)
+        progress(inner.connection.live()?, &scope.domain)
     }
 
     pub(crate) fn confirm_cloud_send(&self, scope: &crate::owners::cloud::CloudScope, record: &PendingCloudRecord, system_fields: Option<&[u8]>) -> Result<(), StoreError> {
         let inner = self.lock();
         inner.require_cloud_scope(scope)?;
-        let tx = inner.connection.unchecked_transaction()?;
+        let tx = inner.connection.live()?.unchecked_transaction()?;
         let pending = PendingRecord { model: record.model.clone(), row_id: record.row_id.clone(), version: record.version, deleted: false };
         acknowledge(&tx, &scope.domain, &pending, system_fields)?;
         tx.commit()?;

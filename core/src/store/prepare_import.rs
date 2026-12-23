@@ -66,7 +66,7 @@ pub(crate) fn import_saved_preparations(store: &Store, preparer: &dyn Preparer) 
         crate::lock::assert_no_library_lock("Preparer::import_descriptor");
         let outcome = preparer.import_descriptor(SavedPreparation { columns, children });
         let inner = store.lock();
-        let transaction = inner.connection.unchecked_transaction()?;
+        let transaction = inner.connection.live()?.unchecked_transaction()?;
         match outcome {
             PrepareImportOutcome::Done { descriptor } => {
                 super::prepare_rows::put_prepare(&transaction, transfer_id, &descriptor)?;

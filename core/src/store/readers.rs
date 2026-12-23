@@ -10,6 +10,25 @@ impl super::Store {
         if !row.is_temp() { return Ok(row.clone()); }
         self.read(&[model], |reader| resolve_in(reader, model, row))
     }
+
+    /// Closes the readers, then the writer. A concurrent caller returns only after every connection is closed.
+    pub(crate) fn retire(&self) {
+        if let Some(readers) = &self.readers {
+            for connection in &readers.connections { crate::lock::acquire(connection).retire(); }
+        }
+        self.lock().connection.retire();
+    }
+}
+
+/// A SQLite connection until the store retires it: a later access gets `Refused`.
+pub(crate) struct Slot(Option<Connection>);
+
+impl Slot {
+    pub(super) fn new(connection: Connection) -> Self { Self(Some(connection)) }
+
+    pub(crate) fn live(&self) -> Result<&Connection, StoreError> { self.0.as_ref().ok_or(StoreError::Refused) }
+
+    fn retire(&mut self) { drop(self.0.take()); }
 }
 
 /// The id a row has in the snapshot of `reader`: a temporary id whose `create` landed gives the real one.
@@ -35,7 +54,7 @@ impl super::Store {
 }
 
 pub(super) struct Readers {
-    connections: Vec<Mutex<Connection>>,
+    connections: Vec<Mutex<Slot>>,
     idle: Mutex<Vec<usize>>,
     available: Condvar,
 }
@@ -47,7 +66,7 @@ impl Readers {
             let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
             connection.pragma_update(None, "query_only", true)?;
             connection.busy_timeout(super::ddl::LOCK_WAIT)?;
-            connections.push(Mutex::new(connection));
+            connections.push(Mutex::new(Slot::new(connection)));
         }
         let idle = Mutex::new((0..connections.len()).collect());
         Ok(Self { connections, idle, available: Condvar::new() })
@@ -68,14 +87,14 @@ impl Readers {
 
 pub(super) struct Lease<'a> {
     pool: &'a Readers,
-    connection: MutexGuard<'a, Connection>,
+    connection: MutexGuard<'a, Slot>,
     index: usize,
 }
 
 impl std::ops::Deref for Lease<'_> {
-    type Target = Connection;
+    type Target = Slot;
 
-    fn deref(&self) -> &Connection {
+    fn deref(&self) -> &Slot {
         &self.connection
     }
 }

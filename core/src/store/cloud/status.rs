@@ -68,7 +68,7 @@ impl super::super::Store {
     pub(crate) fn cloud_issues(&self, scope: &CloudScope) -> Result<Vec<CloudIssue>, StoreError> {
         let inner = self.lock();
         inner.require_cloud_scope(scope)?;
-        let mut query = inner.connection.prepare_cached("SELECT model, row_id, pending FROM cloud_record WHERE domain = ?1 AND pending IN (2, 3) ORDER BY model, row_id")?;
+        let mut query = inner.connection.live()?.prepare_cached("SELECT model, row_id, pending FROM cloud_record WHERE domain = ?1 AND pending IN (2, 3) ORDER BY model, row_id")?;
         let rows = query.query_map([&scope.domain], |row| {
             let cause = if row.get::<_, i64>(2)? == TOO_LARGE { CloudIssueCause::TooLarge } else { CloudIssueCause::Rejected };
             Ok(CloudIssue { model: row.get(0)?, row_id: row.get(1)?, cause })
@@ -83,7 +83,7 @@ impl super::super::Store {
         };
         let inner = self.lock();
         inner.require_cloud_scope(scope)?;
-        inner.connection.prepare_cached(include_str!("../sql/cloud_block_send.sql"))?
+        inner.connection.live()?.prepare_cached(include_str!("../sql/cloud_block_send.sql"))?
             .execute(params![scope.domain, record.model, record.row_id, record.version, disposition])?;
         Ok(())
     }

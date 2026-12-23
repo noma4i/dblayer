@@ -31,12 +31,12 @@ impl Store {
     pub(crate) fn erase_cloud_domain(&self, domain: &str) -> Result<BTreeSet<(String, String)>, StoreError> {
         let mut inner = self.lock();
         inner.ensure_healthy()?;
-        if crate::store::ddl::manifest_read(&inner.connection, "cloud_domain")?.as_deref() != Some(domain) { return Ok(BTreeSet::new()); }
+        if crate::store::ddl::manifest_read(inner.connection.live()?, "cloud_domain")?.as_deref() != Some(domain) { return Ok(BTreeSet::new()); }
         if inner.cloud_scope.as_ref().is_some_and(|attachment| attachment.mode == super::CloudAttachmentMode::Live) {
             return Err(StoreError::Invalid("cloud scope is active".into()));
         }
         let now_ms = inner.now_ms();
-        let transaction = inner.connection.unchecked_transaction()?;
+        let transaction = inner.connection.live()?.unchecked_transaction()?;
         super::cloud::enable(&transaction)?;
         let revision = Reader::new(&transaction, &inner.models).revision_seq()? + 1;
         let mut plan = BatchPlan::from_source(crate::schema::RowSource::Local);
@@ -77,7 +77,7 @@ impl Store {
         inner.require_cloud_scope(scope)?;
         let domain = scope.domain.as_str();
         let now_ms = inner.now_ms();
-        let transaction = inner.connection.unchecked_transaction()?;
+        let transaction = inner.connection.live()?.unchecked_transaction()?;
         let revision = Reader::new(&transaction, &inner.models).revision_seq()? + 1;
         let (plan, _) = cloud_plan(&transaction, &inner.models, domain, records, revision)?;
         if let Some(progress) = progress { super::cloud::write_progress(&transaction, domain, progress)?; }
@@ -92,7 +92,7 @@ impl Store {
             let inner = self.lock();
             inner.ensure_healthy()?;
             inner.require_cloud_scope(scope)?;
-            let transaction = inner.connection.unchecked_transaction()?;
+            let transaction = inner.connection.live()?.unchecked_transaction()?;
             let Some(entry) = super::cloud_waiting::next_ready(&transaction, &scope.domain)? else { break };
             transaction.execute("DELETE FROM cloud_waiting_ready WHERE domain = ?1 AND seq = ?2", params![scope.domain, entry.seq])?;
             let revision = Reader::new(&transaction, &inner.models).revision_seq()? + 1;
@@ -161,7 +161,7 @@ impl Store {
 }
 
 fn attempt(store: &Store, inner: &Inner, envelope: &BatchPlan, now_ms: i64) -> Result<(CommitResult, u32), StoreError> {
-    let transaction = inner.connection.unchecked_transaction()?;
+    let transaction = inner.connection.live()?.unchecked_transaction()?;
     let revision = Reader::new(&transaction, &inner.models).revision_seq()? + 1;
     apply_transaction(store, inner, transaction, envelope, now_ms, revision, true)
 }

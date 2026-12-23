@@ -9,7 +9,14 @@ use crate::runtime::ManualClock;
 use crate::schema::{ActionDeclaration, AssociationKind, AssociationSpec, Dependent, FieldSpec, ModelSpec, RootShape};
 use crate::value::ScalarKind;
 
+use super::readers::Slot;
 use super::Store;
+
+impl std::ops::Deref for Slot {
+    type Target = rusqlite::Connection;
+
+    fn deref(&self) -> &rusqlite::Connection { self.live().expect("a test reaches a retired connection") }
+}
 
 pub fn failed_restore(store: &Store) -> Vec<super::restore::RestoreFailedRow> {
     super::restore::read_failed(&store.lock().connection).unwrap()

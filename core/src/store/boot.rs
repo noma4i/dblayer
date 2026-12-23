@@ -40,10 +40,10 @@ impl Store {
         let mut rebuilt = false;
         let mut dropped = Vec::new();
 
-        verify_saved(&inner.connection)?;
-        if let Some(reason) = crate::store::ddl::recreate_reason(&inner.connection)? {
+        verify_saved(inner.connection.live()?)?;
+        if let Some(reason) = crate::store::ddl::recreate_reason(inner.connection.live()?)? {
             let fingerprints = current_fingerprints(&inner)?;
-            let transaction = inner.connection.unchecked_transaction()?;
+            let transaction = inner.connection.live()?.unchecked_transaction()?;
             let saved_prints = rusqlite::OptionalExtension::optional(transaction.query_row(include_str!("sql/open/table_exists.sql"), ["manifest"], |row| row.get::<_, i64>(0)))?.is_some();
             let mut changed = Vec::new();
             for (model, print) in &fingerprints {
@@ -70,27 +70,27 @@ impl Store {
             rebuilt = true;
             migrated_reset = Some(models.iter().filter(|spec| !spec.is_memory() && (!spec.is_local() || changed.iter().any(|model| model == spec.key.as_str()))).map(|spec| spec.key.as_str().to_string()).collect());
         } else {
-            crate::store::ddl::migrate_core(&inner.connection)?;
+            crate::store::ddl::migrate_core(inner.connection.live()?)?;
         }
 
-        super::upload_rows::normalize_upload_keys(&inner.connection)?;
+        super::upload_rows::normalize_upload_keys(inner.connection.live()?)?;
         let finished_interrupted_reset = finish_interrupted_reset(&mut inner)?;
         let fingerprints: BTreeMap<String, String> = current_fingerprints(&inner)?;
-        let verdict = if rebuilt { ManifestVerdict::Fresh } else { manifest_verify(&inner.connection, &fingerprints)? };
+        let verdict = if rebuilt { ManifestVerdict::Fresh } else { manifest_verify(inner.connection.live()?, &fingerprints)? };
         let now = inner.now_ms();
 
         let migrated = migrated_reset.is_some();
         let mut reset_models = migrated_reset.unwrap_or_default();
         if !migrated { match &verdict {
             ManifestVerdict::Fresh | ManifestVerdict::Match => {
-                create_model_tables(&inner.connection, models)?;
-                let transaction = inner.connection.unchecked_transaction()?;
+                create_model_tables(inner.connection.live()?, models)?;
+                let transaction = inner.connection.live()?.unchecked_transaction()?;
                 manifest_stamp(&transaction, &fingerprints)?;
                 transaction.commit()?;
             }
             ManifestVerdict::CacheOnly { models: changed } => {
                 let reset = models_to_reset(&inner.models, changed);
-                let transaction = inner.connection.unchecked_transaction()?;
+                let transaction = inner.connection.live()?.unchecked_transaction()?;
                 let stash = stash_local_values(&transaction, &inner.models, &reset, changed)?;
                 for model in &reset {
                     wipe_model_cache(&transaction, model, &table_name(model), true, true)?;
@@ -100,45 +100,45 @@ impl Store {
                 }
                 restore_local_values(&transaction, &stash)?;
                 transaction.commit()?;
-                create_model_tables(&inner.connection, models)?;
-                let transaction = inner.connection.unchecked_transaction()?;
+                create_model_tables(inner.connection.live()?, models)?;
+                let transaction = inner.connection.live()?.unchecked_transaction()?;
                 manifest_stamp(&transaction, &fingerprints)?;
                 transaction.commit()?;
                 reset_models = reset;
             }
         } }
 
-        super::paged_order::rank_cached_scopes(&inner.connection, &inner.models)?;
+        super::paged_order::rank_cached_scopes(inner.connection.live()?, &inner.models)?;
 
         let memory: Vec<(String, String)> =
             inner.models.iter().filter(|(_, info)| info.spec.is_memory()).map(|(key, info)| (key.clone(), info.table.clone())).collect();
         if !memory.is_empty() {
-            let transaction = inner.connection.unchecked_transaction()?;
+            let transaction = inner.connection.live()?.unchecked_transaction()?;
             for (model, table) in &memory {
                 wipe_model_cache(&transaction, model, table, false, false)?;
             }
             transaction.commit()?;
         }
 
-        let tombstone_drops = prune_tombstones(&inner.connection, now, &TombstoneRetention::DEFAULT, None)?;
-        inner.connection.execute(include_str!("sql/boot/boot_delete_stale_outcome.sql"), [now.saturating_sub(7 * 86_400_000)])?;
-        inner.connection.execute("DELETE FROM prepared_cache WHERE created_at <= ?1", [now.saturating_sub(crate::owners::write::transfer::EXPIRY_MS as i64)])?;
+        let tombstone_drops = prune_tombstones(inner.connection.live()?, now, &TombstoneRetention::DEFAULT, None)?;
+        inner.connection.live()?.execute(include_str!("sql/boot/boot_delete_stale_outcome.sql"), [now.saturating_sub(7 * 86_400_000)])?;
+        inner.connection.live()?.execute("DELETE FROM prepared_cache WHERE created_at <= ?1", [now.saturating_sub(crate::owners::write::transfer::EXPIRY_MS as i64)])?;
         let families: Vec<(String, String)> = inner.models.iter().flat_map(|(model, info)| {
             info.spec.relations.iter().filter(|relation| relation.refresh_on_foreground).map(|relation| (model.clone(), relation.name.clone()))
         }).collect();
         if !families.is_empty() {
-            let transaction = inner.connection.unchecked_transaction()?;
+            let transaction = inner.connection.live()?.unchecked_transaction()?;
             let since = super::windows::max_sequence(&transaction)? + 1;
             super::windows::mark_families(&transaction, &families, since)?;
             transaction.commit()?;
         }
-        let database: String = inner.connection.query_row(include_str!("sql/boot/boot_select_pragma_database_list.sql"), [], |row| row.get(0))?;
-        let files: std::collections::HashSet<String> = inner.connection.prepare(include_str!("sql/boot/boot_select_file.sql"))?.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
-        let prepared_files: std::collections::HashSet<String> = inner.connection.prepare("SELECT file FROM prepared_cache")?.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
-        let mut transfer_holders: std::collections::HashSet<String> = inner.connection.prepare(include_str!("sql/boot/boot_select_sync_upload.sql"))?.query_map([], |row| row.get::<_, i64>(0).map(|id| id.to_string()))?.collect::<rusqlite::Result<_>>()?;
-        let failed = super::restore::read_failed(&inner.connection)?;
+        let database: String = inner.connection.live()?.query_row(include_str!("sql/boot/boot_select_pragma_database_list.sql"), [], |row| row.get(0))?;
+        let files: std::collections::HashSet<String> = inner.connection.live()?.prepare(include_str!("sql/boot/boot_select_file.sql"))?.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
+        let prepared_files: std::collections::HashSet<String> = inner.connection.live()?.prepare("SELECT file FROM prepared_cache")?.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
+        let mut transfer_holders: std::collections::HashSet<String> = inner.connection.live()?.prepare(include_str!("sql/boot/boot_select_sync_upload.sql"))?.query_map([], |row| row.get::<_, i64>(0).map(|id| id.to_string()))?.collect::<rusqlite::Result<_>>()?;
+        let failed = super::restore::read_failed(inner.connection.live()?)?;
         transfer_holders.extend(failed.iter().filter_map(|row| row.transfer_id().map(|id| id.to_string())));
-        self.overlays.reset(super::rows::read_revision(&inner.connection)?);
+        self.overlays.reset(super::rows::read_revision(inner.connection.live()?)?);
         drop(inner);
         drop(reading_models);
         if !database.is_empty() {

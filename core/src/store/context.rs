@@ -190,21 +190,21 @@ impl Store {
 fn recover_operations(store: &Store, models: &[ModelSpec], restore_rows: bool) -> Result<(), StoreError> {
     let (rebuilt, parents) = {
         let inner = store.lock();
-        let operations = open_operations(&inner.connection)?;
+        let operations = open_operations(inner.connection.live()?)?;
         let known: HashSet<String> = models.iter().map(|spec| spec.key.as_str().to_string()).collect();
         let queue = OutboxQueue::new(operations.clone());
         let mut temp_rows: HashSet<RowRef> = HashSet::new();
         let mut open_row_ids: HashSet<RowRef> = HashSet::new();
         for spec in models {
             let table = table_name(spec.key.as_str());
-            let mut statement = inner.connection.prepare(&format!(include_str!("sql/context/recover_operations.sql"), flag = crate::identity::permanent_row_flag("id"), table = table))?;
+            let mut statement = inner.connection.live()?.prepare(&format!(include_str!("sql/context/recover_operations.sql"), flag = crate::identity::permanent_row_flag("id"), table = table))?;
             let ids = statement.query_map([], |row| row.get::<_, String>(0))?;
             for id in ids {
                 temp_rows.insert(RowRef::new(spec.key.clone(), crate::store::operation::stored_row_id(&id?)?));
             }
             open_row_ids.extend(queue.open_row_ids(&spec.key).into_iter().map(|id| RowRef::new(spec.key.clone(), id)));
         }
-        let reader = Reader::new(&inner.connection, &inner.models);
+        let reader = Reader::new(inner.connection.live()?, &inner.models);
         for operation in &operations {
             for (model, id) in super::plan::Prior::created_rows(&reader, operation.id.0)? {
                 open_row_ids.insert(RowRef::new(ModelKey::new(&model), crate::store::operation::stored_row_id(&id)?));
@@ -223,9 +223,9 @@ fn recover_operations(store: &Store, models: &[ModelSpec], restore_rows: bool) -
                 orphans.insert(row.clone(), Orphan { tables, search, payload });
             }
         }
-        apply_fsck(&inner.connection, &plan, &orphans)?;
-        rebuild_sync(&inner.connection)?;
-        (if restore_rows { rebuilt_rows(&inner.connection, &plan, &operations, &known)? } else { Vec::new() }, parents)
+        apply_fsck(inner.connection.live()?, &plan, &orphans)?;
+        rebuild_sync(inner.connection.live()?)?;
+        (if restore_rows { rebuilt_rows(inner.connection.live()?, &plan, &operations, &known)? } else { Vec::new() }, parents)
     };
     let mut envelope = BatchPlan::new();
     envelope.parents = parents;

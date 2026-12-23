@@ -268,8 +268,8 @@ pub(crate) fn current_fingerprints(inner: &Inner) -> Result<BTreeMap<String, Str
 }
 
 pub(crate) fn finish_interrupted_reset(inner: &mut Inner) -> Result<bool, StoreError> {
-    let Some(mode) = pending_intent(&inner.connection)? else { return Ok(false) };
-    let transaction = inner.connection.unchecked_transaction()?;
+    let Some(mode) = pending_intent(inner.connection.live()?)? else { return Ok(false) };
+    let transaction = inner.connection.live()?.unchecked_transaction()?;
     wipe_all_cache(&transaction, true)?;
     transaction.execute_batch(include_str!("sql/reset/clear_row_alias.sql"))?;
     retire_operations(&transaction, None, None)?;
@@ -310,12 +310,12 @@ impl Store {
     pub(crate) fn saved(&self) -> Result<(u64, u64, Option<u64>, bool), StoreError> {
         let inner = self.lock();
         let read = |key: &str| -> Result<u64, StoreError> {
-            match crate::store::ddl::manifest_read(&inner.connection, key)? {
+            match crate::store::ddl::manifest_read(inner.connection.live()?, key)? {
                 None => Ok(0),
                 Some(value) => value.parse().map_err(|_| StoreError::CorruptManifest(format!("{key} = {value:?} is not a u64"))),
             }
         };
-        let session = crate::store::session_state::session(&inner.connection)?.filter(|session| session.sequence > 0);
+        let session = crate::store::session_state::session(inner.connection.live()?)?.filter(|session| session.sequence > 0);
         let identity = session.as_ref().and_then(|session| identity_of(&session.credential_digest));
         let pending_authentication = identity.is_some() && session.is_some_and(|session| session.pending_authentication);
         Ok((read(SAVED_EPOCH_KEY)?, read(SAVED_GENERATION_KEY)?, identity, pending_authentication))
@@ -324,7 +324,7 @@ impl Store {
     /// The effect `SavePublished`.
     pub(crate) fn save_published(&self, epoch: u64, generation: u64) -> Result<(), StoreError> {
         let inner = self.lock();
-        let transaction = inner.connection.unchecked_transaction()?;
+        let transaction = inner.connection.live()?.unchecked_transaction()?;
         manifest_write(&transaction, SAVED_EPOCH_KEY, &epoch.to_string())?;
         manifest_write(&transaction, SAVED_GENERATION_KEY, &generation.to_string())?;
         transaction.commit()?;
@@ -342,8 +342,8 @@ impl Store {
         inner.generation = generation;
         self.generation_now.store(generation.value(), std::sync::atomic::Ordering::SeqCst);
         let now = inner.now_ms();
-        write_intent(&inner.connection, if reset_cloud { "cloud_session_end" } else if erase_encrypted { "session_end" } else { "account" }, now)?;
-        let transaction = inner.connection.unchecked_transaction()?;
+        write_intent(inner.connection.live()?, if reset_cloud { "cloud_session_end" } else if erase_encrypted { "session_end" } else { "account" }, now)?;
+        let transaction = inner.connection.live()?.unchecked_transaction()?;
         wipe_all_cache(&transaction, false)?;
         transaction.execute_batch(include_str!("sql/reset/clear_row_alias.sql"))?;
         retire_operations(&transaction, None, None)?;

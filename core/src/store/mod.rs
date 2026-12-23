@@ -126,7 +126,7 @@ impl ModelInfo {
 }
 
 pub(crate) struct Inner {
-    pub connection: Connection,
+    pub connection: readers::Slot,
     pub cloud_scope: Option<CloudAttachment>,
     pub models: Arc<BTreeMap<String, ModelInfo>>,
     pub clock: Arc<dyn Clock>,
@@ -293,7 +293,7 @@ impl Store {
         let models = Arc::new(BTreeMap::new());
         let poison = Arc::new(Mutex::new(None));
         let inner = Inner {
-            connection,
+            connection: readers::Slot::new(connection),
             cloud_scope: None,
             models: models.clone(),
             clock,
@@ -343,14 +343,14 @@ impl Store {
     }
 
     pub(crate) fn cloud_domain(&self) -> Result<Option<String>, StoreError> {
-        Ok(ddl::manifest_read(&self.lock().connection, "cloud_domain")?)
+        Ok(ddl::manifest_read(self.lock().connection.live()?, "cloud_domain")?)
     }
 
     pub(crate) fn cloud_application_key(&self, identity: u64) -> Result<Option<String>, StoreError> {
         let inner = self.lock();
-        let session = session_state::session(&inner.connection)?;
-        let credential = ddl::manifest_read(&inner.connection, "cloud_application_credential")?;
-        let key = ddl::manifest_read(&inner.connection, "cloud_application_key")?;
+        let session = session_state::session(inner.connection.live()?)?;
+        let credential = ddl::manifest_read(inner.connection.live()?, "cloud_application_credential")?;
+        let key = ddl::manifest_read(inner.connection.live()?, "cloud_application_key")?;
         Ok(session.filter(|session| identity_of(&session.credential_digest) == Some(identity) && credential.as_deref() == Some(session.credential_digest.as_str())).and(key))
     }
 
@@ -366,7 +366,7 @@ impl Store {
                 return Err(StoreError::Invalid("stale cloud scope".into()));
             }
         }
-        let transaction = inner.connection.unchecked_transaction()?;
+        let transaction = inner.connection.live()?.unchecked_transaction()?;
         if ddl::manifest_read(&transaction, "cloud_domain")?.is_some_and(|domain| domain != scope.domain) {
             return Err(StoreError::Invalid("cloud domain requires erase".into()));
         }
@@ -475,7 +475,7 @@ impl Store {
                 return Err(StoreError::Poisoned(reason.clone()));
             }
             loop {
-                let transaction = connection.unchecked_transaction()?;
+                let transaction = connection.live()?.unchecked_transaction()?;
                 let revision = rows::read_revision(&transaction)?;
                 let Some(snapshot) = self.overlays.get(revision) else { transaction.rollback()?; continue };
                 #[cfg(test)]
@@ -489,9 +489,9 @@ impl Store {
         inner.ensure_healthy()?;
         #[cfg(test)]
         self.read_threads.lock().unwrap_or_else(|error| error.into_inner()).push(std::thread::current().id());
-        let revision = rows::read_revision(&inner.connection)?;
+        let revision = rows::read_revision(inner.connection.live()?)?;
         let snapshot = self.overlays.get(revision).ok_or_else(|| StoreError::Constraint("overlay revision is unavailable".into()))?;
-        run(&Reader::with_overlay(&inner.connection, &inner.models, &snapshot))
+        run(&Reader::with_overlay(inner.connection.live()?, &inner.models, &snapshot))
     }
 
     /// A read of the disk tables that are no model (operations, outcomes): a reader of the pool answers, the writer is never taken while the pool exists.
@@ -502,11 +502,11 @@ impl Store {
             if let Some(reason) = &*self.poison.lock().unwrap_or_else(|error| error.into_inner()) {
                 return Err(StoreError::Poisoned(reason.clone()));
             }
-            return run(&connection);
+            return run(connection.live()?);
         }
         let inner = self.lock();
         inner.ensure_healthy()?;
-        run(&inner.connection)
+        run(inner.connection.live()?)
     }
 
     pub fn revision_seq(&self) -> Result<i64, StoreError> {
