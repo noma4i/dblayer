@@ -8,6 +8,10 @@ DBLayer 7 uses its own dependency graph in Rust. The model generator identifies 
 
 For example, changing a preview author's name updates the affected cards. If the list sorts by message time, the name change leaves the order untouched. If the list sorts by author name, Rust also updates the affected positions. Neither screen needs to compare lists or run a second query.
 
+## Checking the cost of an edit
+
+In the 7.0 design, read diagnostics distinguish keys visited, rows loaded and items delivered. A screen can receive one changed item even when the database reads every key. To check a point edit, observe the initial list, change one visible title and match the update to its committed revision. Compare the work with a larger list using the same sort order. Choose a sort field other than the title for this comparison.
+
 ## An inbox with 70 conversations
 
 Subscribe to conversation keys ordered by message time. For each visible card, select the title, preview, preview author and activity. Select the unread total separately for the badge. The total covers the declared set, including conversations outside the visible page.
