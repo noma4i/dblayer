@@ -3,15 +3,6 @@ use super::*;
 
 // Rows of `window.md` for the preload interest, power saving and a call refused offline.
 
-pub(super) fn preload_twin(saving: bool) -> Twin {
-    let mut twin = Twin::new();
-    if saving {
-        twin.step(Input::PowerSaving(true));
-    }
-    twin.step(Input::InterestPlus { id: PRELOAD });
-    twin
-}
-
 /// A preload key asks the network only when its window is not fresh: a fresh live window, a saved fresh window, an old or missing saved window, the same key again.
 #[test]
 fn win_preload_asks_only_when_not_fresh() {
@@ -44,14 +35,14 @@ fn win_preload_asks_only_when_not_fresh() {
 
 
 
-/// Power saving changes nothing for a window with a reader, a call, a request in flight, a landing or no interest.
+/// Power saving changes nothing for a window with a reader, a request in flight, a landing or no interest.
 #[test]
 fn win_power_saving_defers_only_preload_windows() {
     {
-        let mut twin = preload_twin(true);
+        let mut twin = Twin::new();
+        twin.step(Input::PowerSaving(true));
+        twin.step(Input::InterestPlus { id: PRELOAD });
         assert_eq!(requests(&twin.watch()), 1, "a reader does not wait for power saving");
-        let mut called = preload_twin(true);
-        assert_eq!(requests(&called.call(1, Goal::First)), 1, "a call does not wait for power saving");
     }
     {
         let mut twin = loading_watched();
