@@ -1,6 +1,7 @@
+use std::io::{Read, Write};
 use std::sync::Arc;
 
-use crate::ffi::{Cell, Config, ConfigCode, Database, DbError, OpenDatabase, OpenOptions, OpenPorts};
+use crate::ffi::{Cell, Config, ConfigCode, Database, DbError, OpenDatabase, OpenOptions, OpenPorts, WireFile};
 use crate::schema::{FieldSpec, ModelSpec, Storage};
 use crate::test_wait::within;
 use crate::value::ScalarKind;
@@ -54,5 +55,100 @@ async fn pathless_open_refuses_a_durable_local_model() {
 
         let failures: Vec<String> = [first, closed, between].into_iter().flatten().collect();
         assert!(failures.is_empty(), "pathless refusals:\n{}", failures.join("\n"));
+    }).await;
+}
+
+struct Attached {
+    label: &'static str,
+    row: String,
+    field: &'static str,
+    bytes: Vec<u8>,
+    file: WireFile,
+}
+
+async fn owned_metadata(database: &Database, own: &Attached) -> Result<(), String> {
+    let file = database.file(database.session_epoch(), "Note".into(), own.row.clone(), own.field.into()).await.map_err(|error| format!("{}: metadata refused: {error:?}", own.label))?;
+    if file.as_ref() == Some(&own.file) { return Ok(()); }
+    Err(format!("{}: metadata missing or changed: expected {:?}, got {file:?}", own.label, own.file))
+}
+
+/// Checks metadata and resolved bytes independently and returns the path once both match.
+async fn owned_path(database: &Database, own: &Attached, all: &[Attached], earlier: Option<&str>) -> Result<String, String> {
+    let (metadata, label) = (owned_metadata(database, own).await, own.label);
+    let content: Result<String, String> = async {
+        let url = database.url(database.session_epoch(), "Note".into(), own.row.clone(), own.field.into()).await;
+        let Ok(Some(path)) = url else { return Err(format!("{label}: no URL: {url:?}")) };
+        let unreadable = |error: std::io::Error| format!("{label}: URL or backing file is dead: {path} ({error}), clean reopen resolved {earlier:?}");
+        let mut source = std::fs::File::open(&path).map_err(unreadable)?;
+        let (mut content, mut buffer) = (Vec::new(), [0_u8; 64 * 1024]);
+        while content.len() <= own.bytes.len() {
+            let read = source.read(&mut buffer).map_err(unreadable)?;
+            if read == 0 { break; }
+            content.extend_from_slice(&buffer[..read]);
+        }
+        if content == own.bytes { return Ok(path); }
+        if let Some(other) = all.iter().find(|other| other.bytes == content) {
+            return Err(format!("{label}: swapped content, {path} holds the bytes of {}", other.label));
+        }
+        let differs = content.iter().zip(&own.bytes).position(|(left, right)| left != right);
+        let found = differs.and_then(|at| content.chunks(4096).nth(at / 4096)).and_then(|block| all.iter().find_map(|other| other.bytes.chunks(4096).position(|source| source == block).map(|number| (other.label, number))));
+        Err(format!("{label}: wrong content at {path}: read {} of {} bytes, first difference {differs:?}, that 4 KiB block is (owner, block) {found:?}", content.len(), own.bytes.len()))
+    }.await;
+    let failures: Vec<String> = [metadata.err(), content.as_ref().err().cloned()].into_iter().flatten().collect();
+    if !failures.is_empty() { return Err(failures.join("; ")); }
+    content
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn device_attachments_keep_their_owner_and_bytes_across_account_reset_and_reopen() {
+    within(async {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("attachments.sqlite").to_str().unwrap().to_owned();
+        let nullable_file = |name| { let mut field = FieldSpec::file(name); field.nullable = true; field };
+        let mut model = ModelSpec::new("Note", vec![FieldSpec::scalar("id", ScalarKind::Id), nullable_file("first"), nullable_file("second")]);
+        model.storage = Storage::Local;
+        let schema = serde_json::json!({"models": [model]}).to_string();
+        let owner = OpenDatabase::new();
+        let open = || owner.open(Config { path: Some(path.clone()) }, schema.clone(), OpenOptions::default(), OpenPorts::default(), None);
+
+        let first = open().await.unwrap();
+        let mut owned = Vec::new();
+        // The cold row stays unresolved until after the reset: an earlier URL can leave a cached copy that hides lost bytes.
+        for files in [[("warm small", "first", 3000), ("warm multi-chunk", "second", 2 * 1024 * 1024 + 17)], [("cold small", "first", 3001), ("cold multi-chunk", "second", 2 * 1024 * 1024 + 19)]] {
+            let epoch = first.session_epoch();
+            let row = first.create(epoch, "Note".into(), "{}".into(), "{}".into()).await.unwrap().optimistic_value.unwrap().id;
+            for (label, field, length) in files {
+                // Every 8-byte word names its file and position, so no two 4 KiB blocks are equal.
+                let seed = owned.len() as u64 + 1;
+                let bytes: Vec<u8> = (0..length).map(|at: usize| (seed << 32 | (at / 8) as u64).to_le_bytes()[at % 8]).collect();
+                let source = directory.path().join(format!("{label}.source"));
+                std::fs::write(&source, &bytes).unwrap();
+                let file = first.attach_file(epoch, "Note".into(), row.clone(), field.into(), source.to_str().unwrap().into(), label.into(), "application/octet-stream".into()).await.unwrap();
+                std::fs::OpenOptions::new().write(true).open(&source).unwrap().write_all(&vec![0xFF; length]).unwrap();
+                std::fs::remove_file(&source).unwrap();
+                assert_eq!((file.size, file.name.as_deref(), file.mime.as_deref()), (length as u64, Some(label), Some("application/octet-stream")));
+                owned.push(Attached { label, row: row.clone(), field, bytes, file });
+            }
+        }
+        first.close_database().await.unwrap();
+
+        let clean = open().await.unwrap();
+        let (warm, cold) = owned.split_at(2);
+        for own in cold { owned_metadata(&clean, own).await.expect("cold ownership not confirmed before the reset"); }
+        let mut paths = Vec::new();
+        for own in warm { paths.push(owned_path(&clean, own, &owned, None).await.expect("warm ownership not confirmed on a clean reopen")); }
+        clean.session_reset().await.unwrap();
+        let mut failures = Vec::new();
+        for (own, path) in warm.iter().zip(&paths) {
+            failures.extend(owned_path(&clean, own, &owned, Some(path)).await.err().map(|failure| format!("live after reset: {failure}")));
+        }
+        clean.close_database().await.unwrap();
+
+        let last = open().await.unwrap();
+        for (at, own) in owned.iter().enumerate() {
+            failures.extend(owned_path(&last, own, &owned, paths.get(at).map(String::as_str)).await.err().map(|failure| format!("after reopen: {failure}")));
+        }
+        last.close_database().await.unwrap();
+        assert!(failures.is_empty(), "attachments after a credential-free session reset:\n{}", failures.join("\n"));
     }).await;
 }
