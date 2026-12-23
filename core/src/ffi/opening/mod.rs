@@ -31,7 +31,7 @@ pub struct OpenPorts {
     /// The HTTP and socket executor of the platform: the core takes the transport and the encrypted http from it.
     #[uniffi(default = None)]
     pub executor: Option<Arc<dyn Transport>>,
-    /// Android below API 34 runs the upload round in a foreground service of type `dataSync`: `Some(declared)` says whether the manifest of the app declares its permission. `None` where the platform needs no declaration.
+    /// Android API 33 runs the upload round in a foreground service of type `dataSync`: `Some(declared)` says whether the manifest of the app declares its permission. `None` where the platform needs no declaration.
     #[uniffi(default = None)]
     pub data_sync_declared: Option<bool>,
     /// The platform reader and writer of the prepare step: a source with `prepare` is refused without it.

@@ -9,7 +9,7 @@ Interrupted errors carry an optional `discardReason`. Update Swift pattern match
 1. Take the generator and the library of the same release. For Swift, update the SwiftPM package version. SwiftPM downloads `DBlayer.xcframework.zip`. Remove any hand-copied `dblayer.swift` or XCFramework. For Android, update the Maven version or use `dblayer-android.zip`. Run `dblayer-gen-macos-universal` as `dblayer-gen`. See [getting started](getting-started.md#use-a-release).
 2. Regenerate the Swift and Kotlin models. A generated `DBModel` has `rowRevision` (the revision of the store the row was read at) and `estimatedBytes` (the bytes the core estimates the row holds). Models from an older generator do not compile.
 3. On Apple platforms, remove every `import dblayerFFI`. The binary has no public C import. The generated `FfiConverter` lift and lower functions with `RustBuffer` signatures are now internal. Call the typed models instead. Test targets keep `DBlayerTesting`.
-4. On Android, pass `uploadNotification = UploadNotification(title, text, smallIcon)` to `DBlayer.open`. On Android below API 34 the manifest needs the `FOREGROUND_SERVICE_DATA_SYNC` permission, else `open` fails with `Config`. See [files](files.md#android-background-transfer).
+4. On Android, pass `uploadNotification = UploadNotification(title, text, smallIcon)` to `DBlayer.open`. On Android API 33 the manifest needs the `FOREGROUND_SERVICE_DATA_SYNC` permission, else `open` fails with `Config`. On API 23 through 32, local databases open normally. The scheduler refuses uploads. See [files](files.md#android-background-transfer).
 
 ## 2. Open and close
 
