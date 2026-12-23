@@ -41,7 +41,7 @@ object DBlayer {
         }
     }
 
-    /** Closes the database. Every request, load and subscription ends, and the call returns after the library released its resources. A call on the closed database, a second close included, gets the closed error of the core. */
+    /** Close releases SQLite handles before returning. Closing the same database again succeeds. Other calls on the closed database return Closed. */
     suspend fun close() {
         val database = this.database
         offCaller { database.closeDatabase() }
