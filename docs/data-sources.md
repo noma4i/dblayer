@@ -111,3 +111,11 @@ A screen keeps 70 distinct cards and observes their fields with Stale. All 70 ex
 Returning only the same IDs refreshes no card fields. A local observation can use the parent's updates, but it never requests the missing fields. Choose [collection demand](design-7.md) when cards beyond the first page must also stay current.
 
 For persistent selections, changing only the HTTPS port also changes the origin. A row saved for one origin remains available when you return to it. Sharing an HTTP client never shares the rows. Use a stored selection for this behavior. A direct read is transient.
+
+## Visible rows after a gap
+
+For 24 retained parents with only rows 21 through 23 on screen, bind remote demand to those three parents. Keep the other rows local. A confirmed event gap can invalidate fresh data. Network return also reloads fresh rows when the selection opts in. Retaining the first page grants no right to preload every related list.
+
+Select the parent fields, ordered member IDs and card fields together. With a matching bulk operation and enough request capacity, one exchange refreshes the three parents. Display the membership from that same selection. Removing an ID from a list removes the association. It does not delete the card.
+
+Check the second page before another event arrives. The title, member order and card values must all reflect the response. Missing evidence keeps the last usable snapshot visible. A later deletion event still applies independently.
