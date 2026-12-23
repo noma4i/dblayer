@@ -45,9 +45,11 @@ internal fun uploadMode(sdk: Int): UploadMode = if (sdk >= Build.VERSION_CODES.U
 
 internal const val DATA_SYNC_PERMISSION = "android.permission.FOREGROUND_SERVICE_DATA_SYNC"
 
-/** Below API 34 the round runs in a foreground service of type `dataSync`: the manifest of the app has to request its permission, and the core refuses `open` when it does not. `null` where the platform needs no declaration. */
+internal fun uploadsSupported(sdk: Int): Boolean = sdk >= Build.VERSION_CODES.TIRAMISU
+
+/** On API 33 the round runs in a foreground service of type `dataSync`: the manifest of the app has to request its permission, and the core refuses `open` when it does not. `null` where the platform needs no declaration. */
 internal fun dataSyncDeclared(sdk: Int, requested: () -> Collection<String>): Boolean? =
-    if (uploadMode(sdk) == UploadMode.ForegroundService) DATA_SYNC_PERMISSION in requested() else null
+    if (uploadsSupported(sdk) && uploadMode(sdk) == UploadMode.ForegroundService) DATA_SYNC_PERMISSION in requested() else null
 
 internal class Refusal(val kind: RoundRefusal, val detail: String)
 
@@ -65,6 +67,10 @@ internal object SystemUploadScheduler : UploadScheduler {
 /** The jobs of the rounds of the core: the core asks for a job, the system runs it, the core ends it. */
 internal class UploadRounds(private val context: Context, private val database: Database, private val config: UploadNotification, private val scheduler: UploadScheduler = SystemUploadScheduler) : RoundJobsSink {
     override fun scheduleJob(job: RoundJob) {
+        if (!uploadsSupported(Build.VERSION.SDK_INT)) {
+            database.roundRefused(job.requestId, job.epoch, RoundRefusal.SCHEDULER_FAILED, "uploads need Android 13 (API 33)")
+            return
+        }
         UploadNetwork.requested(job)
         val refusal = try {
             scheduler.start(context, job, UploadNotifications.build(context, config))
@@ -75,6 +81,7 @@ internal class UploadRounds(private val context: Context, private val database: 
     }
 
     override fun endJob(roundId: UInt) {
+        if (!uploadsSupported(Build.VERSION.SDK_INT)) return
         UploadNetwork.ended(roundId)
         val scheduler = context.getSystemService(JobScheduler::class.java)
         if (scheduler.getPendingJob(UploadJobService.JOB_ID)?.extras?.let(::roundJobOf)?.roundId == roundId) scheduler.cancel(UploadJobService.JOB_ID)
@@ -82,6 +89,7 @@ internal class UploadRounds(private val context: Context, private val database: 
     }
 
     override fun roundProgress(roundId: UInt, fraction: Double) {
+        if (!uploadsSupported(Build.VERSION.SDK_INT)) return
         val notification = UploadNotifications.build(context, config, fraction)
         when (uploadMode(Build.VERSION.SDK_INT)) {
             UploadMode.UserInitiatedJob -> UploadJobService.progress(roundId, notification)

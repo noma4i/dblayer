@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Open local databases and streams on Android 6 (API 23) and later.
+
+### Changed
+
+- Refuse uploads below Android 13 (API 33) with a scheduler error.
+
 ## 6.62.0 - 2026-12-23
 
 ### Added

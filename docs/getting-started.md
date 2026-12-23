@@ -2,13 +2,13 @@
 
 ## Requirements
 
-Android 13 (API 33) or newer.
+Android 6 (API 23) or newer. Android uploads need Android 13 (API 33).
 
 | Tool | Why |
 | ---- | --- |
 | Xcode (iOS 17+, tvOS 26+, macOS 14+) | Swift package and Apple builds |
 | Homebrew `rustup` with targets `aarch64-apple-ios`, `aarch64-apple-ios-sim`, `x86_64-apple-ios`, `aarch64-apple-tvos`, `aarch64-apple-tvos-sim`, `aarch64-apple-darwin`, `x86_64-apple-darwin`, `aarch64-linux-android`, `x86_64-linux-android`, `armv7-linux-androideabi`, `i686-linux-android` | Rust core for every platform |
-| Android NDK | Android libraries (linker `<triple>33-clang`) |
+| Android NDK | Android libraries (linker `<triple>23-clang`) |
 | JDK 17 and Gradle 9 | Kotlin module |
 
 ## Use a release

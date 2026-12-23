@@ -25,7 +25,7 @@ export_android_env() {
   target_args=()
   for abi in "${abis[@]}"; do
     triple="$(android_triple "$abi")"
-    clang="$ndk_bin/${triple/armv7-/armv7a-}33-clang"
+    clang="$ndk_bin/${triple/armv7-/armv7a-}23-clang"
     export "CARGO_TARGET_$(printf '%s' "$triple" | tr 'a-z-' 'A-Z_')_LINKER=$clang" "CC_${triple//-/_}=$clang" "AR_${triple//-/_}=$ndk_bin/llvm-ar"
     target_args+=(--target "$triple")
   done

@@ -12,7 +12,7 @@ Generated APIs escape language keywords while preserving JSON keys. SQLite also 
 
 ## Requirements
 
-iOS 17, tvOS 26, macOS 14, or Android 13 (API 33) or newer. tvOS runs on arm64 devices and arm64 simulators.
+iOS 17, tvOS 26, macOS 14, or Android 6 (API 23) or newer. Android uploads need Android 13 (API 33). tvOS runs on arm64 devices and arm64 simulators.
 
 On tvOS, pass a writable path in `Caches`. An intact file keeps committed local rows, and a missing file opens as a new store. The system can evict the cache, and pending local writes are then lost.
 
