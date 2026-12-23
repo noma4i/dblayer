@@ -21,6 +21,32 @@ Current state and ordered events have different delivery rules. A badge can jump
 
 The design borrows lazy evaluation from reactive_graph and batched list edits from eyeball-im. Neither runs a second graph. The choice of collection remains open. We will compare imbl's persistent vector with a contiguous vector on edits, moves and retained snapshots. The comparison includes memory after a slow screen releases its old value.
 
+## How two screens share a selection
+
+Rust runs two state machines inside Delivery. The first tracks a calculation shared by matching subscriptions. The second tracks what each screen has accepted. The app has no state machine to drive.
+
+| Event | Shared calculation | Each screen |
+| --- | --- | --- |
+| First subscription | Register interest before reading the database. | Wait for a complete value covering registration. |
+| Edit during a read | Check intervening changes against the dependencies the read discovered. Schedule another pass if needed. | Keep the last accepted value until the next one arrives. |
+| One screen falls behind | Continue serving the other screen. | Apply edits only from the accepted version. Request a complete value if history no longer covers it. |
+| One screen closes | Keep the calculation while another screen needs it. | Retire the closed subscription. A delayed notification cannot reopen it. |
+| Last screen closes | Retire the calculation and release its dependencies. | A later subscription starts with a new identity. |
+
+For example, an inbox and a detail screen can both follow the same author. Closing the detail screen leaves the inbox subscribed. If the inbox misses too many changes, Rust replaces its value without restarting the other subscriptions.
+
+### What counts as received
+
+A screen that observes current state can skip intermediate values. A notification gives it access to the latest authorized value when Rust processes the claim. Even if a second edit arrives while the notification is on its way, the screen needs no third edit to catch up.
+
+A state iterator accepts a value when the language delivers it to the iterator. If cancellation prevents that handoff, the next request gets the complete current value. Cancelling one request leaves the subscription available. Disposing of the iterator releases it. An ordered event iterator instead preserves the unaccepted event unless its history expires.
+
+### Joining during a write
+
+Suppose a write finishes before a second screen subscribes, but the first screen still displays the previous title. Rust checks the committed database revision before sharing the result. The second screen waits for a snapshot covering the completed write. An error reading an earlier snapshot cannot end that new subscription.
+
+The same rule keeps upload progress consistent with the displayed row. If the latest progress needs a newer row, Rust keeps the compatible value and schedules another read. A screen can skip intermediate progress updates without moving back to an earlier displayed value for the same attempt.
+
 ## Following a reference
 
 Consider an inbox card displaying a preview and its author. The model declaration identifies the fields the card reads. Rust binds them to specific keys when the screen subscribes.
