@@ -1,2 +1,3 @@
 version	1
 id	aliases	lane	test	state	s1	provenance
+V701	opening	core	independent_openers_cannot_bypass_process_ownership	red	One process slot across competing owners	Database lifetime

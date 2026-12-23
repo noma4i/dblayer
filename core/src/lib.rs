@@ -17,3 +17,6 @@ mod task;
 
 #[cfg(test)]
 mod test_wait;
+
+#[cfg(test)]
+mod tests;

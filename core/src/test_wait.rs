@@ -17,3 +17,13 @@ extern "C" fn arm_test_deadline() {
         std::process::abort();
     });
 }
+
+#[track_caller]
+pub(crate) fn within<T>(work: impl std::future::Future<Output = T>) -> impl std::future::Future<Output = T> {
+    let location = std::panic::Location::caller();
+    static PROCESS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    async move {
+        let _slot = tokio::time::timeout(Duration::from_secs(8), PROCESS.lock()).await.expect("test process slot occupied");
+        tokio::time::timeout(Duration::from_secs(8), work).await.unwrap_or_else(|_| panic!("deadline exceeded at {location}"))
+    }
+}
