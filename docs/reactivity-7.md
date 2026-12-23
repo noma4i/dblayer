@@ -41,7 +41,14 @@ A screen that observes current state can skip intermediate values. A notificatio
 
 A state iterator accepts a value when the language delivers it to the iterator. If cancellation prevents that handoff, the next request gets the complete current value. Cancelling one request leaves the subscription available. Disposing of the iterator releases it. An ordered event iterator instead preserves the unaccepted event unless its history expires.
 
-Cancelling the entire stream has a different effect. The reader receives one final cancellation result. After it consumes that result, cleanup cannot produce a second ending. A later request on the same iterator returns end of iteration.
+The first operation that ends a stream determines the result for its reader. Suppose a screen closes before the iterator reads that result.
+
+| What happens before the next read | First result on the original iterator |
+| --- | --- |
+| The stream is cancelled, then the reader is released. | Cancelled |
+| The reader is released, then the stream is cancelled. | Closed |
+
+After the iterator consumes that result, cleanup cannot produce a second ending. A later request on the same iterator returns end of iteration.
 
 ### Joining during a write
 
