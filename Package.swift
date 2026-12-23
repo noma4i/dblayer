@@ -4,7 +4,7 @@ import PackageDescription
 
 let package = Package(
   name: "DBlayer",
-  platforms: [.iOS(.v17), .macOS(.v14)],
+  platforms: [.iOS(.v17), .tvOS("26.0"), .macOS(.v14)],
   products: [
     .library(name: "DBlayer", targets: ["DBlayer"]),
     .library(name: "DBlayerTesting", targets: ["DBlayerTesting"])
@@ -12,8 +12,8 @@ let package = Package(
   targets: [
     .binaryTarget(
       name: "DBlayer",
-      url: "https://github.com/noma4i/dblayer/releases/download/6.61.0/DBlayer.xcframework.zip",
-      checksum: "f851081d995233986f68faa853fb1cc1656cfe0e14de1add84092caae07903df"
+      url: "https://github.com/noma4i/dblayer/releases/download/6.62.0/DBlayer.xcframework.zip",
+      checksum: "7048ba420f1d2b5cc0a9a96049c080e8695e391082ffc8c3c4b4795691d56510"
     ),
     .target(
       name: "DBlayerTesting",
