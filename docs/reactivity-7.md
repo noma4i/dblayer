@@ -10,7 +10,25 @@ For example, changing a preview author's name updates the affected cards. If the
 
 ## Checking the cost of an edit
 
-In the 7.0 design, read diagnostics distinguish keys visited, rows loaded and items delivered. A screen can receive one changed item even when the database reads every key. To check a point edit, observe the initial list, change one visible title and match the update to its committed revision. Compare the work with a larger list using the same sort order. Choose a sort field other than the title for this comparison.
+A screen can receive one changed item even when the database reads every key. The 7.0 design lets you check both the visible result and the cost of producing it.
+
+1. Subscribe to read diagnostics and wait for Ready. Open a fresh local list ordered by a unique indexed integer rank.
+2. Select the key, rank and a 32-byte title. Wait for the screen to accept the initial list. Check that the initial read counted its keys and decoded titles.
+3. Replace the first title with another 32-byte value. Keep all ranks unchanged.
+4. Follow the operation token to its committed revision and calculation. Match the screen's observation, revision and publication ordinal to the accepted value.
+5. Check that the only offer went to this screen. Collect WorkComplete for its cause and Settled for the operation. Include discarded attempts. Count each physical work token once.
+6. Measure one indexed read of the edited item separately. Then verify the new title and the complete key order outside that measurement.
+7. Repeat independently for the middle and last items. Compare lists of 1,000, 10,000 and 100,000 rows.
+
+| Observation | Interpretation |
+| --- | --- |
+| One item changed, but all keys came back from SQLite | The database enumerated the list. |
+| SQLite returned one key, but Rust compared every item | The list scan moved into memory. |
+| Reading the last card visits every preceding key | Indexed access still scales with list length. |
+| Two screens accepted the same calculation | Count the calculation once. Check each screen's acceptance separately. |
+| The diagnostic stream lost records | The visible result can still be correct. The cost remains unknown. |
+
+The calculation can finish before a slow screen accepts its value. An accepted value can also arrive before the last work record. Require both signals. Missing links or unverified counters leave the cost unknown. Releasing a screen never requires draining diagnostics.
 
 ## An inbox with 70 conversations
 
