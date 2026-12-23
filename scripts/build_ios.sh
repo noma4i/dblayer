@@ -4,7 +4,7 @@ set -euo pipefail
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 bridge="$root/swift"
 build="$root/target/ios-build"
-targets=(aarch64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-darwin x86_64-apple-ios)
+targets=(aarch64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-darwin x86_64-apple-ios aarch64-apple-tvos aarch64-apple-tvos-sim)
 [ "$#" -le 1 ] || { echo "usage: build_ios.sh [--check | --device | --ios]" >&2; exit 2; }
 case "${1:-}" in
   --check) targets=(aarch64-apple-darwin aarch64-apple-ios-sim) ;;
@@ -23,6 +23,7 @@ export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu)}" RUST_TEST_THREADS="${RUST_TEST_THREADS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu)}"
 export IPHONEOS_DEPLOYMENT_TARGET=17.0
 export MACOSX_DEPLOYMENT_TARGET=14.0
+export TVOS_DEPLOYMENT_TARGET=26.0
 
 stamp="$build/SOURCE_HASH"
 outputs=("$bridge/DBlayerFFI.xcframework" "$bridge/Sources/DBlayer/dblayer.swift")
@@ -75,7 +76,7 @@ if [ "$#" -eq 0 ]; then
   mkdir -p "$build/macos" "$build/simulator"
   lipo -create "$build/aarch64-apple-darwin/libdblayer.a" "$build/x86_64-apple-darwin/libdblayer.a" -output "$build/macos/libdblayer.a"
   lipo -create "$build/aarch64-apple-ios-sim/libdblayer.a" "$build/x86_64-apple-ios/libdblayer.a" -output "$build/simulator/libdblayer.a"
-  libraries=("$build/macos/libdblayer.a" "$build/aarch64-apple-ios/libdblayer.a" "$build/simulator/libdblayer.a")
+  libraries=("$build/macos/libdblayer.a" "$build/aarch64-apple-ios/libdblayer.a" "$build/simulator/libdblayer.a" "$build/aarch64-apple-tvos/libdblayer.a" "$build/aarch64-apple-tvos-sim/libdblayer.a")
 else
   libraries=()
   for target in "${targets[@]}"; do libraries+=("$build/$target/libdblayer.a"); done

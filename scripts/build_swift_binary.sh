@@ -76,6 +76,12 @@ build_slice() {
     ios-arm64-simulator | ios-arm64_x86_64-simulator)
       sdk=iphonesimulator os=ios suffix=-simulator minimum=17.0 versioned=0
       supported=iPhoneSimulator minimum_key=MinimumOSVersion ;;
+    tvos-arm64)
+      sdk=appletvos os=tvos suffix='' minimum=26.0 versioned=0
+      supported=AppleTVOS minimum_key=MinimumOSVersion ;;
+    tvos-arm64-simulator)
+      sdk=appletvsimulator os=tvos suffix=-simulator minimum=26.0 versioned=0
+      supported=AppleTVSimulator minimum_key=MinimumOSVersion ;;
     *) fail "unknown slice $input" ;;
   esac
   local header="$input/Headers/dblayerFFI.h" library="$input/libdblayer.a"
