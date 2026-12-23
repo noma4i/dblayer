@@ -188,7 +188,7 @@ impl TestClock {
 }
 
 #[derive(Clone, uniffi::Object)]
-pub struct Database { pub(super) me: std::sync::Weak<Database>, pub(super) order: Arc<crate::runtime::CallOrder>, pub(super) place: Option<Arc<crate::runtime::Place>>, pub(super) lease: Arc<OnceLock<Arc<OpenLease>>>, pub(crate) life: Arc<crate::owners::life::Life>, pub(super) db: Arc<Store>, pub(super) remote: bool, pub(super) reads: crate::owners::read::ReadOperations, pub(super) returns: Arc<HashMap<String, crate::schema::OperationSpec>>, pub(super) uploads: Option<UploadOperations>, pub(super) preparer: Arc<OnceLock<Arc<dyn super::Preparer>>>, pub(super) partial_operations: Arc<std::sync::atomic::AtomicBool>, pub(super) jobs: Arc<super::upload_rounds::RoundJobsSlot>, pub(super) upload_config: crate::owners::write::upload::UploadConfig, pub(super) entities: Arc<super::entity_projection::EntityIndex>, wires: Arc<HashMap<String, Arc<WireModel>>> }
+pub struct Database { pub(super) me: std::sync::Weak<Database>, pub(super) order: Arc<crate::runtime::CallOrder>, pub(super) place: Option<Arc<crate::runtime::Place>>, pub(super) lease: Arc<OnceLock<Arc<OpenLease>>>, pub(crate) life: Arc<crate::owners::life::Life>, pub(super) db: Arc<Store>, pub(super) remote: bool, pub(super) reads: crate::owners::read::ReadOperations, pub(super) returns: Arc<HashMap<String, crate::schema::OperationSpec>>, pub(super) uploads: Option<UploadOperations>, pub(super) preparer: Arc<OnceLock<Arc<dyn super::Preparer>>>, pub(super) partial_operations: Arc<std::sync::atomic::AtomicBool>, pub(super) jobs: Arc<super::upload_rounds::RoundJobsSlot>, pub(super) upload_config: crate::owners::write::upload::UploadConfig, pub(super) entities: Arc<super::entity_projection::EntityIndex>, wires: Arc<HashMap<String, Arc<WireModel>>>, decode_issues: Arc<arc_swap::ArcSwapOption<Arc<dyn super::DecodeIssueSink>>> }
 
 pub(super) struct Wiring {
     pub transport: Option<Arc<dyn core::Upstream>>,
@@ -208,8 +208,8 @@ impl Database {
     #[cfg(test)]
     pub(crate) fn store_revision(&self) -> Result<i64, crate::store::StoreError> { self.db.revision_seq() }
 
-    fn start(config: Config, models_json: String, (transport, endpoint): (Option<Arc<dyn Transport>>, Option<String>), (clock, preparer): (Arc<dyn Clock>, Option<Arc<dyn super::Preparer>>), cloud: Option<super::CloudConfig>) -> Result<Arc<Self>, DbError> {
-        Self::start_prepared(config, models_json, (clock, preparer), cloud, |db, clock| {
+    fn start(config: Config, models_json: String, (transport, endpoint): (Option<Arc<dyn Transport>>, Option<String>), (clock, preparer, decode_issues): (Arc<dyn Clock>, Option<Arc<dyn super::Preparer>>, Option<Arc<dyn super::DecodeIssueSink>>), cloud: Option<super::CloudConfig>) -> Result<Arc<Self>, DbError> {
+        Self::start_prepared(config, models_json, (clock, preparer, decode_issues), cloud, |db, clock| {
             #[cfg(test)]
             if transport.is_some() { super::tests::signed_session_tests::signed_session(db); }
             let _ = db;
@@ -224,14 +224,14 @@ impl Database {
         clock: Arc<dyn Clock>,
         wire: impl FnOnce(&Arc<Store>, &Arc<dyn Clock>) -> Result<Wiring, DbError>,
     ) -> Result<Arc<Self>, DbError> {
-        Self::start_prepared(config, models_json, (clock, None), None, wire)
+        Self::start_prepared(config, models_json, (clock, None, None), None, wire)
     }
 
     /// The saved prepare settings are imported before the owners restore the transfers.
     fn start_prepared(
         config: Config,
         models_json: String,
-        (clock, preparer): (Arc<dyn Clock>, Option<Arc<dyn super::Preparer>>),
+        (clock, preparer, decode_issues): (Arc<dyn Clock>, Option<Arc<dyn super::Preparer>>, Option<Arc<dyn super::DecodeIssueSink>>),
         cloud: Option<super::CloudConfig>,
         wire: impl FnOnce(&Arc<Store>, &Arc<dyn Clock>) -> Result<Wiring, DbError>,
     ) -> Result<Arc<Self>, DbError> {
@@ -240,6 +240,9 @@ impl Database {
         let uploads = upload_steps_of(&models)?;
         let keys: Vec<String> = models.iter().map(|model| model.key.to_string()).collect();
         let db = Arc::new(Store::open_models(config.path.as_deref().map(Path::new), models, clock.clone())?);
+        // Installed before the owners start: they may decode at once.
+        let decode_issues = decode_issues.map(Arc::new);
+        if let Some(sink) = &decode_issues { db.set_decode_issues(Arc::downgrade(&**sink)); }
         if let Some(preparer) = &preparer { crate::store::import_saved_preparations(&db, preparer.as_ref())?; }
         let Wiring { transport, encrypted, cable, seal } = wire(&db, &clock)?;
         let reads = crate::owners::read::ReadOperations::default();
@@ -249,7 +252,7 @@ impl Database {
         let life = Self::build_life(&db, transport.clone(), encrypted.as_ref(), cable, seal, reads.clone(), (uploads.clone(), jobs.clone(), preparer.clone()), &upload_config, (cloud, returns.clone()))?;
         let remote = transport.is_some();
         let wires = keys.into_iter().map(|key| db.spec(&key).map(|spec| (key, Arc::new(WireModel::of(spec)))).map_err(DbError::from)).collect::<Result<_, _>>()?;
-        Ok(Arc::new_cyclic(|me| Self { me: me.clone(), order: Arc::default(), place: None, lease: Arc::new(OnceLock::new()), life, db, remote, reads, returns, uploads, preparer, partial_operations: Default::default(), jobs, upload_config, entities: Default::default(), wires: Arc::new(wires) }))
+        Ok(Arc::new_cyclic(|me| Self { me: me.clone(), order: Arc::default(), place: None, lease: Arc::new(OnceLock::new()), life, db, remote, reads, returns, uploads, preparer, partial_operations: Default::default(), jobs, upload_config, entities: Default::default(), wires: Arc::new(wires), decode_issues: Arc::new(arc_swap::ArcSwapOption::new(decode_issues)) }))
     }
 
     pub async fn open(config: Config, models_json: String, ports: super::OpenPorts) -> Result<Arc<Self>, DbError> {
@@ -261,7 +264,7 @@ impl Database {
     }
 
     async fn open_at(config: Config, models_json: String, ports: super::OpenPorts, (clock, times): (Arc<dyn Clock>, Arc<crate::transport::OriginTimes>)) -> Result<Arc<Self>, DbError> {
-        let super::OpenPorts { transport, encrypted, credentials, http, endpoint, preparer, partial_operations, cloud, .. } = ports;
+        let super::OpenPorts { transport, encrypted, credentials, http, endpoint, preparer, partial_operations, cloud, decode_issues, .. } = ports;
         let database = blocking(move || {
             let database = match encrypted {
                 Some(encrypted) => {
@@ -269,7 +272,7 @@ impl Database {
                     let http = http.ok_or_else(|| DbError::Invalid { detail: "encrypted requires http".into() })?;
                     let transport = transport.ok_or_else(|| DbError::Invalid { detail: "encrypted requires transport".into() })?;
                     let _entered = executor()?.enter();
-                    Self::start_prepared(config, models_json, (clock, preparer.clone()), cloud, |db, clock| {
+                    Self::start_prepared(config, models_json, (clock, preparer.clone(), decode_issues), cloud, |db, clock| {
                         super::encrypted::wire(db, (clock, &times), encrypted, http, credentials, transport)
                     })?
                 }
@@ -277,7 +280,7 @@ impl Database {
                     if credentials.is_some() || http.is_some() {
                         return Err(DbError::Invalid { detail: "credentials and http require encrypted".into() });
                     }
-                    Self::start(config, models_json, (transport, endpoint), (clock, preparer.clone()), cloud)?
+                    Self::start(config, models_json, (transport, endpoint), (clock, preparer.clone(), decode_issues), cloud)?
                 }
             };
             database.partial_operations.store(partial_operations, std::sync::atomic::Ordering::SeqCst);
@@ -511,6 +514,8 @@ impl Database {
         let store = this_db.db.clone();
         let ended = blocking(move || { life.shutdown(); store.files().remove_scratch(); store.retire(); Ok(()) }).await;
         crate::runtime::release_holds();
+        // The owners are stopped: the sink of the platform is let go here, under no lock.
+        drop(this_db.decode_issues.swap(None));
         if let Some(lease) = this_db.lease.get() { lease.release(); }
         answered.and(ended)
     }).await? }

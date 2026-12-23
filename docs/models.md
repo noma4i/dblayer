@@ -52,6 +52,7 @@ Generated Kotlin models carry Compose `@Immutable`, so applications need no stab
 | `parse: :json`        | a `:json` input is JSON text, the core stores the parsed value                                                           |
 | `merge: rule`         | what a server row may replace, see [Merge rules](#merge-rules)                                                           |
 | `local: true`         | written only by the app, see [Local fields](#local-fields)                                                               |
+| `on_invalid: :drop`   | leave out unreadable elements of an object list, see [Nested objects and lists](#nested-objects-and-lists)               |
 | `derived: true`       | computed from child rows by `sets:`, see [Associations](#associations)                                                   |
 
 An absent path key leaves the stored field unchanged. A nullable field with a default keeps an explicit null after a reopen.
@@ -114,6 +115,20 @@ A block generates a Swift `Codable` struct and a Kotlin serializable data class 
 Decoding is the same on both platforms. An unknown key is ignored. An absent nullable or optional field is `nil`, an absent field with a default takes it, and a null required field with a default takes it too. A null nullable field is `nil` even with a default. An absent or null required field without a default, and a wrong type, are decoding errors. An ID accepts a string or a signed 64-bit integer. A nested enum takes `unknown` for an undeclared value.
 
 `from:` reads a response path at every depth. The core reads the path once and stores the value under the key `user.id`. A write checks nested values against the declared type: an unknown key gives an unknown-field error with the path (`media.id`, `replies[1].body`), a wrong type an invalid-value error. A `:json` field accepts any value.
+
+Decoding is strict by default: one unreadable element of a list refuses the row. Declare `on_invalid: :drop` on a list of objects to leave that element out and keep the row:
+
+```ruby
+model Board do
+  attribute :cards, [BoardCard], on_invalid: :drop do
+    attribute :body, :string
+  end
+end
+```
+
+The other elements keep their order, and the load succeeds. The option applies to data from the server, on a list in a server model or in a nested object. It is refused on a scalar list, a single object, a union list, a `local: true` attribute, a `storage: :local` model, `ephemeral` and `edge` fields. A value that is not a list, and a local write, are still errors.
+
+To hear of each element left out, pass `decodeIssues` at open, see [Decode issues](../README.md#decode-issues).
 
 ### Merge rules
 

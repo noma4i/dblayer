@@ -234,6 +234,32 @@ Omit the endpoint and transport too for a local database. See [server sync](docs
 
 See [docs/live-data.md](docs/live-data.md) for UIKit, view models, single records, loading state and diffs.
 
+### Decode issues
+
+A list declared with [`on_invalid: :drop`](docs/models.md#nested-objects-and-lists) leaves out an element it cannot read. Pass the optional `decodeIssues` at open to hear of it:
+
+```swift
+final class DecodeReports: DecodeIssueSink {
+  func report(model: String, list: String, index: UInt64, field: String, source: String) {
+    print(model, list, index, field, source)
+  }
+}
+
+try await DB.open(modelsJSON: modelsJSON, uploadTaskTitle: "Uploading", decodeIssues: DecodeReports())
+```
+
+```kotlin
+class DecodeReports : DecodeIssueSink {
+    override fun report(model: String, list: String, index: ULong, field: String, source: String) {
+        println("$model $list $index $field $source")
+    }
+}
+
+DBlayer.open(context, modelsJson = modelsJson, uploadNotification = notification, decodeIssues = DecodeReports())
+```
+
+`list` is the path of schema names to the list, such as `box.cards`. `field` names the unreadable member of the element. `index` is the zero-based position in the list as the server sent it. `source` is `server`. A report holds no values and no row ids. What the app does with a report is its own choice.
+
 ## Repository layout
 
 | Path        | Contents                                             |

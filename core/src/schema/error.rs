@@ -32,6 +32,8 @@ pub enum DeclarationError {
     DuplicateField(String),
     #[error("field {0} parses JSON only as raw with an object or null default")]
     InvalidJsonParse(String),
+    #[error("field {0} drops invalid elements only as a typed object array")]
+    DropInvalidNotTypedArray(String),
     #[error("edge field {0} cannot parse JSON")]
     JsonParseEdge(String),
     #[error("indexed field {0} is not a scalar or enum")]

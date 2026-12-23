@@ -145,6 +145,8 @@ fn connection_items(value: &Value) -> Vec<&Value> {
 
 pub(crate) fn normalize_node(db: &Store, model: &str, node: &Map<String, Value>, related: &mut Related) -> Result<Option<Map<String, Value>>, CodecError> {
     let input = nested_input(db, model, node, related)?;
-    let patch = db.spec(model).map_err(|_| CodecError::UnknownModel(model.to_string()))?.decode_server(&input).map_err(CodecError::Malformed)?;
+    let mut issues = Vec::new();
+    let patch = db.spec(model).map_err(|_| CodecError::UnknownModel(model.to_string()))?.decode_server(&input, &mut issues).map_err(CodecError::Malformed)?;
+    db.report_decode_issues(issues);
     Ok(patch.get("id").and_then(read_id).is_some().then_some(patch))
 }

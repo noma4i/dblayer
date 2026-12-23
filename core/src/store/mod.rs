@@ -264,6 +264,8 @@ pub struct Store {
     pub(crate) late_reads: Arc<late_reads::LateReads>,
     hook: OnceLock<StoreHook>,
     commit_log: OnceLock<CommitLog>,
+    /// Weak: the `Database` owns the sink of the platform and lets it go at close.
+    decode_issues: OnceLock<std::sync::Weak<dyn crate::ffi::DecodeIssueSink>>,
     newest_operation: std::sync::atomic::AtomicI64,
     rows_read: std::sync::atomic::AtomicUsize,
     generation_now: std::sync::atomic::AtomicU64,
@@ -313,6 +315,7 @@ impl Store {
             late_reads: Default::default(),
             hook: OnceLock::new(),
             commit_log: OnceLock::new(),
+            decode_issues: OnceLock::new(),
             newest_operation: std::sync::atomic::AtomicI64::new(0),
             rows_read: std::sync::atomic::AtomicUsize::new(0),
             generation_now: std::sync::atomic::AtomicU64::new(Generation::INITIAL.value()),
@@ -398,6 +401,19 @@ impl Store {
 
     pub(crate) fn set_commit_log(&self, log: CommitLog) -> Result<(), StoreError> {
         self.commit_log.set(log).map_err(|_| StoreError::AlreadyAttached("the commit log"))
+    }
+
+    /// The first sink stays for the life of the store.
+    pub(crate) fn set_decode_issues(&self, sink: std::sync::Weak<dyn crate::ffi::DecodeIssueSink>) {
+        let _ = self.decode_issues.set(sink);
+    }
+
+    pub(crate) fn report_decode_issues(&self, issues: Vec<crate::schema::DecodeIssue>) {
+        if issues.is_empty() { return; }
+        let Some(sink) = self.decode_issues.get().and_then(std::sync::Weak::upgrade) else { return };
+        for issue in issues {
+            crate::lock::effect(|| sink.report(issue.model, issue.list, issue.index, issue.field, "server".into()));
+        }
     }
 
     pub(crate) fn announce(&self, event: StoreEvent<'_>) {

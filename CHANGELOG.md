@@ -5,6 +5,8 @@
 ### Added
 
 - Open local databases and streams on Android 6 (API 23) and later.
+- Drop unreadable object list elements with `on_invalid: :drop`.
+- Report dropped elements to an optional `decodeIssues` sink at open.
 
 ### Changed
 

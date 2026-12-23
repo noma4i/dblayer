@@ -18,6 +18,12 @@ pub struct OpenOptions {
     pub operations: Vec<OperationDefinition>,
 }
 
+/// Hears of each element a `drop_invalid` list left out: schema names, the position the server sent it at and where it came from, never a value. Called with no library lock held.
+#[uniffi::export(with_foreign)]
+pub trait DecodeIssueSink: Send + Sync {
+    fn report(&self, model: String, list: String, index: u64, field: String, source: String);
+}
+
 /// The ports of the platform an open hands to the core: the network, the encrypted session and what it stores and reports.
 #[derive(Default, uniffi::Record)]
 pub struct OpenPorts {
@@ -42,6 +48,8 @@ pub struct OpenPorts {
     pub partial_operations: bool,
     #[uniffi(default = None)]
     pub cloud: Option<CloudConfig>,
+    #[uniffi(default = None)]
+    pub decode_issues: Option<Arc<dyn DecodeIssueSink>>,
 }
 
 struct ExecutorHttp(Arc<dyn Transport>);

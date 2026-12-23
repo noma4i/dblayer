@@ -26,6 +26,8 @@ pub struct FieldSpec {
     pub kind: FieldKind,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub parse_json: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub drop_invalid: bool,
     #[serde(default)]
     pub nullable: bool,
     #[serde(default)]
@@ -62,6 +64,7 @@ impl FieldSpec {
             name: name.to_string(),
             kind,
             parse_json: false,
+            drop_invalid: false,
             nullable: false,
             optional: false,
             default: None,
@@ -212,9 +215,21 @@ impl FieldSpec {
         if self.parse_json && (self.kind != FieldKind::Raw || self.default.as_ref().is_some_and(|value| !value.is_object() && !value.is_null())) {
             return Err(DeclarationError::InvalidJsonParse(self.name.clone()));
         }
+        if self.drop_invalid && (self.kind != FieldKind::Array || self.app_type.is_none()) {
+            return Err(DeclarationError::DropInvalidNotTypedArray(self.name.clone()));
+        }
         for child in self.fields.iter().chain(&self.shared) { child.check_json_parse()?; }
         Ok(())
     }
+}
+
+/// An element left out of a `drop_invalid` list: schema names and the position the server sent it at, no values.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecodeIssue {
+    pub model: String,
+    pub list: String,
+    pub index: u64,
+    pub field: String,
 }
 
 pub(crate) fn read_path<'a>(input: &'a Map<String, Value>, path: &str) -> Option<&'a Value> {
