@@ -13,6 +13,10 @@ Choose where values live, who can see them and how updates arrive. A single data
 
 ## Start offline
 
+Give the database a file path if any model needs persistent storage. Without a path, opening a durable model fails with `Config(InvalidRequest)`. The library never silently converts saved history to temporary data. You can correct the configuration and open again with the same opener.
+
+For a temporary workspace, declare only memory models and omit the path. You can write and read local values until the database closes. Closing discards these values.
+
 A local model needs no network configuration. A unique key lets concurrent saves update the same entry. A local upsert changes only the supplied fields. A volatile entry expires independently of disk data.
 
 ```ruby
