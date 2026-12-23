@@ -35,3 +35,5 @@ A lost grant stops new sends on it. An existing attempt can still succeed. Resum
 Upgrade directly from every deployed 6.x format. Preserve the database, write log, credentials, queued work, pending requests, receipts and referenced files together. Do not clear storage on a failed open. Unknown formats, missing recovery evidence and insufficient disk space require intervention before conversion proceeds.
 
 Validate identity, order, file integrity and pending requests before allowing network work. Preserve cloud edits and deletions across a cloud reset. Never transfer them to a different account. Verify the packaged app with an interrupted upgrade and a resumed write before rollout.
+
+Changing a stored local field from text to an integer requires an explicit lossless conversion. Without it, opening returns Config(InvalidFormat). Reopen the original declaration to read the existing values. Supply a valid mapping before attempting the upgrade again.
