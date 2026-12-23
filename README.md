@@ -1,6 +1,6 @@
 # DBlayer
 
-Read the [7.0 design](docs/design-7.md), [data sources](docs/data-sources.md) and [recovery guide](docs/recovery-7.md). The usage guide below describes 6.x.
+Read the [7.0 design](docs/design-7.md), [reactive selections](docs/reactivity-7.md), [data sources](docs/data-sources.md) and [recovery guide](docs/recovery-7.md). The usage guide below describes 6.x.
 
 ActiveRecord for Swift and Kotlin. Describe models once, store normalized data in SQLite, synchronize through GraphQL and receive live updates.
 

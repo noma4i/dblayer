@@ -4,6 +4,8 @@ This guide describes the 7.0 target. Use the 6.x guide for installed releases.
 
 ## Choose the work a screen needs
 
+Use [reactive selections](reactivity-7.md) to observe a list, a single item or a related group of fields together.
+
 [Data sources](data-sources.md) explains storage, GraphQL, REST, custom adapters and batching. Rust owns the database, request order, retries and delivery. Swift and Kotlin translate values and connect OS events. Keep screen state in the view. Avoid a second queue or cache in the app.
 
 Open once. Concurrent opens fail with Invalid. Wait for restoration before using the database. Calls enter in start order on one calling path. Simultaneous callers across threads have no implied order. Use a committed result when a later action depends on it.
