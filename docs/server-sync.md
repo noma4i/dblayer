@@ -490,6 +490,9 @@ Each request has one retry owner. Core `RetryPolicy` defines the common delay ca
 | Upload transfer step or multipart part                               | Durable upload step           | 50 retries per step or part                                                       |
 | Logical subscription and shared socket reconnect                     | Each connection independently | Unlimited while needed                                                            |
 
+If Swift task cancellation wins before `DB.call` completes, the caller gets `CancellationError`.
+A sent mutation can still finish. Do not resubmit it on cancellation alone.
+
 Cancelling a Swift task or Kotlin coroutine stops the caller from waiting for `sessionCall`.
 A call that has not made its first request is withdrawn: it is never sent, also when connectivity returns or a rate limit pause ends. The credential and the next sequence stay as they were, and a sign-in withdrawn this way removes its new credential.
 After the first request the call goes on and its numbered pair stays: the same request and sequence are sent again until the server answers.

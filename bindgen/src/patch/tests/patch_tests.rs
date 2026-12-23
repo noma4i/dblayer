@@ -7,8 +7,23 @@ const BUFFER_LIFT: &str = "public func FfiConverterTypeCellEntry_lift(_ buf: Rus
 const BUFFER_LOWER: &str = "public func FfiConverterTypeCellEntry_lower(_ value: CellEntry) -> RustBuffer {\n";
 const HANDLE_PAIR: &str = "public func FfiConverterTypeCloudPort_lift(_ handle: UInt64) throws -> CloudPort {\n}\npublic func FfiConverterTypeCloudPort_lower(_ value: CloudPort) -> UInt64 {\n}\n";
 
+const CANCELLABLE: [&str; 4] = [
+    "uniffi_dblayer_fn_method_database_call(",
+    "uniffi_dblayer_fn_method_database_session_call(",
+    "uniffi_dblayer_fn_method_database_interrupted_session_answer(",
+    "uniffi_dblayer_fn_func_fetch_server_config(",
+];
+const CLOSE: &str = "uniffi_dblayer_fn_method_database_close_database(";
+const CANCEL: &str = "            cancelFunc: ffi_dblayer_rust_future_cancel_rust_buffer,\n";
+
+fn opener(symbol: &str) -> String { format!("        try  await uniffiRustCallAsync(\n                {symbol}\n") }
+
+fn poll(result: &str) -> String { format!("            pollFunc: ffi_dblayer_rust_future_poll_{result},\n") }
+
+fn wrapper(symbol: &str, result: &str) -> String { opener(symbol) + &poll(result) }
+
 fn swift_template() -> String {
-    let calls = "    uniffi_dblayer_fn_method_database_session_call(\n        pollFunc: ffi_dblayer_rust_future_poll_rust_buffer,\n    uniffi_dblayer_fn_func_fetch_server_config(\n        pollFunc: ffi_dblayer_rust_future_poll_rust_buffer,\n";
+    let calls = CANCELLABLE.map(|symbol| wrapper(symbol, "rust_buffer")).concat() + &wrapper(CLOSE, "void");
     format!("head\n{FFI_IMPORT}{BUFFER_LIFT}}}\n{BUFFER_LOWER}}}\n{HANDLE_PAIR}fileprivate func uniffiRustCallAsync<F, T>(\n    old\n// Callback handlers for an async calls.\n{calls}fatalError(\"Cancellation not supported yet\")\n{GATE_TEMPLATE}{GATE_TEMPLATE}public enum Plain {{\n}}\npublic indirect enum Tree {{\n}}\nprivate enum Hidden {{\n}}\npublic \nenum DbError: Error {{\n    case Interrupted(detail: String, discardReason: DiscardReason?\n    )\n        String(reflecting: self)\n}}\n#if compiler(>=6)\n")
 }
 
@@ -42,7 +57,10 @@ fn bridge_prop_generated_swift_gate_and_runtime_come_from_the_generator() {
     let patched = swift(&swift_template()).unwrap();
     assert_eq!(count_lines(&patched, "    gate.finish()"), 2);
     assert_eq!(count_lines(&patched, "final class RustFutureHandle: @unchecked Sendable {"), 1);
-    assert_eq!(patched.matches("cancelFunc: ffi_dblayer_rust_future_cancel_rust_buffer").count(), 2);
+    for symbol in CANCELLABLE {
+        assert_eq!(patched.matches(&(opener(symbol) + CANCEL + &poll("rust_buffer"))).count(), 1, "{symbol}");
+    }
+    assert_eq!(patched.matches(&wrapper(CLOSE, "void")).count(), 1);
     assert!(patched.contains("throw CancellationError()"));
     assert_eq!(count_lines(&patched, "@frozen public enum Plain {"), 1);
     assert_eq!(count_lines(&patched, "@frozen public indirect enum Tree {"), 1);
@@ -52,6 +70,22 @@ fn bridge_prop_generated_swift_gate_and_runtime_come_from_the_generator() {
     for (shape, drifted) in [("public enum Plain", "public final enum Plain"), ("public \nenum DbError", "enum DbError"), ("public indirect enum Tree", "public \nindirect enum Tree")] {
         let drifted = swift_template().replacen(shape, drifted, 1);
         assert!(swift(&drifted).unwrap_err().contains("the UniFFI template changed"), "{shape}");
+    }
+}
+
+#[test]
+fn bridge_prop_generated_swift_cancellation_refuses_a_missing_or_duplicated_wrapper() {
+    for (index, symbol) in CANCELLABLE.into_iter().enumerate() {
+        let other = CANCELLABLE[(index + 1) % CANCELLABLE.len()];
+        for (replacement, refusal) in [
+            (wrapper(CLOSE, "void"), format!("missing Swift wrapper for `{symbol}`")),
+            (wrapper(other, "rust_buffer"), format!("duplicate Swift wrapper for `{other}`")),
+            (opener(symbol), format!("no poll function for `{symbol}`")),
+        ] {
+            let drifted = swift_template().replacen(&wrapper(symbol, "rust_buffer"), &replacement, 1);
+            let error = swift(&drifted).unwrap_err();
+            assert!(error.starts_with(&refusal), "{error}");
+        }
     }
 }
 

@@ -82,20 +82,23 @@ fn swift_interrupted(source: &str) -> Result<String, String> {
 
 fn cancellable_calls(source: &str) -> Result<String, String> {
     let mut output = String::new();
-    let mut cancellable = false;
-    let mut cancellations = 0;
+    let symbols = ["uniffi_dblayer_fn_method_database_call(", "uniffi_dblayer_fn_method_database_session_call(", "uniffi_dblayer_fn_method_database_interrupted_session_answer(", "uniffi_dblayer_fn_func_fetch_server_config("];
+    let no_poll = |symbol: &str| format!("no poll function for `{symbol}`: the UniFFI template changed");
+    let mut matched = BTreeSet::new();
+    let mut pending = None;
     for line in source.split_inclusive('\n') {
-        if ["uniffi_dblayer_fn_method_database_session_call(", "uniffi_dblayer_fn_func_fetch_server_config("].iter().any(|call| line.contains(call)) { cancellable = true; }
+        if let Some(symbol) = pending.filter(|_| line.contains("uniffiRustCallAsync(") || line.contains("uniffi_dblayer_fn_")) { return Err(no_poll(symbol)); }
+        if let Some(symbol) = symbols.into_iter().find(|symbol| line.contains(symbol)) {
+            if !matched.insert(symbol) { return Err(format!("duplicate Swift wrapper for `{symbol}`: the UniFFI template changed")); }
+            pending = Some(symbol);
+        }
         if let Some((indent, result)) = line.split_once("pollFunc: ffi_dblayer_rust_future_poll_") {
-            if cancellable {
-                let _ = write!(output, "{indent}cancelFunc: ffi_dblayer_rust_future_cancel_{result}");
-                cancellations += 1;
-            }
-            cancellable = false;
+            if pending.take().is_some() { let _ = write!(output, "{indent}cancelFunc: ffi_dblayer_rust_future_cancel_{result}"); }
         }
         output.push_str(line);
     }
-    if cancellations != 2 { return Err("expected two cancellable encrypted Swift calls".into()); }
+    if let Some(symbol) = pending { return Err(no_poll(symbol)); }
+    if let Some(symbol) = symbols.into_iter().find(|symbol| !matched.contains(symbol)) { return Err(format!("missing Swift wrapper for `{symbol}`: the UniFFI template changed")); }
     Ok(output)
 }
 
