@@ -58,6 +58,31 @@ async fn state_iterator_stays_exhausted_after_releasing_its_cancelled_reader() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn state_iterator_refuses_a_foreign_reader_after_its_database_closed() {
+    within(async {
+        let notes = open_notes().await;
+        let (first, first_reader) = issue_reader(&notes).await;
+        let (second, second_reader) = issue_reader(&notes).await;
+
+        let foreign_live = first.pull(second_reader).await;
+        notes.database.close_database().await.unwrap();
+        let foreign_pending = first.pull(second_reader).await;
+        let first_own = (first.pull(first_reader).await, first.pull(first_reader).await);
+        let second_own = (second.pull(second_reader).await, second.pull(second_reader).await);
+        let foreign_exhausted = first.pull(second_reader).await;
+        let after_refusal = (first.pull(first_reader).await, second.pull(second_reader).await);
+
+        let refused_as_invalid = matches!(foreign_live, Some(ReadValue::Ended { cause: EndCause::Invalid { .. } }));
+        let closed_once = (Some(ReadValue::Ended { cause: EndCause::Closed }), None);
+        assert_eq!(
+            (refused_as_invalid, foreign_pending, first_own, second_own, foreign_exhausted, after_refusal),
+            (true, foreign_live.clone(), closed_once.clone(), closed_once, foreign_live, (None, None)),
+            "outcomes [live refusal is Invalid, foreign after close, first own twice, second own twice, foreign after exhaustion, both after it]"
+        );
+    }).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn state_iterator_delivers_the_first_terminal_cause_after_both_cancel_and_release() {
     within(async {
         let notes = open_notes().await;
