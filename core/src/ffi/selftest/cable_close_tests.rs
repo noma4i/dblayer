@@ -134,7 +134,6 @@ async fn direct_rate_withdraw() {
         let refused = bound(rig.database.load(epoch, "Message".into(), "thread".into(), json!({"chatId": "c1"}).to_string())).await;
         assert!(matches!(refused, Err(crate::ffi::DbError::Session { code: crate::ffi::SessionCode::RateLimited, .. })), "typed refusal: {refused:?}");
         let base = rig.world.hits();
-        let last_sequence = || rig.world.log().iter().rev().find_map(|entry| entry.sequence);
         let armed = rig.clock.armed();
         let database = rig.database.clone();
         let mut call = Box::pin(async move { database.session_call("social".into(), json!({"account": "A"}).to_string()).await });
@@ -149,11 +148,20 @@ async fn direct_rate_withdraw() {
         bound(crate::ffi::owners_drained(&rig.database)).await.unwrap();
         assert_eq!(rig.world.hits(), base, "no request during the pause");
         rig.clock.advance(30_000);
-        if let Some(live) = live { bound(live).await.unwrap().expect("the waiting caller is answered"); }
+        if let Some(live) = live {
+            let answer = bound(live).await.unwrap().expect("the waiting caller is answered");
+            assert_eq!(serde_json::from_str::<serde_json::Value>(&answer).unwrap(), json!({"sessionId": "A"}), "the answer of the waiting caller");
+        }
         rig.settle().await;
-        assert_eq!(rig.world.hits() - base, usize::from(!dropped), "dropped={dropped}: requests after the pause");
         bound(rig.database.run(epoch, "UnregisterDevice".into(), "{}".into())).await.unwrap();
-        assert_eq!(last_sequence(), Some(if dropped { 2 } else { 3 }), "dropped={dropped}: sequence of the next operation");
+        rig.settle().await;
+        let sent: Vec<_> = rig.world.log().into_iter().skip(base).map(|entry| {
+            let body: serde_json::Value = serde_json::from_str(&entry.body).unwrap();
+            (entry.operation, entry.account, entry.sequence, body["account"].clone())
+        }).collect();
+        let next = |sequence: i64| ("UnregisterDevice".to_string(), "A".to_string(), Some(sequence), serde_json::Value::Null);
+        let expected = if dropped { vec![next(2)] } else { vec![("login_link".to_string(), "A".to_string(), Some(2), json!("A")), next(3)] };
+        assert_eq!(sent, expected, "dropped={dropped}: requests after the refusal");
         rig.database.close_now();
     }
 }

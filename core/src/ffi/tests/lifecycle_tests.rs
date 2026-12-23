@@ -295,7 +295,9 @@ async fn rate_limit_unconsumed_first_sign_in_holds_the_next_sign_in() {
     within(crate::ffi::settled(&database)).await.unwrap();
     assert_eq!(server.hits(), before, "the sign-in left before the pause ended");
     server.clock.advance(1);
-    within(login).await.unwrap().unwrap();
+    let answer = within(login).await.unwrap().unwrap();
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&answer).unwrap(), json!({"sessionId":"B"}), "the answer of the requested account");
+    assert_eq!(database.session_status().unwrap().phase, crate::ffi::SessionStanding::Active);
     assert_eq!(server.hits(), before + 1, "the sign-in left once after the pause");
     within(database.close_database()).await.unwrap();
 }
