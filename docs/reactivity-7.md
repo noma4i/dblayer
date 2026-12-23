@@ -50,6 +50,8 @@ The first operation that ends a stream determines the result for its reader. Sup
 
 After the iterator consumes that result, cleanup cannot produce a second ending. A later request on the same iterator returns end of iteration.
 
+Each reader belongs to one subscription. Using another subscription's reader returns the same generic Invalid error before cancellation, while the final result is pending and after it has been read. Closing the database preserves this rule. Only the original reader can consume its final result.
+
 ### Opening the same database again
 
 Closing the database ends each live iterator with Closed. If cancellation already won, the original iterator keeps Cancelled until its first successful read of that result. You can consume the result even after reopening the same file.
