@@ -119,3 +119,17 @@ For 24 retained parents with only rows 21 through 23 on screen, bind remote dema
 Select the parent fields, ordered member IDs and card fields together. With a matching bulk operation and enough request capacity, one exchange refreshes the three parents. Display the membership from that same selection. Removing an ID from a list removes the association. It does not delete the card.
 
 Check the second page before another event arrives. The title, member order and card values must all reflect the response. Missing evidence keeps the last usable snapshot visible. A later deletion event still applies independently.
+
+## Partial results in 7.0
+
+For a public GraphQL selection, both direct and stored reads work without signing in. Use a stored selection if a later local read needs the result. A failed account request never switches to public access.
+
+Suppose you request A, B and C. GraphQL returns valid updates for A and C, with null and only `NOT_FOUND` at `["nodes", 1]`. The index starts at zero. With the default policy, B keeps its cached value and reports a failure. A and C keep their positions and commit before the call completes.
+
+An indexed `UNAUTHENTICATED` error rejects the entire exchange. None of those three updates commits. A member error such as `FORBIDDEN` affects only that position, even when the server also sent a value.
+
+A hidden record can produce `NOT_FOUND`. Delete nothing based on that code alone. The selection must establish authoritative absence. An error inside a nested field does not establish that the parent disappeared. If the server returns the wrong number of positions, DBLayer rejects the vector before changing any row.
+
+Node selections default to `absence: :retain`. Use `absence: :authoritative` only when the source guarantees that the missing item was deleted. A server that hides restricted items behind the same error cannot supply this guarantee.
+
+For 101 IDs split into groups of 100 and 1, a lost second response leaves the first 100 results intact. After retries end, the last position reports the exchange failure. Repeated IDs retain their original positions.
