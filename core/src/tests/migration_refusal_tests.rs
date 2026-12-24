@@ -412,23 +412,35 @@ async fn missing_or_empty_file_beside_recovery_material_refuses_a_fresh_database
             std::fs::write(directory.path().join(format!("control{suffix}{suffix}")), &material).unwrap();
             assert_eq!(rows(&Connection::open(&control).unwrap()), expected, "{mode}: matching original restores");
 
-            for (name, incomplete) in [("missing", None), ("emptied", Some(b""))] {
-                let folder = tempfile::tempdir().unwrap();
-                let path = folder.path().join("library.sqlite");
-                let companion = folder.path().join(format!("library.sqlite{suffix}"));
-                if let Some(bytes) = incomplete { std::fs::write(&path, bytes).unwrap() }
-                std::fs::write(&companion, &material).unwrap();
-                let before = tree(folder.path());
-                let outcome = match open(&path).await {
-                    Err(DbError::Storage { .. }) => "Storage".to_owned(),
-                    Err(error) => format!("refused as {error:?}"),
-                    Ok(database) => format!("opened, close: {:?}", database.close_database().await),
-                };
-                let kept = tree(folder.path()) == before;
-                eprintln!("{mode} {name}: {outcome}, entries kept: {kept}");
-                if outcome != "Storage" || !kept { problems.push(format!("{mode} {name}: {outcome}, entries kept: {kept}")) }
-                std::fs::rename(&companion, directory.path().join(format!("{name}{suffix}-aside"))).ok();
-                open(&path).await.unwrap().close_database().await.unwrap();
+            let shm = (mode == "WAL").then(|| std::fs::read(directory.path().join("source-wal-shm")).unwrap());
+            let companions = std::iter::once((suffix, material, true)).chain(shm.map(|bytes| ("-shm", bytes, false)));
+            for (companion_suffix, bytes, recovers) in companions {
+                assert!(!bytes.is_empty(), "{companion_suffix}");
+                let foreign = b"id,text\n1,selected by mistake\n".repeat(64);
+                let incomplete = [("missing", None), ("emptied", Some(Vec::new())), ("foreign", Some(foreign))];
+                for (name, content) in incomplete.into_iter().take(if recovers { 3 } else { 2 }) {
+                    let folder = tempfile::tempdir().unwrap();
+                    let path = folder.path().join("library.sqlite");
+                    let companion = folder.path().join(format!("library.sqlite{companion_suffix}"));
+                    if let Some(content) = content { std::fs::write(&path, content).unwrap() }
+                    std::fs::write(&companion, &bytes).unwrap();
+                    let before = tree(folder.path());
+                    let outcome = match open(&path).await {
+                        Err(DbError::Storage { .. }) => "Storage".to_owned(),
+                        Err(error) => format!("refused as {error:?}"),
+                        Ok(database) => format!("opened, close: {:?}", database.close_database().await),
+                    };
+                    let after = tree(folder.path());
+                    let changed = before.keys().chain(after.keys()).filter(|entry| before.get(*entry) != after.get(*entry))
+                        .map(|entry| entry.file_name().unwrap().to_owned()).collect::<std::collections::BTreeSet<_>>();
+                    let evidence = format!("{companion_suffix} {name}: {outcome}, changed {changed:?}");
+                    eprintln!("{evidence}");
+                    if outcome != "Storage" || !changed.is_empty() { problems.push(evidence) }
+                    if name != "foreign" {
+                        std::fs::rename(&companion, directory.path().join(format!("{name}{companion_suffix}-aside"))).ok();
+                        open(&path).await.unwrap().close_database().await.unwrap();
+                    }
+                }
             }
         }
         assert_eq!(problems, Vec::<String>::new());
