@@ -53,6 +53,9 @@ pub struct ModelSpec {
     pub relations: Vec<RelationSpec>,
     #[serde(default)]
     pub indexes: Vec<Vec<String>>,
+    /// The declared local key in declaration order, empty when the model declares none. Not an index.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unique_key: Vec<String>,
     #[serde(default)]
     pub actions: Vec<ActionDeclaration>,
     #[serde(default)]
@@ -133,6 +136,7 @@ impl ModelSpec {
             associations: Vec::new(),
             relations: Vec::new(),
             indexes: Vec::new(),
+            unique_key: Vec::new(),
             actions: Vec::new(),
             ephemeral: Vec::new(),
             storage: Storage::Disk,
