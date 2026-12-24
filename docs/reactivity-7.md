@@ -141,3 +141,10 @@ If you keep the pending read, it returns that result. If you drop the read after
 That request returns Cancelled. Once you receive Cancelled, further reads return no item.
 A second simultaneous read on that iterator returns Invalid and leaves the first read in place.
 Other subscriptions to the same selection continue receiving changes.
+
+### Dropping a read while the stream stays active
+
+Suppose a screen has revision 1. A write produces revision 2 and wakes the pending read.
+If the screen drops that read before accepting the rows, its next read receives a complete current snapshot.
+It needs no further write. Rust cannot send edits based on revision 2 until the screen has accepted that revision.
+Another screen accepting revision 2 advances only its own position.
