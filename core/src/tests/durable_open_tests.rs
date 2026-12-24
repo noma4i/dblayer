@@ -12,7 +12,7 @@ async fn refusal_failure(opened: Result<Arc<Database>, DbError>, case: &str) -> 
         Err(error) => Some(format!("{case}: expected Config(InvalidRequest), got {error:?}")),
         Ok(database) => {
             database.close_database().await.unwrap();
-            Some(format!("{case}: accepted a durable model without a disk path"))
+            Some(format!("{case}: unexpected success, expected Config(InvalidRequest)"))
         }
     }
 }
@@ -41,18 +41,29 @@ async fn pathless_open_refuses_a_durable_local_model() {
         control.close_database().await.unwrap();
         let closed = refusal_failure(open(None, local.clone()).await, "after a successful close").await;
 
-        // "%2F" keeps "/" out of the raw string: opening it can create no directory beside the process.
-        let target = directory.path().join("uri-target.sqlite");
-        let plain = target.to_str().unwrap();
-        assert!(!plain.contains(['%', '?', '#']), "the temporary directory needs more URI escaping: {plain}");
-        let uri = format!("file:{}", plain.replace('/', "%2F"));
-        // A broken symlink counts as present: opening it would create its outside target.
-        let absent = |path: &std::path::Path| matches!(std::fs::symlink_metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound);
-        let beside = || ["", "-wal", "-shm", "-journal", ".files"].into_iter().map(|suffix| format!("{uri}{suffix}")).filter(|name| !absent(std::path::Path::new(name))).collect::<Vec<_>>();
-        assert!(absent(&target) && beside().is_empty(), "unsafe to open the URI: {target:?} or {:?} already exists", beside());
-        let by_uri = refusal_failure(open(Some(uri.clone()), local.clone()).await, "absolute file URI").await;
-        let created = (!absent(&target)).then(|| "absolute file URI: created its target".to_owned());
-        let stray = (!beside().is_empty()).then(|| format!("absolute file URI: created {:?} beside the process", beside()));
+        // Entries, broken links included, that the database or its neighbours would add under this prefix.
+        let named = |folder: &std::path::Path, prefix: &str| std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).filter(|name| name.starts_with(prefix)).collect::<Vec<_>>();
+        let process = std::path::Path::new(".");
+        let mut by_uri = Vec::new();
+        for (case, models, file) in [("local model", local.clone(), "uri-target.sqlite"), ("memory-only model", schema(vec![model("Draft", Storage::Memory)]), "uri-memory.sqlite")] {
+            // "%2F" keeps "/" out of the raw string: a literal reading stays one new, unique name beside the process.
+            let target = directory.path().join(file);
+            let plain = target.to_str().unwrap();
+            assert!(!plain.contains(['%', '?', '#']), "the temporary directory needs more URI escaping: {plain}");
+            let uri = format!("file:{}", plain.replace('/', "%2F"));
+            assert!(named(directory.path(), file).is_empty() && named(process, &uri).is_empty(), "unsafe to open the URI, its names already exist: {uri}");
+            by_uri.extend(refusal_failure(open(Some(uri.clone()), models).await, &format!("{case} at an absolute file URI")).await);
+            let (created, stray) = (named(directory.path(), file), named(process, &uri));
+            // These exact names were absent before this open. Remove only them, never recursively: anything else stays.
+            for suffix in ["", "-wal", "-shm", "-journal"] {
+                let _ = std::fs::remove_file(process.join(format!("{uri}{suffix}")));
+            }
+            let files = process.join(format!("{uri}.files"));
+            let _ = std::fs::remove_dir(files.join("cache"));
+            let _ = std::fs::remove_dir(&files);
+            if !created.is_empty() { by_uri.push(format!("{case} at an absolute file URI: created {created:?} at the URI target")); }
+            if !stray.is_empty() { by_uri.push(format!("{case} at an absolute file URI: created {stray:?} beside the process")); }
+        }
 
         for name in [":memory:", "file::memory:?mode=memory"] {
             let literal = disk(name);
@@ -91,7 +102,7 @@ async fn pathless_open_refuses_a_durable_local_model() {
         let stored = stored.expect("pathless memory write is not readable");
         assert_eq!((stored.id, stored.cells), (id, vec![Cell::Text { value: "held".into() }]));
 
-        let failures: Vec<String> = [first, closed, between, remote, by_uri, created, stray].into_iter().flatten().collect();
+        let failures: Vec<String> = [first, closed, between, remote].into_iter().flatten().chain(by_uri).collect();
         assert!(failures.is_empty(), "pathless refusals:\n{}", failures.join("\n"));
     }).await;
 }
