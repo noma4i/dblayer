@@ -43,3 +43,11 @@ Compare local latency separately on Apple and Android hardware. Freeze the three
 ### Ordered GraphQL results
 
 For an ordered nodes query, each returned ID must match its request position. If two objects trade places, the read returns Invalid. The database keeps the previous rows, including unchanged neighbors, and inserts nothing from that answer. A later valid read can update the same IDs.
+
+### When one field fails
+
+An indexed resolver error can affect one item in an otherwise valid answer. For example, if a required field fails and its list item becomes null, DBLayer keeps the previous row for that item. It saves the healthy neighbors. The failed field does not establish deletion. A later successful read can replace the retained row.
+
+A failed refresh does not extend the freshness period. A new request alone cannot tell you when the last successful read committed. Failed reads also qualify for repair.
+
+A field error without a declared transient classification does not trigger an automatic retry. A bulk lookup reports the failure in its original position, including repeated occurrences. A retained row cannot stand in for a successful result.

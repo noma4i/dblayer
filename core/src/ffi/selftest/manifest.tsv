@@ -19,3 +19,4 @@ V716	dropped-wait	core	state_iterator_keeps_delivering_after_one_pending_wait_is
 V717	cancel-before-accept	core	state_iterator_withholds_an_unconsumed_update_after_its_stream_is_cancelled	red	Cancelling a stream withholds rows its pending pull has not yet returned	Delivery
 V718	nodes-order	core	swapped_ordered_nodes_are_refused_without_landing	red	Refuse an ordered nodes answer with traded objects and keep the stored rows	GraphQL
 V719	competing-pull	core	state_iterator_keeps_its_cancelled_result_from_a_competing_pull	red	Refuse a competing pull without consuming the pending cancelled result	Delivery
+V720	indexed-field-error	core	indexed_field_error_keeps_that_member_and_commits_its_neighbors	red	Commit the healthy neighbors of a member with an indexed field error and retain that member	GraphQL

@@ -62,17 +62,23 @@ impl Transport for SignedPeer {
             if let (Some(query), Some(hash)) = (query.as_str(), hash) { contract.register_document(hash, query); }
             let document = query.as_str().or_else(|| hash.and_then(|hash| contract.document(hash)));
             let generation = self.generation.load(Ordering::SeqCst);
-            let wanted = if generation == 1 { 3 } else { 4 };
+            let wanted = if generation == 2 || generation == 3 { 4 } else { 3 };
             let Some(ids) = body["variables"]["ids"].as_array().filter(|ids| ids.len() == wanted && ids.iter().all(Value::is_string)) else {
                 return self.refuse(&plain);
             };
             let mut nodes: Vec<Value> = ids.iter().map(|id| json!({"__typename":"Note","id":id,"text":format!("{}-{generation}", id.as_str().unwrap_or_default()),"rank":generation})).collect();
             // Generation 2 is the malformed one: two whole objects trade places inside a valid prefix and suffix.
             if generation == 2 { nodes.swap(1, 2); }
+            // Generation 4: the resolver of the non-null `text` of note 2 fails, which nulls that nullable list member.
+            let failed = ids.iter().position(|id| generation == 4 && *id == "2");
+            if let Some(at) = failed { nodes[at] = Value::Null; }
             let moved = (0..ids.len()).filter(|at| nodes[*at]["id"] != ids[*at]).collect();
             let signed = plain["credential"].is_string() && plain["credential"] == *self.credential.lock().unwrap();
             self.exchanges.lock().unwrap().push(Exchange { line: format!("{} {}", request.method, request.url), signed, operation: body["operationName"].clone(), document: json!(document), variables: body["variables"].clone(), generation, moved });
-            json!({"data":{"nodes":nodes}})
+            match failed {
+                Some(at) => json!({"data":{"nodes":nodes},"errors":[{"message":"text resolver failed","path":["nodes",at,"text"]}]}),
+                None => json!({"data":{"nodes":nodes}}),
+            }
         });
         answer.map_or_else(|| self.fault(&plain), |answer| RawOutcome::response(200, answer))
     }
