@@ -357,6 +357,70 @@ async fn state_iterator_redelivers_cancelled_after_its_woken_wait_is_dropped() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn state_iterator_redelivers_current_rows_after_its_woken_data_wait_is_dropped() {
+    within(async {
+        let notes = open_notes().await;
+        let kept = (notes.id.clone(), vec![Cell::Text { value: "kept".into() }]);
+        let stream = notes.database.subscribe_values(notes.database.session_epoch(), ReadRequest::List { query: notes.query.clone() });
+        let ReadClaim::Claimed { reader } = stream.claim_reader().await else { panic!("the only reader was refused") };
+        let initial = bounded("setup: initial wait", stream.pull(reader)).await;
+        let Ok(Some(ReadValue::Snapshot { revision: first, rows: held, .. })) = initial else { panic!("setup: no complete initial value: {initial:?}") };
+        assert_eq!(contents(&held), [kept.clone()]);
+
+        let mut outstanding = Box::pin(stream.pull(reader));
+        let wakes = Arc::new(Wakes::default());
+        let first_poll = poll_with(outstanding.as_mut(), &std::task::Waker::from(wakes.clone()));
+        assert!(first_poll.is_pending(), "setup: a wait with no change available completed: {first_poll:?}");
+        let competing = bounded("setup: competing wait", stream.pull(reader)).await;
+        assert!(matches!(competing, Ok(Some(ReadValue::Ended { cause: EndCause::Invalid { .. } }))), "setup: the first wait was not outstanding: {competing:?}");
+        let early = tokio::time::timeout(std::time::Duration::ZERO, wakes.0.notified()).await;
+        assert!(early.is_err(), "setup: the wait was woken before the write");
+
+        let peer = notes.database.subscribe_values(notes.database.session_epoch(), ReadRequest::List { query: notes.query.clone() });
+        let ReadClaim::Claimed { reader: peer_reader } = peer.claim_reader().await else { panic!("the only reader was refused") };
+        let peer_initial = bounded("setup: peer initial wait", peer.pull(peer_reader)).await;
+        let Ok(Some(ReadValue::Snapshot { revision: peer_revision, rows: peer_rows, .. })) = peer_initial else { panic!("setup: no complete initial peer value: {peer_initial:?}") };
+        let mut peer_wait = Box::pin(peer.pull(peer_reader));
+        let peer_wakes = Arc::new(Wakes::default());
+        let peer_poll = poll_with(peer_wait.as_mut(), &std::task::Waker::from(peer_wakes.clone()));
+
+        let added_id = notes.database.create(notes.database.session_epoch(), "Note".into(), r#"{"text":"added"}"#.into(), "{}".into()).await.unwrap().optimistic_value.unwrap().id;
+        let mut expected = vec![kept, (added_id.clone(), vec![Cell::Text { value: "added".into() }])];
+        expected.sort_by(|left, right| left.0.cmp(&right.0));
+        tokio::time::timeout(std::time::Duration::from_secs(1), wakes.0.notified()).await.expect("setup: the write did not wake the outstanding wait");
+        let peer_answer = after_wakes(peer_wait, peer_wakes, peer_poll).await;
+        assert_eq!(advance(&peer_answer, peer_revision, &peer_rows).map(|(_, rows)| contents(&rows)), Some(expected.clone()), "setup: the peer did not receive the change: {peer_answer:?}");
+        drop(outstanding);
+
+        let mut renewed = Box::pin(stream.pull(reader));
+        let renewed_wakes = Arc::new(Wakes::default());
+        let renewed_poll = poll_with(renewed.as_mut(), &std::task::Waker::from(renewed_wakes.clone()));
+        let unprompted = after_wakes(Box::pin(renewed.as_mut()), renewed_wakes.clone(), renewed_poll).await;
+        let after_second_write = if unprompted.is_err() {
+            notes.database.update(notes.database.session_epoch(), "Note".into(), added_id, r#"{"text":"changed"}"#.into(), "{}".into()).await.unwrap();
+            Some(after_wakes(renewed, renewed_wakes, std::task::Poll::Pending).await)
+        } else {
+            None
+        };
+        notes.database.close_database().await.unwrap();
+
+        let foreign_base = [Some(&unprompted), after_second_write.as_ref()].into_iter().flatten().find_map(|answer| match answer {
+            Ok(Some(ReadValue::Delta { base, .. })) if *base != first => Some(*base),
+            _ => None,
+        });
+        let full_snapshot = match &unprompted {
+            Ok(Some(ReadValue::Snapshot { revision, rows, .. })) if *revision > first => Some(contents(rows)),
+            _ => None,
+        };
+        assert_eq!(
+            (foreign_base, full_snapshot),
+            (None, Some(expected)),
+            "outcomes [delta base the caller never accepted, full snapshot without another write]; accepted revision {first}, next pull {unprompted:?}, same pull after a second write {after_second_write:?}"
+        );
+    }).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn device_reader_keeps_delivering_local_rows_after_a_session_reset() {
     within(async {
         let notes = open_notes().await;
