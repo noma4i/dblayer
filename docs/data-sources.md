@@ -138,6 +138,8 @@ Check the second page before another event arrives. The title, member order and 
 
 For a public GraphQL selection, both direct and stored reads work without signing in. Use a stored selection if a later local read needs the result. A failed account request never switches to public access.
 
+An account reset leaves a public device read in progress. Keep waiting for its original answer. A stored selection also saves that answer for local reads. Resetting the device source itself ends its outstanding reads.
+
 Suppose you request A, B and C. GraphQL returns valid updates for A and C, with null and only `NOT_FOUND` at `["nodes", 1]`. The index starts at zero. With the default policy, B keeps its cached value and reports a failure. A and C keep their positions and commit before the call completes.
 
 An indexed `UNAUTHENTICATED` error rejects the entire exchange. None of those three updates commits. A member error such as `FORBIDDEN` affects only that position, even when the server also sent a value.

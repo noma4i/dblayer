@@ -12,6 +12,10 @@ A direct call has a caller lifetime. Losing its reply does not establish that th
 
 For a numbered source, one Rust session orders all producers using that credential. It saves the pending request before sending. Restart resumes that identity. A late reply cannot release another reservation. If the cursor cannot be proven, preserve the session and report the conflict. Never guess the next number.
 
+Suppose the server accepts a write and the reply is lost. A certificate refusal on the next attempt tells you nothing about the first attempt. DBLayer keeps the original request and number reserved. Later writes using that credential wait.
+
+Elapsed time alone cannot clear a trust failure. A verified correction or explicit recovery permits another attempt with full trust checks. Recovery repeats the original request. A confirmed result lets the next write advance.
+
 Choose message protection separately from transport and authentication. Keep TLS verification enabled even without custom encryption. On older Android devices, distinguish unavailable trust roots, key access and network loss. Never disable identity checks or discard credentials to recover connectivity.
 
 ## Continue an upload
