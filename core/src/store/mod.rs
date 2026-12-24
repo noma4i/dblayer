@@ -61,7 +61,6 @@ mod open;
 mod paged_order;
 mod restore;
 mod rollback;
-pub(crate) use open::{is_unreadable, remove_database};
 pub use open::DroppedRow;
 mod readers;
 mod references;

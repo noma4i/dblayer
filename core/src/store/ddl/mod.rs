@@ -55,7 +55,6 @@ impl ColumnType {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum RecreateReason {
-    UnreadableFile,
     SchemaVersion,
     CoreFormat,
 }

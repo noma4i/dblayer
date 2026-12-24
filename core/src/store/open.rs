@@ -1,17 +1,11 @@
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use rusqlite::{Connection, ErrorCode};
+use rusqlite::Connection;
 
-use crate::store::ddl::{create_core_tables, prepare_connection, sql_ident, DdlError, CARRIED_TABLES};
-use crate::store::files::FileDirectories;
+use crate::store::ddl::{create_core_tables, prepare_connection, sql_ident, CARRIED_TABLES};
 
 use super::{Store, StoreError};
-
-pub(crate) fn is_unreadable(error: &StoreError) -> bool {
-    let (StoreError::Sqlite(error) | StoreError::Ddl(DdlError::Sqlite(error))) = error else { return false };
-    matches!(error, rusqlite::Error::SqliteFailure(failure, _) if matches!(failure.code, ErrorCode::NotADatabase | ErrorCode::DatabaseCorrupt))
-}
 
 fn probe(path: &Path, clock: std::sync::Arc<dyn crate::runtime::Clock>) -> Result<Store, StoreError> {
     let connection = Connection::open(path)?;
@@ -164,18 +158,6 @@ fn carry_rows(connection: &Connection, table: &str) -> Result<Vec<DroppedRow>, S
         }
     }
     Ok(dropped)
-}
-
-pub(crate) fn remove_database(path: &Path) -> Result<(), StoreError> {
-    for suffix in ["", "-wal", "-shm"] {
-        let mut name = path.as_os_str().to_os_string();
-        name.push(suffix);
-        match fs::remove_file(PathBuf::from(name)) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
-            _ => {}
-        }
-    }
-    Ok(FileDirectories::beside(path).remove_all()?)
 }
 
 impl Store {

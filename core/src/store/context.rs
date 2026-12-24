@@ -94,16 +94,9 @@ impl Store {
         if !faults.is_empty() {
             return Err(CoreError::Invalid(faults));
         }
-        let (mut store, unreadable) = match path {
-            Some(path) => match Store::open(path, clock.clone()) {
-                Ok(store) => (store, false),
-                Err(error) if super::is_unreadable(&error) => {
-                    super::remove_database(path)?;
-                    (Store::open(path, clock.clone())?, true)
-                }
-                Err(error) => return Err(error.into()),
-            },
-            None => (Store::open_in_memory(clock)?, false),
+        let mut store = match path {
+            Some(path) => Store::open(path, clock)?,
+            None => Store::open_in_memory(clock)?,
         };
         let boot = store.boot(&models)?;
         let changed_models = match &boot.verdict {
@@ -111,7 +104,7 @@ impl Store {
             _ => Vec::new(),
         };
         let dropped = boot.dropped.into_iter().map(|row| DroppedRecord { table: row.table, key: row.key, reason: row.reason.to_string() }).collect();
-        let opened = OpenReport { recreated: if unreadable { Some(RecreateReason::UnreadableFile) } else { boot.recreated }, changed_models, reset_models: boot.reset_models, dropped };
+        let opened = OpenReport { recreated: boot.recreated, changed_models, reset_models: boot.reset_models, dropped };
         recover_operations(&store, &models, opened.recreated.is_none())?;
         store.publish_revision(store.revision_seq()?);
         store.mark_ready();

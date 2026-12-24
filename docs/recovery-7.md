@@ -2,6 +2,12 @@
 
 Use this 7.0 design alongside [database and observation lifetimes](design-7.md).
 
+## Opening an existing file
+
+When migrating from 6.x, remove matches on `RecreateReason.UnreadableFile` and handle a storage failure at open. Regenerate both clients from the same revision.
+
+If SQLite cannot recognize the file, opening fails with Storage. Keep the original file and attachments together. Check the selected path before retrying. You can open another database with the same opener. Never remove a journal or replace a file to clear an opening error.
+
 ## Separate acceptance from confirmation
 
 Use a queued action for work that must survive process loss. The database commits typed arguments, dependencies and optimistic edits together. Save the action identity. A visible row alone cannot prove success. Read the receipt for that action. The current row can include later edits.
