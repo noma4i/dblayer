@@ -108,6 +108,8 @@ impl SignedPeer {
             self.exchanges.lock().unwrap().push(Exchange { line: format!("{} {}", request.method, request.url), signed, operation: body["operationName"].clone(), document: json!(document), variables: body["variables"].clone(), generation, moved });
             *hold = self.held.lock().unwrap().take();
             match failed {
+                // Generation 6 refuses the whole exchange: one pathless error without extensions and no data.
+                _ if generation == 6 => json!({"errors":[{"message":"node lookup refused"}]}),
                 Some(at) => json!({"data":{"nodes":nodes},"errors":[{"message":"text resolver failed","path":["nodes",at,"text"]}]}),
                 None => json!({"data":{"nodes":nodes}}),
             }

@@ -298,6 +298,40 @@ async fn delayed_nodes_reply_is_reused_for_1000_ms_from_settlement_not_dispatch(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn refused_nodes_exchange_is_reused_inside_1000_ms_and_asked_again_after_it() {
+    let keys = Peer::new();
+    within(async {
+        let (http, database, clock, _directory) = signed_database(keys).await;
+        let ask = || database.nodes(database.session_epoch(), "Note".into(), "byIds".into(), ["1", "2", "3"].map(String::from).to_vec());
+        let observe = |result: Result<Vec<WireRow>, DbError>| (result.map(notes), counts(&http));
+        let refusal = || Err::<Vec<Note>, _>(DbError::Graphql { messages: vec!["node lookup refused".into()], extensions: None });
+
+        http.generation.store(6, Ordering::SeqCst);
+        let first = observe(reply_after_500_ms(&http, &clock, ask()).await);
+        // 999 ms after the reply: inside the interval. The peer now answers validly, so a new exchange shows.
+        clock.advance(999);
+        http.generation.store(7, Ordering::SeqCst);
+        let inside = observe(ask().await);
+        // 1000 ms after the reply: the interval of the refusal is over, 1 ms after the second call.
+        clock.advance(1);
+        http.generation.store(8, Ordering::SeqCst);
+        let expired = observe(ask().await);
+        database.close_database().await.unwrap();
+
+        assert_eq!(*http.faults.lock().unwrap(), Vec::<Value>::new(), "setup: the peer received an unexpected request");
+        assert_eq!(first, (refusal(), (1, FIRST.to_vec())), "setup: (answer, (admissions, handoffs)) of the refusal released at +500 ms");
+        let sent = signed_exchanges_of_three(&http);
+        assert_eq!(sent.first().map(|sent| sent.generation), Some(6), "setup: the refused exchange is of generation 6");
+        assert_eq!(
+            (inside, expired),
+            ((refusal(), (1, FIRST.to_vec())), (Ok(["1", "2", "3"].map(|id| note(id, 8)).to_vec()), (2, WARM.to_vec()))),
+            "((answer, (admissions, handoffs)) 999 ms after the reply, the same 1000 ms after it)"
+        );
+        assert_eq!(sent, [6, 8].map(|generation| exchange(&["1", "2", "3"], generation, &[])));
+    }).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn anonymous_public_nodes_survive_offline_reopen() {
     within(async {
         let directory = tempfile::tempdir().unwrap();

@@ -70,4 +70,14 @@ A retry round covers all unresolved eligible IDs for one caller, even across mul
 
 Declare retryable HTTP statuses and server error codes on the operation. A connection reset qualifies by default. Message text cannot make a failure retryable. An access refusal takes precedence over any retry setting.
 
-Explicit requests require execution permission even when all IDs have recent results. Local observation remains available. If the last caller waiting to retry cancels, the intermediate failure stays out of the cache. Reusing a final failure gives you only that exchange's errors. A failed explicit refresh leaves one pending repair for an invalidated selection that still has an eligible observer.
+Explicit requests require execution permission even when all IDs have recent results. Local observation remains available. If the last caller waiting to retry cancels, the intermediate failure stays out of the cache. Reusing a final failure gives you only that exchange's errors. If an explicit bulk lookup takes a pending repair for an ID and fails, the eligible observer retains one repair.
+
+### When the one-second interval starts
+
+Measure from the time Rust settles each ID. Time spent waiting for the server does not consume the interval. If a request starts at 0 ms and its rows commit and settle at 500 ms, a compatible request at 1200 ms can reuse them. At 1500 ms they need a new read.
+
+A terminal GraphQL refusal also has an expiry. Suppose a lookup fails at 0 ms and the server recovers at 200 ms. An identical request at 999 ms still reports the original failure. At 1000 ms a new request can reach the recovered server. This rule applies while the caller retains access and the selection remains valid.
+
+No subscription is required between these calls. Closing and reopening the database starts a new interval history. A stored row by itself does not establish a recent explicit lookup.
+
+For example, an ID changes at 100 ms while all network slots are busy. At 200 ms a slot opens and an explicit lookup takes the pending repair. A reusable refusal at 300 ms delays repair until 1300 ms. If the ID changed again at 250 ms, the refusal cannot be reused. With no earlier deadline, repair can start at 300 ms. Releasing the observer removes its demand. A failed repair cannot trigger another repair by itself.
