@@ -48,6 +48,8 @@ For an ordered nodes query, expect one position per ID sent. A null occupies a p
 
 An indexed resolver error can affect one item in an otherwise valid answer. For example, if a required field fails and its list item becomes null, DBLayer keeps the previous row for that item. It saves the healthy neighbors. The failed field does not establish deletion. A later successful read can replace the retained row.
 
+If the server returns a null item without an error, keep the previous row and its revision. The target bulk result reports MissingValue for that position. Only a declared deletion guarantee and a matching authoritative response can remove the row. An ordinary null never signals deletion.
+
 A failed refresh does not extend the freshness period. A new request alone cannot tell you when the last successful read committed. Failed reads also qualify for repair.
 
 A field error without a declared transient classification does not trigger an automatic retry. A bulk lookup reports the failure in its original position, including repeated occurrences. A retained row cannot stand in for a successful result.

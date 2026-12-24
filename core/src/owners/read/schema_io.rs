@@ -206,8 +206,8 @@ impl WindowCodec for SchemaWindowCodec {
         let total = extracted.page_info.as_ref().and_then(|info| info.total);
         let absent = match key.kind()? {
             WindowKind::Relation { params, .. } if declared.node == Some(NodeRead::One) => params.get(crate::schema::NODE_PARAM).and_then(Value::as_str).filter(|_| absent_answer || root_value(&data, &root) == Some(&Value::Null)).map(|id| vec![id.to_string()]).unwrap_or_default(),
-            WindowKind::Nodes { ids } => root_value(&data, &root).and_then(Value::as_array).map(|items| ids.iter().zip(items).filter(|(_, item)| item.is_null()).map(|(id, _)| id.clone()).collect()).unwrap_or_default(),
-            WindowKind::Relation { .. } => Vec::new(),
+            // A null bulk member proves no deletion: no schema declaration makes its absence authoritative.
+            WindowKind::Nodes { .. } | WindowKind::Relation { .. } => Vec::new(),
         };
         let (rows, payload) = page_rows(normalized, total, absent);
         Ok(AnswerPage { page, rows, cursor, dependency_models, payload, marker: None, more })
