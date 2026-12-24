@@ -23,3 +23,4 @@ V720	indexed-field-error	core	indexed_field_error_keeps_that_member_and_commits_
 V721	nodes-member-reuse	core	successful_overlapping_nodes_reads_reuse_ids_at_999_ms_and_refetch_expired_members_at_1000_ms	red	Reuse individual IDs of overlapping successful lookups at 999 ms and re-fetch expired members at 1000 ms	GraphQL
 V722	nodes-reuse-settlement	core	delayed_nodes_reply_is_reused_for_1000_ms_from_settlement_not_dispatch	red	Count the successful lookup reuse interval from settlement of a delayed reply, not from its dispatch	GraphQL
 V723	nodes-failure-reuse	core	refused_nodes_exchange_is_reused_inside_1000_ms_and_asked_again_after_it	red	Reuse the refusal of an ordered nodes exchange inside 1000 ms and ask the server again after it	GraphQL
+V724	nodes-length	core	short_ordered_nodes_vector_is_refused_without_landing	red	Refuse an ordered nodes answer one position short or one long and keep the stored rows	GraphQL
