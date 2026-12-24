@@ -32,7 +32,9 @@ Keep test, implementation and documentation steps reviewable. Do not publish fai
 - [x] Refuse SQLite URI paths for durable storage and reopen reserved-looking literal filenames (V707, 53f4a76f3).
 - [x] Preserve unreadable non-database bytes and attachments on open failure (V726, 553b6fda6).
 - [ ] Establish ownership before changing SQLite or its neighbors. Cover unrelated databases (V728), orphan attachments (V729), journals (V734) and historical formats.
-- [ ] Reject file URIs for volatile models. Preserve attachment identity across links, direct upgrades and interrupted restores.
+- [x] Reject SQLite file URIs for volatile models before Store creation (V707, RED d1f400162, GREEN dec689016).
+- [ ] Preserve attachment identity across links, direct upgrades and interrupted restores. Prove truncated database recovery without modifying the original.
+- [ ] Compare actual databases from 77 candidate dependency versions across 21 provisional DDL groups. Check union encoding, optional cloud tables and model fingerprints separately. Reconcile the list with distributed builds.
 
 ## 2. Establish independent data paths
 
@@ -66,6 +68,7 @@ Keep test, implementation and documentation steps reviewable. Do not publish fai
 - [ ] Implement Rust subscriptions, coherent snapshots, indexed dependencies, optimistic changes, rollback, bounded delivery and terminal precedence.
 - [ ] Prove pull cancellation, competing readers, lease release and account isolation (V709-V712, V716, V717 and V719).
 - [ ] Preserve unconsumed cancellation after a wake (V730, RED 41144639f). Restore live rows after an abandoned wake (V733, RED 2840bcf97).
+- [ ] Preserve reader acquisition across abandonment. Check ordered items, temporary ID swaps and resync before accepting an offered item.
 - [ ] Implement typed persistent commands, dependency ordering, claims, receipts, uncertainty, refusal and expiry. Prove no unsafe second send (V715).
 - [ ] Preserve files, ownership and pending uploads. Cover staged sources, multipart resume, cancellation, replacement, abort debt and restart (V713).
 - [ ] Verify Cable ordering, continuity, authentication, throttling and disconnect recovery. Verify cloud conflict, reset, erase and offline replay.
