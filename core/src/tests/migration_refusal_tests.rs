@@ -67,6 +67,98 @@ async fn unmapped_local_type_change_refuses_open_and_preserves_original_row() {
     }).await;
 }
 
+async fn stored_notes(database: &crate::ffi::Database, ids: &[String]) -> Vec<(String, Vec<Cell>, i64)> {
+    let mut rows = Vec::new();
+    for id in ids {
+        let row = database.read_row(database.session_epoch(), "Note".into(), id.clone())
+            .await.unwrap().expect("a stored row is missing");
+        rows.push((row.id, row.cells, row.revision));
+    }
+    rows
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unique_key_over_duplicate_local_rows_refuses_open_and_preserves_them() {
+    within(async {
+        let directory = tempfile::tempdir().unwrap();
+        let owner = OpenDatabase::new();
+        let schema = |unique_key: &[&str]| {
+            let fields = vec![
+                FieldSpec::scalar("id", ScalarKind::Id),
+                FieldSpec::scalar("shelf", ScalarKind::Str),
+                FieldSpec::scalar("slot", ScalarKind::Int),
+                FieldSpec::scalar("text", ScalarKind::Str),
+            ];
+            let mut model = ModelSpec::new("Note", fields);
+            model.storage = Storage::Local;
+            model.unique_key = unique_key.iter().map(|name| name.to_string()).collect();
+            serde_json::json!({"models": [model]}).to_string()
+        };
+        let open = |path: &std::path::Path, models| {
+            let config = Config { path: Some(path.to_str().unwrap().to_owned()) };
+            owner.open(config, models, OpenOptions::default(), OpenPorts::default(), None)
+        };
+        let original = schema(&[]);
+        let keyed = schema(&["shelf", "slot"]);
+        let narrowed = schema(&["shelf"]);
+
+        // The sets differ only in the case of the last shelf. Repeated full tuples are not adjacent.
+        // The narrowed shelf key also repeats in neighboring rows.
+        for (name, last_shelf, collides) in [("colliding", "a", true), ("distinct", "A", false)] {
+            let path = directory.path().join(format!("{name}.sqlite"));
+            let inputs = [("a", 1, "first"), ("a", 2, "second"), ("b", 1, "third"), (last_shelf, 1, "fourth")];
+            let source = open(&path, original.clone()).await.unwrap();
+            let mut ids = Vec::new();
+            for (shelf, slot, text) in inputs {
+                let input = serde_json::json!({"shelf": shelf, "slot": slot, "text": text}).to_string();
+                let created = source.create(source.session_epoch(), "Note".into(), input, "{}".into()).await.unwrap();
+                ids.push(created.optimistic_value.unwrap().id);
+            }
+            source.close_database().await.unwrap();
+            assert_eq!(ids.iter().collect::<std::collections::BTreeSet<_>>().len(), inputs.len(), "{name}: row identities");
+
+            let reopened = open(&path, original.clone()).await.unwrap();
+            let before = stored_notes(&reopened, &ids).await;
+            reopened.close_database().await.unwrap();
+            for ((id, cells, _), (input_id, (shelf, slot, text))) in before.iter().zip(ids.iter().zip(inputs)) {
+                assert_eq!(id, input_id, "{name}: row identity");
+                assert_eq!(cells, &[Cell::Text { value: shelf.into() }, Cell::Int { value: slot }, Cell::Text { value: text.into() }], "{name}");
+            }
+
+            // A refused key leaves the previous one accepted: none for colliding rows, [shelf, slot] for distinct ones.
+            let (refused, accepted) = if collides { (&keyed, &original) } else {
+                for attempt in 1..=2 {
+                    let database = open(&path, keyed.clone()).await.expect("distinct tuples must accept the key");
+                    assert_eq!(stored_notes(&database, &ids).await, before, "{name}: keyed open {attempt}");
+                    database.close_database().await.unwrap();
+                }
+                (&narrowed, &keyed)
+            };
+            for attempt in 1..=2 {
+                match open(&path, refused.clone()).await {
+                    Err(DbError::Config { code: ConfigCode::InvalidFormat, .. }) => {}
+                    Err(error) => panic!("{name}: attempt {attempt}: expected Config(InvalidFormat), got {error:?}"),
+                    Ok(database) => {
+                        database.close_database().await.unwrap();
+                        panic!("{name}: attempt {attempt}: accepted a unique key over rows with one tuple");
+                    }
+                }
+            }
+            let recovered = open(&path, accepted.clone()).await.expect("refusal must keep the previous key usable");
+            assert_eq!(stored_notes(&recovered, &ids).await, before, "{name}: rows after refusal");
+            recovered.close_database().await.unwrap();
+            if !collides {
+                // The third field is distinct: the recovered key must still accept a replacement.
+                for attempt in 1..=2 {
+                    let database = open(&path, schema(&["text"])).await.expect("distinct text must accept the new key");
+                    assert_eq!(stored_notes(&database, &ids).await, before, "{name}: replaced open {attempt}");
+                    database.close_database().await.unwrap();
+                }
+            }
+        }
+    }).await;
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn foreign_file_refuses_open_and_preserves_bytes_and_attachments() {
