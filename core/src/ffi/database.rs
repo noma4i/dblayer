@@ -191,8 +191,11 @@ impl Database {
         wire: impl FnOnce(&Arc<Store>, &Arc<dyn Clock>) -> Result<Wiring, DbError>,
     ) -> Result<Arc<Self>, DbError> {
         let Specs { models, operations } = Specs::parse(&models_json)?;
-        // A durable model needs a filesystem path, not a name SQLite reads as volatile or as a URI: refused before a file or any work exists.
-        let unnamed = config.path.as_deref().is_none_or(|path| path.is_empty() || path == ":memory:" || path.starts_with("file:"));
+        // No schema takes a SQLite URI, and a durable model needs a path that SQLite does not read as volatile: refused before a file or any work exists.
+        if config.path.as_deref().is_some_and(|path| path.starts_with("file:")) {
+            return Err(DbError::Config { code: super::ConfigCode::InvalidRequest, detail: "the database path must be a filesystem path, not a SQLite URI".into() });
+        }
+        let unnamed = config.path.as_deref().is_none_or(|path| path.is_empty() || path == ":memory:");
         if let (true, Some(durable)) = (unnamed, models.iter().find(|model| !model.is_memory())) {
             return Err(DbError::Config { code: super::ConfigCode::InvalidRequest, detail: format!("durable model {} needs a database path", durable.key) });
         }

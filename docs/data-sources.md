@@ -35,7 +35,7 @@ end
 
 Supply a database file path if any model stores local data permanently or keeps a persistent replica. Omitting it returns Config(InvalidRequest), even if all other models use memory. Retry on the same opener with a file path. Memory-only models and direct operations without stored models can omit the path. Keep persistent files and pending uploads outside volatile models.
 
-Use a filesystem path for persistent storage. An empty string, the special name `:memory:` and SQLite `file:` URIs cannot select durable storage here. A file named `:memory:` inside a directory still denotes a literal file when you supply its full path.
+Use a filesystem path. DBLayer rejects SQLite `file:` URIs before opening a database, even for memory-only models. An empty string and the special name `:memory:` cannot select durable storage. A file named `:memory:` inside a directory still denotes a literal file when you supply its full path.
 
 ### Device attachments
 
