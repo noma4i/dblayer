@@ -39,7 +39,37 @@ async fn pathless_open_refuses_a_durable_local_model() {
         let control = open(disk("notes.sqlite"), local.clone()).await.expect("the local schema must open on disk");
         control.create(control.session_epoch(), "Note".into(), r#"{"text":"kept"}"#.into(), "{}".into()).await.unwrap();
         control.close_database().await.unwrap();
-        let closed = refusal_failure(open(None, local).await, "after a successful close").await;
+        let closed = refusal_failure(open(None, local.clone()).await, "after a successful close").await;
+
+        // "%2F" keeps "/" out of the raw string: opening it can create no directory beside the process.
+        let target = directory.path().join("uri-target.sqlite");
+        let plain = target.to_str().unwrap();
+        assert!(!plain.contains(['%', '?', '#']), "the temporary directory needs more URI escaping: {plain}");
+        let uri = format!("file:{}", plain.replace('/', "%2F"));
+        // A broken symlink counts as present: opening it would create its outside target.
+        let absent = |path: &std::path::Path| matches!(std::fs::symlink_metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound);
+        let beside = || ["", "-wal", "-shm", "-journal", ".files"].into_iter().map(|suffix| format!("{uri}{suffix}")).filter(|name| !absent(std::path::Path::new(name))).collect::<Vec<_>>();
+        assert!(absent(&target) && beside().is_empty(), "unsafe to open the URI: {target:?} or {:?} already exists", beside());
+        let by_uri = refusal_failure(open(Some(uri.clone()), local.clone()).await, "absolute file URI").await;
+        let created = (!absent(&target)).then(|| "absolute file URI: created its target".to_owned());
+        let stray = (!beside().is_empty()).then(|| format!("absolute file URI: created {:?} beside the process", beside()));
+
+        for name in [":memory:", "file::memory:?mode=memory"] {
+            let literal = disk(name);
+            std::fs::File::create_new(literal.as_deref().unwrap()).unwrap();
+            let written = open(literal.clone(), local.clone()).await.expect("an ordinary file with a reserved-looking basename must open");
+            let kept = written.create(written.session_epoch(), "Note".into(), r#"{"text":"literal"}"#.into(), "{}".into()).await.unwrap();
+            let id = kept.optimistic_value.expect("local create returned no row").id;
+            written.close_database().await.unwrap();
+            let reopened = open(literal, local.clone()).await.expect("the literal file must reopen");
+            let row = reopened.read_row(reopened.session_epoch(), "Note".into(), id).await.unwrap();
+            reopened.close_database().await.unwrap();
+            assert_eq!(row.map(|row| row.cells), Some(vec![Cell::Text { value: "literal".into() }]), "{name}: the row did not survive on disk");
+            let header = std::fs::read(disk(name).unwrap()).unwrap();
+            assert!(header.starts_with(b"SQLite format 3\0"), "{name}: the exact path holds no database");
+            let cut = name.split('?').next().unwrap();
+            assert!(cut == name || !directory.path().join(cut).exists(), "{name}: a truncated sibling {cut:?} appeared");
+        }
 
         let both = open(disk("mixed.sqlite"), mixed.clone()).await.expect("the mixed schema must open on disk");
         both.close_database().await.unwrap();
@@ -61,7 +91,7 @@ async fn pathless_open_refuses_a_durable_local_model() {
         let stored = stored.expect("pathless memory write is not readable");
         assert_eq!((stored.id, stored.cells), (id, vec![Cell::Text { value: "held".into() }]));
 
-        let failures: Vec<String> = [first, closed, between, remote].into_iter().flatten().collect();
+        let failures: Vec<String> = [first, closed, between, remote, by_uri, created, stray].into_iter().flatten().collect();
         assert!(failures.is_empty(), "pathless refusals:\n{}", failures.join("\n"));
     }).await;
 }
