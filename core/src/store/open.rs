@@ -1,11 +1,90 @@
 use std::fs;
-use std::path::Path;
+use std::io::{Error, ErrorKind};
+use std::path::{Component, Path, PathBuf};
 
 use rusqlite::Connection;
 
 use crate::store::ddl::{create_core_tables, prepare_connection, sql_ident, CARRIED_TABLES};
 
 use super::{Store, StoreError};
+
+const SMALLEST_PAGE: u64 = 512;
+
+/// The entry `path` with `suffix` appended, a link reported as itself. Only `NotFound` proves absence.
+fn entry(path: &Path, suffix: &str) -> std::io::Result<Option<fs::Metadata>> {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(suffix);
+    match fs::symlink_metadata(name) {
+        Ok(found) => Ok(Some(found)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// The file a selection leads to, with links and `..` followed as the file system does and nothing created.
+fn resolve(path: &Path) -> std::io::Result<PathBuf> {
+    let ambiguous = || Error::new(ErrorKind::InvalidInput, "the database path is ambiguous");
+    if !path.file_name().is_some_and(|name| path.as_os_str().as_encoded_bytes().ends_with(name.as_encoded_bytes())) {
+        return Err(ambiguous());
+    }
+    let mut target = if path.is_absolute() { PathBuf::new() } else { std::env::current_dir()? };
+    let mut missing = false;
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if missing || !fs::metadata(&target)?.is_dir() {
+                    return Err(ambiguous());
+                }
+                target.pop();
+            }
+            Component::Normal(name) => {
+                target.push(name);
+                if !missing {
+                    match entry(&target, "")? {
+                        // A broken link fails here: it is unresolved, not absent.
+                        Some(found) if found.is_symlink() => target = fs::canonicalize(&target)?,
+                        Some(_) => {}
+                        None => missing = true,
+                    }
+                }
+            }
+            root => target.push(root),
+        }
+    }
+    Ok(target)
+}
+
+/// A structural check of metadata alone before any SQLite access: closing any descriptor drops the POSIX locks of the process on that file.
+/// An absent or empty main is fresh only with nothing to recover beside it; a shorter than one page main needs a journal with content.
+fn admit(path: &Path) -> std::io::Result<()> {
+    if path.as_os_str().is_empty() || path.as_os_str() == ":memory:" {
+        return Ok(());
+    }
+    let target = resolve(path)?;
+    let size = match entry(&target, "")? {
+        Some(found) if !found.is_file() => return Err(Error::new(ErrorKind::InvalidInput, "the database path is not a regular file")),
+        Some(found) => found.len(),
+        None => 0,
+    };
+    if size >= SMALLEST_PAGE {
+        return Ok(());
+    }
+    if size == 0 {
+        // A link keeps the attachments of its own name too.
+        let mut kept = entry(path, ".files")?.is_some();
+        for suffix in [".files", "-journal", "-wal", "-shm"] {
+            kept |= entry(&target, suffix)?.is_some();
+        }
+        return if kept { Err(Error::other("the database file is missing or empty beside its attachments or recovery files")) } else { Ok(()) };
+    }
+    for suffix in ["-journal", "-wal"] {
+        if entry(&target, suffix)?.is_some_and(|found| found.is_file() && found.len() > 0) {
+            return Ok(());
+        }
+    }
+    Err(Error::new(ErrorKind::InvalidData, "the file is smaller than one SQLite page"))
+}
 
 fn probe(path: &Path, clock: std::sync::Arc<dyn crate::runtime::Clock>) -> Result<Store, StoreError> {
     let connection = Connection::open(path)?;
@@ -162,6 +241,7 @@ fn carry_rows(connection: &Connection, table: &str) -> Result<Vec<DroppedRow>, S
 
 impl Store {
     pub fn open(path: &Path, clock: std::sync::Arc<dyn crate::runtime::Clock>) -> Result<Store, StoreError> {
+        admit(path)?;
         if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
             fs::create_dir_all(parent)?;
         }
