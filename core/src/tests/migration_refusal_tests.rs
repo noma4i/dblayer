@@ -260,6 +260,7 @@ async fn foreign_database_refuses_open_and_preserves_schema_rows_and_neighbors()
 #[tokio::test(flavor = "multi_thread")]
 async fn missing_or_empty_file_beside_attachments_refuses_a_fresh_database() {
     use std::collections::{BTreeMap, BTreeSet};
+    use std::os::unix::ffi::OsStringExt;
     use std::os::unix::fs::MetadataExt;
     use std::path::{Path, PathBuf};
     within(async {
@@ -278,57 +279,86 @@ async fn missing_or_empty_file_beside_attachments_refuses_a_fresh_database() {
             let mut pending = vec![folder.to_owned()];
             while let Some(parent) = pending.pop() {
                 for path in std::fs::read_dir(parent).unwrap().map(|entry| entry.unwrap().path()) {
-                    if path.is_dir() { pending.push(path.clone()) }
-                    let identity = std::fs::metadata(&path).unwrap().ino();
-                    found.insert(path.strip_prefix(folder).unwrap().to_owned(), (identity, std::fs::read(&path).ok()));
+                    let metadata = std::fs::symlink_metadata(&path).unwrap();
+                    let content = if metadata.is_symlink() {
+                        Some(std::fs::read_link(&path).unwrap().into_os_string().into_vec())
+                    } else {
+                        std::fs::read(&path).ok()
+                    };
+                    if metadata.is_dir() { pending.push(path.clone()) }
+                    found.insert(path.strip_prefix(folder).unwrap().to_owned(), (metadata.ino(), content));
                 }
             }
             found
         };
-        let cases = ["missing", "emptied"].map(|name| {
+        let cases = ["missing", "emptied", "aliased", "traversed", "dangling", "linked"].map(|name| {
             let folder = directory.path().join(name);
+            let (home, selected) = match name {
+                "aliased" | "dangling" => (folder.join("real"), folder.join("alias/library.sqlite")),
+                "traversed" => (folder.clone(), folder.join("nonexistent/../library.sqlite")),
+                "linked" => (folder.join("real"), folder.join("link/../library.sqlite")),
+                _ => (folder.clone(), folder.join("library.sqlite")),
+            };
             for kept in ["library.sqlite.files/keepsake", "library.sqlite.files/cache/preview", "library.sqlite.files/prepared/draft", "photo.jpg"] {
-                let path = folder.join(kept);
+                let path = home.join(kept);
                 std::fs::create_dir_all(path.parent().unwrap()).unwrap();
                 std::fs::write(path, kept).unwrap();
             }
-            if name == "emptied" { std::fs::File::create_new(folder.join("library.sqlite")).unwrap(); }
-            let (before, attached) = (tree(&folder), tree(&folder.join("library.sqlite.files")));
-            (name, folder, before, attached)
+            if name == "emptied" || name == "aliased" { std::fs::File::create_new(home.join("library.sqlite")).unwrap(); }
+            if name == "aliased" || name == "dangling" {
+                std::fs::create_dir(folder.join("alias")).unwrap();
+                std::os::unix::fs::symlink("../real/library.sqlite", &selected).unwrap();
+                assert!(!folder.join("alias/library.sqlite.files").exists());
+            }
+            if name == "aliased" { assert_eq!(std::fs::metadata(&selected).unwrap().len(), 0) }
+            if name == "dangling" { assert!(!home.join("library.sqlite").exists()) }
+            if name == "traversed" { assert!(!folder.join("nonexistent").exists()) }
+            if name == "linked" {
+                std::fs::create_dir(home.join("child")).unwrap();
+                std::os::unix::fs::symlink("real/child", folder.join("link")).unwrap();
+                let parent = std::fs::canonicalize(folder.join("link/..")).unwrap();
+                assert_eq!(parent, std::fs::canonicalize(&home).unwrap());
+                assert!(!home.join("library.sqlite").exists());
+                assert!(!folder.join("library.sqlite.files").exists());
+            }
+            let attachments = home.join("library.sqlite.files");
+            let attached = tree(&attachments);
+            (name, selected, attachments, attached)
         });
-        let changed = |folder: &Path, before: &BTreeMap<PathBuf, (u64, Option<Vec<u8>>)>| {
-            let after = tree(folder);
+        let original = tree(directory.path());
+        let changed = |before: &BTreeMap<PathBuf, (u64, Option<Vec<u8>>)>| {
+            let after = tree(directory.path());
             let names = before.keys().chain(after.keys()).filter(|name| before.get(*name) != after.get(*name));
             names.cloned().collect::<BTreeSet<PathBuf>>()
         };
 
         let mut problems = Vec::new();
-        for (name, folder, before, _) in &cases {
-            match open(&folder.join("library.sqlite")).await {
-                Err(DbError::Storage { .. }) => {}
-                Err(error) => problems.push(format!("{name}: refused as {error:?}")),
-                Ok(database) => problems.push(format!("{name}: opened, close: {:?}", database.close_database().await)),
-            }
-            let touched = changed(folder, before);
+        for (name, selected, _, _) in &cases {
+            let before = tree(directory.path());
+            let outcome = match open(selected).await {
+                Err(DbError::Storage { .. }) => "Storage".to_owned(),
+                Err(error) => format!("refused as {error:?}"),
+                Ok(database) => format!("opened, close: {:?}", database.close_database().await),
+            };
+            let touched = changed(&before);
+            eprintln!("{name}: {outcome}, changed {touched:?}");
+            if outcome != "Storage" { problems.push(format!("{name}: {outcome}")) }
             if !touched.is_empty() { problems.push(format!("{name}: changed {touched:?}")) }
         }
 
-        for (name, folder, before, _) in &cases {
-            let touched = changed(folder, before);
-            if !touched.is_empty() { problems.push(format!("{name} after both opens: changed {touched:?}")) }
-        }
+        let touched = changed(&original);
+        if !touched.is_empty() { problems.push(format!("after all opens: changed {touched:?}")) }
 
-        for (name, folder, _, attached) in &cases {
+        for (name, path, attachments, attached) in &cases[..2] {
             let aside = directory.path().join(format!("{name}-set-aside"));
-            if let Err(error) = std::fs::rename(folder.join("library.sqlite.files"), &aside) {
+            if let Err(error) = std::fs::rename(attachments, &aside) {
                 problems.push(format!("{name}: attachments not moved aside: {:?}", error.kind()));
             }
-            let path = folder.join("library.sqlite");
-            let database = open(&path).await.unwrap();
+            let database = open(path).await.unwrap();
             let created = database.create(database.session_epoch(), "Note".into(), r#"{"text":"kept"}"#.into(), "{}".into()).await.unwrap();
             let id = created.optimistic_value.unwrap().id;
             database.close_database().await.unwrap();
-            let database = open(&path).await.unwrap();
+            let database = open(path).await.unwrap();
             let row = database.read_row(database.session_epoch(), "Note".into(), id).await.unwrap().unwrap();
             assert_eq!(row.cells, [Cell::Text { value: "kept".into() }]);
             database.close_database().await.unwrap();
