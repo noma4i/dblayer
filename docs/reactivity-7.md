@@ -148,3 +148,12 @@ Suppose a screen has revision 1. A write produces revision 2 and wakes the pendi
 If the screen drops that read before accepting the rows, its next read receives a complete current snapshot.
 It needs no further write. Rust cannot send edits based on revision 2 until the screen has accepted that revision.
 Another screen accepting revision 2 advances only its own position.
+
+### Reading ordered changes
+
+Use a separate subscription for each independent reader. A reader number belongs to one subscription, even after the database closes.
+Releasing an unrelated number leaves the current read in place. A competing claim cannot replace an earlier pending claim.
+
+Suppose a write wakes your pending read and another write commits before you resume it.
+Dropping that read keeps the first change at the front of the queue. The next two reads return both changes in commit order.
+This differs from a state selection, where one complete snapshot can describe both writes.
