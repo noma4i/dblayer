@@ -2,7 +2,7 @@ use std::io::{Read, Write};
 use std::sync::Arc;
 
 use crate::ffi::{Cell, Config, ConfigCode, Database, DbError, OpenDatabase, OpenOptions, OpenPorts, TestClock, WireFile};
-use crate::schema::{FieldSpec, ModelSpec, Storage};
+use crate::schema::{EphemeralSpec, FieldSpec, ModelSpec, Storage};
 use crate::test_wait::within;
 use crate::value::ScalarKind;
 
@@ -152,6 +152,101 @@ async fn explicit_empty_unique_key_is_refused_leaving_nothing_new_and_absent_key
         let row = reopened.read_row(reopened.session_epoch(), "Note".into(), id).await.unwrap();
         reopened.close_database().await.unwrap();
         assert_eq!(row.map(|row| row.cells), Some(vec![Cell::Text { value: "kept".into() }]));
+
+        let mut wide = ModelSpec::new("Wide", vec![
+            FieldSpec::scalar("id", ScalarKind::Id),
+            FieldSpec::scalar("text", ScalarKind::Str),
+            FieldSpec::scalar("rank", ScalarKind::Int),
+            FieldSpec::scalar("code", ScalarKind::Str),
+            FieldSpec::scalar("maybe", ScalarKind::Str).nullable(),
+            FieldSpec::scalar("later", ScalarKind::Str).optional(),
+            FieldSpec::scalar("ratio", ScalarKind::Num),
+            FieldSpec::object("blob"),
+        ]);
+        wide.storage = Storage::Local;
+        let mut typing = FieldSpec::scalar("typing", ScalarKind::Str);
+        typing.default = Some(serde_json::json!(""));
+        wide.ephemeral = vec![EphemeralSpec::new(typing)];
+        let unkeyed = serde_json::json!({"models": [wide]});
+        let wide_keyed_by = |key: &[&str]| {
+            let mut models = unkeyed.clone();
+            models["models"][0]["unique_key"] = serde_json::json!(key);
+            models
+        };
+        let second = |key: &[&str]| {
+            let first = keyed_by(serde_json::json!(["text"]))["models"][0].clone();
+            serde_json::json!({"models": [first, wide_keyed_by(key)["models"][0]]})
+        };
+        let compound = wide_keyed_by(&["text", "rank"]);
+        let reordered = wide_keyed_by(&["rank", "text"]);
+        let triple = wide_keyed_by(&["text", "rank", "code"]);
+        let later_model = second(&["text", "rank"]);
+        for (case, control) in [("unkeyed", &unkeyed), ("compound", &compound), ("reordered", &reordered), ("triple", &triple), ("two-models", &later_model)] {
+            let database = open_at(&file(&format!("{case}.sqlite")), control).await.unwrap_or_else(|error| panic!("setup: the {case} control must open: {error:?}"));
+            database.close_database().await.unwrap();
+        }
+
+        let mut targets: Vec<_> = [("unknown-name", "missing"), ("repeated", "text"), ("row-id", "id"), ("nullable", "maybe"), ("optional", "later"), ("float", "ratio"), ("object", "blob"), ("not-stored", "typing")]
+            .into_iter().map(|(case, last)| (case, wide_keyed_by(&["text", last]), &compound)).collect();
+        targets.push(("first-component", wide_keyed_by(&["maybe", "text"]), &reordered));
+        targets.push(("nonadjacent-repeat", wide_keyed_by(&["text", "rank", "text"]), &triple));
+        targets.push(("later-model", second(&["text", "missing"]), &later_model));
+        let mut failures = Vec::new();
+        for (case, bad, corrected) in &targets {
+            let folder = directory.path().join(case);
+            let target = folder.join("notes.sqlite").to_str().unwrap().to_owned();
+            match open_at(&target, bad).await {
+                Ok(database) => {
+                    database.close_database().await.unwrap();
+                    failures.push(format!("{case}: opened, expected Invalid"));
+                }
+                Err(error) => {
+                    let left = folder.exists();
+                    if !matches!(error, DbError::Invalid { .. }) || left { failures.push(format!("{case}: refusal {error:?}, created its directory: {left}")); }
+                    match open_at(&target, corrected).await {
+                        Ok(database) => database.close_database().await.unwrap(),
+                        Err(error) => failures.push(format!("{case}: the corrected key did not open the same path: {error:?}")),
+                    }
+                }
+            }
+        }
+
+        let stored = file("stored/notes.sqlite");
+        let source = open_at(&stored, &absent).await.expect("setup: the unkeyed store must open");
+        let written = source.create(source.session_epoch(), "Note".into(), r#"{"text":"held"}"#.into(), "{}".into()).await.unwrap();
+        let id = written.optimistic_value.expect("local create returned no row").id;
+        let before = source.read_row(source.session_epoch(), "Note".into(), id.clone()).await.unwrap().expect("setup: the row must be readable");
+        source.close_database().await.unwrap();
+        let snapshot = || {
+            let (mut pending, mut files) = (vec![directory.path().join("stored")], std::collections::BTreeMap::new());
+            while let Some(folder) = pending.pop() {
+                for entry in std::fs::read_dir(folder).unwrap().map(Result::unwrap) {
+                    if entry.file_type().unwrap().is_dir() { pending.push(entry.path()); files.insert(entry.path(), Vec::new()); }
+                    else { files.insert(entry.path(), std::fs::read(entry.path()).unwrap()); }
+                }
+            }
+            files
+        };
+        let untouched = snapshot();
+        match open_at(&stored, &keyed_by(serde_json::json!(["text", "missing"]))).await {
+            Ok(database) => {
+                database.close_database().await.unwrap();
+                failures.push("existing-data: opened, expected Invalid".into());
+            }
+            Err(error) => {
+                if !matches!(error, DbError::Invalid { .. }) { failures.push(format!("existing-data: refusal {error:?}")); }
+                if snapshot() != untouched { failures.push("existing-data: the refusal touched the store".into()); }
+                match open_at(&stored, &absent).await {
+                    Ok(database) => {
+                        let after = database.read_row(database.session_epoch(), "Note".into(), id).await.unwrap();
+                        database.close_database().await.unwrap();
+                        if after.as_ref() != Some(&before) { failures.push(format!("existing-data: row changed: {before:?} -> {after:?}")); }
+                    }
+                    Err(error) => failures.push(format!("existing-data: the previous declaration did not reopen: {error:?}")),
+                }
+            }
+        }
+        assert!(failures.is_empty(), "malformed nonempty unique_key:\n{}", failures.join("\n"));
     }).await;
 }
 
