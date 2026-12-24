@@ -91,7 +91,7 @@ impl SchemaWindowCodec {
 
 fn row_value(row: &Map<String, Value>) -> Option<(RowId, Map<String, Value>)> { Some((row.get("id").and_then(read_id)?, row.clone())) }
 
-fn page_rows(normalized: Normalized, total: Option<i64>, absent: Vec<String>) -> (Vec<String>, PageRows) {
+fn page_rows(normalized: Normalized, total: Option<i64>) -> (Vec<String>, PageRows) {
     let mut ids = Vec::with_capacity(normalized.roots.len());
     let mut roots = Vec::with_capacity(normalized.roots.len());
     for root in &normalized.roots {
@@ -103,7 +103,8 @@ fn page_rows(normalized: Normalized, total: Option<i64>, absent: Vec<String>) ->
         roots.push(RowValue { row_id: id.as_str().to_string(), values: Value::Object(values).to_string() });
     }
     let related = normalized.related.iter().filter_map(|(model, row)| row_value(row).map(|(id, values)| (model.as_str().to_string(), RowValue { row_id: id.as_str().to_string(), values: Value::Object(values).to_string() }))).collect();
-    (ids, PageRows { roots, related, total, absent })
+    // A null or NOT_FOUND node proves no deletion: no schema declaration makes its absence authoritative.
+    (ids, PageRows { roots, related, total, absent: Vec::new() })
 }
 
 impl WindowCodec for SchemaWindowCodec {
@@ -204,12 +205,7 @@ impl WindowCodec for SchemaWindowCodec {
         let more = extracted.page_info.as_ref().is_some_and(|info| info.has_next_page);
         let cursor = extracted.page_info.as_ref().filter(|info| info.has_next_page).and_then(|info| info.end_cursor.clone());
         let total = extracted.page_info.as_ref().and_then(|info| info.total);
-        let absent = match key.kind()? {
-            WindowKind::Relation { params, .. } if declared.node == Some(NodeRead::One) => params.get(crate::schema::NODE_PARAM).and_then(Value::as_str).filter(|_| absent_answer || root_value(&data, &root) == Some(&Value::Null)).map(|id| vec![id.to_string()]).unwrap_or_default(),
-            // A null bulk member proves no deletion: no schema declaration makes its absence authoritative.
-            WindowKind::Nodes { .. } | WindowKind::Relation { .. } => Vec::new(),
-        };
-        let (rows, payload) = page_rows(normalized, total, absent);
+        let (rows, payload) = page_rows(normalized, total);
         Ok(AnswerPage { page, rows, cursor, dependency_models, payload, marker: None, more })
     }
 }
