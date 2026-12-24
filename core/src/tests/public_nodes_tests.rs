@@ -13,6 +13,7 @@ use crate::value::ScalarKind;
 use serde_json::{json, Value};
 
 const DOCUMENT: &str = "query NoteNodes($ids: [ID!]!) { nodes(ids: $ids) { __typename ... on Note { id text rank } } }";
+const SINGLE_DOCUMENT: &str = "query NoteNode($id: ID!) { node(id: $id) { __typename ... on Note { id text rank } } }";
 const ENDPOINT: &str = "https://graphql.test/graphql";
 const CREDENTIAL_HEADERS: [&str; 3] = ["authorization", "proxy-authorization", "cookie"];
 
@@ -73,11 +74,23 @@ fn schema() -> String {
         total_from: None,
     });
     model.relations.push(relation);
+    // The single node read declares no deletion authority.
+    let mut single = RelationSpec::global("byId");
+    single.node = Some(NodeRead::One);
+    single.is_global = false;
+    single.text_params = vec!["nodeId".into()];
+    single.remote = Some(serde_json::from_value(json!({"operation":"NoteNode","shape":{"type":"single"},"stale_time":"1.hour","empty_stale_time":null,"selects_page_info":false,"page_size":null,"root":null,"variables":{"id":{"from":"param","name":"nodeId"}}})).unwrap());
+    model.relations.push(single);
     json!({"models":[model],"operations":[]}).to_string()
 }
 
+/// Every operation the shared schema names, for each open of it.
+fn operations() -> OpenOptions {
+    OpenOptions { operations: [("NoteNodes", DOCUMENT), ("NoteNode", SINGLE_DOCUMENT)].map(|(name, document)| OperationDefinition { name: name.into(), document: document.into() }).to_vec() }
+}
+
 async fn open(owner: &OpenDatabase, path: String, http: Arc<Notes>) -> Arc<Database> {
-    let options = OpenOptions { operations: vec![OperationDefinition { name: "NoteNodes".into(), document: DOCUMENT.into() }] };
+    let options = operations();
     let ports = OpenPorts { endpoint: Some(ENDPOINT.into()), transport: Some(http), ..Default::default() };
     owner.open(Config { path: Some(path) }, schema(), options, ports, None).await.expect("database open refused")
 }
@@ -109,7 +122,7 @@ async fn signed_database((peer, server_key, pin): (Peer, String, String)) -> (Ar
     let endpoints = EncryptedEndpoints { graphql: "/graphql".into(), cable: "/cable".into(), logout: "/logout".into(), bootstrap: "/bootstrap".into(), session_operations: [("signIn".into(), session)].into() };
     let encrypted = EncryptedConfig { origin: "https://peer.test".into(), server_key, pin, endpoints, protocol_label: "test".into(), cable_purpose: "test".into(), cable_channel: "test".into() };
     let ports = OpenPorts { encrypted: Some(encrypted), credentials: Some(Arc::new(Vault::default())), executor: Some(http.clone()), ..Default::default() };
-    let options = OpenOptions { operations: vec![OperationDefinition { name: "NoteNodes".into(), document: DOCUMENT.into() }] };
+    let options = operations();
     let directory = tempfile::tempdir().unwrap();
     let config = Config { path: Some(directory.path().join("signed.sqlite").to_str().unwrap().to_owned()) };
     let clock = TestClock::new(1_000);
@@ -175,6 +188,50 @@ async fn nulled_member_keeps_its_row(generation: i64, failed_field: Option<&str>
         assert_eq!((recovered, [0, 1, 2].map(|at| newer(&updated, &held, at))), (Ok(all(5)), [true; 3]), "(later read, each restored row newer than before it)");
         assert_eq!(contents(&updated), [Some(note("1", 5)), Some(note("2", 5)), Some(note("3", 5)), None]);
     }).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn forced_single_node_read_keeps_the_stored_row_on_bare_null_and_undeclared_not_found() {
+    let (null_keys, not_found_keys) = (Peer::new(), Peer::new());
+    within(async {
+        let null = forced_single_null(null_keys, 12, json!({"data":{"node":null}})).await;
+        let not_found = forced_single_null(not_found_keys, 13, json!({"data":{"node":null},"errors":[{"message":"node not found","path":["node"],"extensions":{"code":"NOT_FOUND"}}]})).await;
+        let kept = |reference: &Stored| (reference.clone(), Ok(Some(note("2", 5))), true, vec![None, Some(note("2", 5)), None, None]);
+        assert_eq!(
+            [&null.1, &not_found.1], [&kept(&null.0), &kept(&not_found.0)],
+            "[unexplained null, NOT_FOUND] as (stored rows after it, later read, newer revision, final rows); the reads answered {} and {}", null.2, not_found.2
+        );
+    }).await;
+}
+
+type Stored = Vec<Option<(i64, Note)>>;
+
+/// One forced single node read answered `answered` on its own database. Returns the reference rows, what survived and the call outcome.
+async fn forced_single_null(keys: (Peer, String, String), generation: i64, answered: Value) -> (Stored, (Stored, Result<Option<Note>, String>, bool, Vec<Option<Note>>), String) {
+    let (http, database, clock, _directory) = signed_database(keys).await;
+    let ask = || database.node(database.session_epoch(), "Note".into(), "byId".into(), "2".into(), true);
+    let seen = |row: Option<WireRow>| row.map(|row| (row.id, row.cells));
+    assert_eq!(seen(ask().await.expect("reference read refused")), Some(note("2", 1)));
+    let before = stored_notes(&database).await;
+    clock.advance(1_001);
+    http.generation.store(generation, Ordering::SeqCst);
+    let outcome = format!("{:?}", ask().await.map(seen));
+    let handed = counts(&http);
+    let held = stored_notes(&database).await;
+    clock.advance(1_001);
+    http.generation.store(5, Ordering::SeqCst);
+    let recovered = ask().await.map(seen).map_err(|error| error.to_string());
+    let updated = stored_notes(&database).await;
+    database.close_database().await.unwrap();
+
+    assert_eq!(*http.faults.lock().unwrap(), Vec::<Value>::new(), "setup: the peer received an unexpected request");
+    assert_eq!(handed, (2, WARM.to_vec()), "setup: the second read reached the peer");
+    assert_eq!(http.answers.lock().unwrap()[1], answered, "setup: the answered body");
+    let sent = http.exchanges.lock().unwrap().iter().map(|sent| (sent.signed, sent.operation.clone(), sent.document.clone(), sent.variables.clone(), sent.generation)).collect::<Vec<_>>();
+    assert_eq!(sent, [1, generation, 5].map(|generation| (true, json!("NoteNode"), json!(SINGLE_DOCUMENT), json!({"id":"2"}), generation)));
+    assert_eq!(contents(&before), [None, Some(note("2", 1)), None, None], "setup: reference content in storage");
+    let newer = updated[1].as_ref().map(|row| row.0) > before[1].as_ref().map(|row| row.0);
+    (before, (held, recovered, newer, contents(&updated)), outcome)
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -91,6 +91,18 @@ impl SignedPeer {
             if let (Some(query), Some(hash)) = (query.as_str(), hash) { contract.register_document(hash, query); }
             let document = query.as_str().or_else(|| hash.and_then(|hash| contract.document(hash)));
             let generation = self.generation.load(Ordering::SeqCst);
+            // A single `node` read. Generation 12 answers null without errors and declares no absence.
+            if body["operationName"] == "NoteNode" {
+                let id = &body["variables"]["id"];
+                let note = json!({"__typename":"Note","id":id,"text":format!("{}-{generation}", id.as_str().unwrap_or_default()),"rank":generation});
+                let signed = plain["credential"].is_string() && plain["credential"] == *self.credential.lock().unwrap();
+                self.exchanges.lock().unwrap().push(Exchange { line: format!("{} {}", request.method, request.url), signed, operation: body["operationName"].clone(), document: json!(document), variables: body["variables"].clone(), generation, answered: None, moved: Vec::new() });
+                // Generation 13 answers null with one exact NOT_FOUND on the root, still without a declaration.
+                let mut reply = json!({"data":{"node": if matches!(generation, 12 | 13) { Value::Null } else { note }}});
+                if generation == 13 { reply["errors"] = json!([{"message":"node not found","path":["node"],"extensions":{"code":"NOT_FOUND"}}]); }
+                self.answers.lock().unwrap().push(reply.clone());
+                return reply;
+            }
             let wanted = if generation == 2 || generation == 3 { 4 } else { 3 };
             // Generations 7 and 8 answer whatever vector the reuse rule actually leaves for the wire.
             let admitted = |ids: &Vec<Value>| (matches!(generation, 7 | 8) || ids.len() == wanted) && ids.iter().all(Value::is_string);
