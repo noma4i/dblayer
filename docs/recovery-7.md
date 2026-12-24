@@ -10,6 +10,8 @@ A refusal removes only the affected edit. Later changes survive. A child waiting
 
 A direct call has a caller lifetime. Losing its reply does not establish that the server rejected the write. If delivery is uncertain, keep the original identity. Follow the source's reconciliation rules. Never issue a fresh action merely because a wait ended.
 
+For example, a standard GraphQL mutation appends a note. The server can save it before the connection drops or a gateway returns HTTP 504. Without server idempotency, DBLayer returns `Unconfirmed` and does not send the mutation again. Check for the note before asking the user to submit it again. Other independent writes can proceed.
+
 For a numbered source, one Rust session orders all producers using that credential. It saves the pending request before sending. Restart resumes that identity. A late reply cannot release another reservation. If the cursor cannot be proven, preserve the session and report the conflict. Never guess the next number.
 
 Suppose the server accepts a write and the reply is lost. A certificate refusal on the next attempt tells you nothing about the first attempt. DBLayer keeps the original request and number reserved. Later writes using that credential wait.
