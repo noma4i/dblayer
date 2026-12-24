@@ -24,18 +24,23 @@ Keep test, implementation and documentation steps reviewable. Do not publish fai
 - [ ] Inventory deployed versions, stored formats, consumer calls and repeated failures. Freeze upgrade inputs and the last published performance baseline.
 - [ ] Rank local workloads on physical Android and Apple devices before tuning. Freeze the slowest three per platform.
 - [ ] Enforce process ownership, ordered admission, bounded work, cancellation and closure with immediate resource release. Cover V701 and V711.
+- [ ] Demonstrate resource retirement after caller cancellation. Overlap with an isolated observer alone cannot prove a leaked database.
 - [ ] Prove shutdown under saturation, concurrent waits, late callbacks, dropped callers and repeated reopen. Fence every generation.
 - [ ] Implement single-writer commits, consistent parallel reads, storage failures, local fields, derived values and durable versus temporary storage.
 - [ ] Preserve compatible data and refuse unsafe migrations without touching originals. Include V702, V705 and V707.
 - [x] Reject missing disk paths for durable local, mixed and replica configurations. Preserve memory-only use (V707, c3bc95f36).
 - [x] Refuse SQLite URI paths for durable storage and reopen reserved-looking literal filenames (V707, 53f4a76f3).
 - [x] Preserve unreadable non-database bytes and attachments on open failure (V726, 553b6fda6).
-- [ ] Establish ownership before changing SQLite or its neighbors. Cover unrelated databases (V728), orphan attachments (V729), journals and historical formats.
+- [ ] Establish ownership before changing SQLite or its neighbors. Cover unrelated databases (V728), orphan attachments (V729), journals (V734) and historical formats.
+- [ ] Reject file URIs for volatile models. Preserve attachment identity across links, direct upgrades and interrupted restores.
 
 ## 2. Establish independent data paths
 
 - [ ] Generate typed Rust, Swift and Kotlin calls from one DSL. Reject ambiguous models and unsupported combinations before open.
 - [ ] Generate partitioned compound keys, atomic insert and patch, update without insertion and conditional edits. Prove history ordering and direct upgrade on both clients.
+- [x] Compile ordered local keys independently of ordinary indexes (local_identity, 9eff664f7 and dfdd3eb13).
+- [x] Reject an explicitly empty key at open and preserve unkeyed rows (V731, a51e5cc33).
+- [ ] Enforce the tuple in storage. Check input field validity, ordered schema comparison, duplicate detection during conversion and concurrent edits.
 - [ ] Separate local-only use, GraphQL, REST, custom codecs, Cable and object transfers. Prove plain and protected configurations independently.
 - [ ] Enforce origin and trust rules before sends. Protect credentials, bootstrap, account transitions and recovery of pending numbered exchanges.
 - [x] Refuse cleartext standard GraphQL endpoints before dispatch, including loopback (V704, 86f5ee375).
@@ -60,7 +65,7 @@ Keep test, implementation and documentation steps reviewable. Do not publish fai
 
 - [ ] Implement Rust subscriptions, coherent snapshots, indexed dependencies, optimistic changes, rollback, bounded delivery and terminal precedence.
 - [ ] Prove pull cancellation, competing readers, lease release and account isolation (V709-V712, V716, V717 and V719).
-- [ ] Preserve unconsumed cancellation after a wake (V730, RED 41144639f). Check abandonment of a live value separately.
+- [ ] Preserve unconsumed cancellation after a wake (V730, RED 41144639f). Restore live rows after an abandoned wake (V733, RED 2840bcf97).
 - [ ] Implement typed persistent commands, dependency ordering, claims, receipts, uncertainty, refusal and expiry. Prove no unsafe second send (V715).
 - [ ] Preserve files, ownership and pending uploads. Cover staged sources, multipart resume, cancellation, replacement, abort debt and restart (V713).
 - [ ] Verify Cable ordering, continuity, authentication, throttling and disconnect recovery. Verify cloud conflict, reset, erase and offline replay.
