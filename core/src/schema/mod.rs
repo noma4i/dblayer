@@ -54,7 +54,7 @@ pub struct ModelSpec {
     #[serde(default)]
     pub indexes: Vec<Vec<String>>,
     /// The declared local key in declaration order, empty when the model declares none. Not an index.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, deserialize_with = "present_unique_key", skip_serializing_if = "Vec::is_empty")]
     pub unique_key: Vec<String>,
     #[serde(default)]
     pub actions: Vec<ActionDeclaration>,
@@ -118,6 +118,15 @@ pub struct ChangeRead {
 pub struct ChangeIdOf {
     pub model: String,
     pub field: String,
+}
+
+/// Runs only for a present key: omission is the one way to declare none.
+fn present_unique_key<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    let key = Vec::<String>::deserialize(deserializer)?;
+    if key.is_empty() {
+        return Err(serde::de::Error::custom("unique_key, when present, names at least one field"));
+    }
+    Ok(key)
 }
 
 fn is_reserved_name(name: &str) -> bool {
