@@ -63,7 +63,9 @@ impl Transport for SignedPeer {
             let document = query.as_str().or_else(|| hash.and_then(|hash| contract.document(hash)));
             let generation = self.generation.load(Ordering::SeqCst);
             let wanted = if generation == 2 || generation == 3 { 4 } else { 3 };
-            let Some(ids) = body["variables"]["ids"].as_array().filter(|ids| ids.len() == wanted && ids.iter().all(Value::is_string)) else {
+            // Generations 7 and 8 answer whatever vector the reuse rule actually leaves for the wire.
+            let admitted = |ids: &Vec<Value>| (matches!(generation, 7 | 8) || ids.len() == wanted) && ids.iter().all(Value::is_string);
+            let Some(ids) = body["variables"]["ids"].as_array().filter(|ids| admitted(ids)) else {
                 return self.refuse(&plain);
             };
             let mut nodes: Vec<Value> = ids.iter().map(|id| json!({"__typename":"Note","id":id,"text":format!("{}-{generation}", id.as_str().unwrap_or_default()),"rank":generation})).collect();

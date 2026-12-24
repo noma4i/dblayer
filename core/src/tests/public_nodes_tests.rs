@@ -194,6 +194,38 @@ async fn swapped_ordered_nodes_are_refused_without_landing() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn successful_overlapping_nodes_reads_reuse_ids_at_999_ms_and_refetch_expired_members_at_1000_ms() {
+    let keys = Peer::new();
+    within(async {
+        let (http, database, clock, _directory) = signed_database(keys).await;
+        let ask = |ids: [&str; 3]| database.nodes(database.session_epoch(), "Note".into(), "byIds".into(), ids.map(String::from).to_vec());
+
+        let first = notes(ask(["1", "2", "3"]).await.expect("reference read refused"));
+        assert_eq!(first, ["1", "2", "3"].map(|id| note(id, 1)));
+        // The clock has not moved during the first call, so 1, 2 and 3 settled at its start.
+        clock.advance(999);
+        http.generation.store(7, Ordering::SeqCst);
+        let within_second = ask(["3", "4", "1"]).await.map(notes).map_err(|error| error.to_string());
+        // 1 and 3 are now exactly 1000 ms old; 4 settled 1 ms ago.
+        clock.advance(1);
+        http.generation.store(8, Ordering::SeqCst);
+        let at_second = ask(["3", "4", "1"]).await.map(notes).map_err(|error| error.to_string());
+        database.close_database().await.unwrap();
+
+        assert_eq!(*http.faults.lock().unwrap(), Vec::<Value>::new(), "setup: the peer received an unexpected request");
+        let mut sent = http.exchanges.lock().unwrap().clone();
+        sent.iter_mut().for_each(|sent| sent.variables["ids"].as_array_mut().unwrap().sort_by(|left, right| left.as_str().cmp(&right.as_str())));
+        assert_eq!(
+            sent,
+            [exchange(&["1", "2", "3"], 1, &[]), exchange(&["4"], 7, &[]), exchange(&["1", "3"], 8, &[])],
+            "reads answered at 999 ms {within_second:?}, at 1000 ms {at_second:?}"
+        );
+        assert_eq!(within_second, Ok(vec![note("3", 1), note("4", 7), note("1", 1)]), "read at 999 ms");
+        assert_eq!(at_second, Ok(vec![note("3", 8), note("4", 7), note("1", 8)]), "read at 1000 ms");
+    }).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn anonymous_public_nodes_survive_offline_reopen() {
     within(async {
         let directory = tempfile::tempdir().unwrap();
