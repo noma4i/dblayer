@@ -35,6 +35,8 @@ end
 
 Supply a database file path if any model stores local data permanently or keeps a persistent replica. Omitting it returns Config(InvalidRequest), even if all other models use memory. Retry on the same opener with a file path. Memory-only models and direct operations without stored models can omit the path. Keep persistent files and pending uploads outside volatile models.
 
+Use a filesystem path for persistent storage. An empty string, the special name `:memory:` and SQLite `file:` URIs cannot select durable storage here. A file named `:memory:` inside a directory still denotes a literal file when you supply its full path.
+
 ### Device attachments
 
 A file attached to a device-local row belongs to that row. Once attachment succeeds, you can remove your source file. After account reset or database reopen, request the file again by row and field. Use the returned path. Never persist a previous path as the identity of an attachment.
