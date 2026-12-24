@@ -11,7 +11,8 @@ gen/src/decl/lower/fields.rs	let fields: Vec<AttributeDecl> = block.iter().filte
 gen/src/decl/lower/fields.rs	let local = line.opt(cx, "local").and_then(|pair| boolean(cx, &pair.value, "`local`")).unwrap_or(false);	M48
 gen/src/decl/lower/mod.rs	decl.search.extend(call.args.iter().filter_map(|arg| symbol(cx, arg, "search name").map(|name| Spanned::new(name, at(arg)))));	M55
 gen/src/decl/lower/mod.rs	let attributes = children.iter().filter_map(|child| attribute(cx, child, Site::Ephemeral, &Owner(None))).collect();	M55
-gen/src/decl/lower/mod.rs	let columns: Vec<String> = call.args.iter().filter_map(|arg| symbol(cx, arg, "index column")).collect();	M55
+gen/src/decl/lower/mod.rs	let columns: Vec<String> = call.args.iter().filter_map(|arg| symbol(cx, arg, &format!("{word} column"))).collect();	M55
+gen/src/build/mod.rs	model.unique_key = node.unique.first().map(|key| key.columns.clone()).unwrap_or_default();	P-KEY-1
 gen/src/decl/lower/operations.rs	Value::Array(items) => items.iter().filter_map(|item| string(cx, item, "an order")).collect(),	M55
 gen/src/decl/lower/operations.rs	decl.match_by = Some(call.args.iter().filter_map(|arg| path(cx, arg, "a `match_by` path")).collect());	M55
 gen/src/decl/lower/operations.rs	let element = element?.iter().filter_map(|field| match &field.value.item {	M55

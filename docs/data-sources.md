@@ -154,6 +154,9 @@ For 101 IDs split into groups of 100 and 1, a lost second response leaves the fi
 
 ## Save a local row by a compound key
 
+The 7.0 compiler records the ordered fields in `unique_key` and omits it for unkeyed models.
+This compiler checkpoint does not enforce uniqueness in SQLite. Keep keyed declarations out of deployed schemas until storage and upgrade checks pass.
+
 In the 7.0 design, declare both identifiers in one unique key. A collection and an item together identify a progress row. Two collections can contain the same item. An ordinary index speeds up a search but does not make a pair unique.
 
 For a new entry, supply the title and progress as insert values. Supply progress alone in the update patch. A later save retains the original title. To edit only existing entries, use update by key. A missing entry stays absent. If you require a specific revision, a missing or changed entry returns a conflict.

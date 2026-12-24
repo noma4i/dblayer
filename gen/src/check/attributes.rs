@@ -35,6 +35,7 @@ impl<F: FnMut(Pos, String)> AttributeCheck<'_, F> {
                 check_block(attribute, report);
             }
         }
+        check_unique(node, report);
         let mut searched = HashSet::new();
         for name in &node.search {
             let searchable = node.attributes.iter().find(|attribute| attribute.name == name.item).map(|attribute| matches!(attribute.ty, TypeRef::Scalar(ScalarKind::Str) | TypeRef::List(_)));
@@ -45,6 +46,32 @@ impl<F: FnMut(Pos, String)> AttributeCheck<'_, F> {
                 Some(true) => {}
             }
         }
+    }
+}
+
+fn check_unique(node: &ModelDecl, report: &mut impl FnMut(Pos, String)) {
+    let Some((key, others)) = node.unique.split_first() else { return };
+    for other in others {
+        report(other.pos, "a model declares `unique` once: list every component in 1 line".to_string());
+    }
+    if node.storage != Storage::Local {
+        report(key.pos, "`unique` needs `storage: :local`".to_string());
+    }
+    let mut listed = HashSet::new();
+    for name in &key.columns {
+        let attribute = node.attributes.iter().find(|attribute| &attribute.name == name);
+        let refusal = match attribute {
+            _ if !listed.insert(name.as_str()) => "is listed twice",
+            _ if name == "id" => "is the row ID, which is not a key component",
+            None => "is not a declared stored attribute",
+            Some(found) if found.derived => "is derived",
+            Some(found) if found.null || found.optional => "must be required, without `null`, `optional` or `local`",
+            Some(found) if !matches!(found.ty, TypeRef::Enum | TypeRef::Scalar(ScalarKind::Str | ScalarKind::Int | ScalarKind::Bool | ScalarKind::Date | ScalarKind::Id)) => {
+                "needs a :string, :int, :bool, :date, :id or :enum type"
+            }
+            Some(_) => continue,
+        };
+        report(key.pos, format!("`unique` component `{name}` {refusal}"));
     }
 }
 

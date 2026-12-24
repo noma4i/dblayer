@@ -536,6 +536,8 @@ pub struct ModelDecl {
     pub attributes: Vec<AttributeDecl>,
     pub ephemeral: Vec<EphemeralDecl>,
     pub indexes: Vec<IndexDecl>,
+    /// Every `unique` line as written. The check accepts at most 1.
+    pub unique: Vec<IndexDecl>,
     pub search: Vec<Spanned<String>>,
     pub associations: Vec<AssociationDecl>,
     pub scopes: Vec<ScopeDecl>,

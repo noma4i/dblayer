@@ -74,6 +74,7 @@ fn build_model(node: &ModelDecl) -> ModelSpec {
         }
     }
     model.indexes = node.indexes.iter().map(|index| index.columns.clone()).collect();
+    model.unique_key = node.unique.first().map(|key| key.columns.clone()).unwrap_or_default();
     model.ephemeral = node.ephemeral.iter().flat_map(|group| &group.attributes).map(|attribute| EphemeralSpec { field: build_field(attribute, &node.name), reset_after: attribute.reset_after.clone() }).collect();
     model.associations = node.associations.iter().map(|association| build_association(association, &node.name)).collect();
     let reads_node = node.changed_by.iter().any(|change| node.scopes.iter().any(|scope| scope.node == Some(NodeRead::One) && scope.name == change.via));

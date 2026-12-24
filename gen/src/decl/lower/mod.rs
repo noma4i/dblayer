@@ -242,7 +242,7 @@ fn model(cx: &mut Cx, node: &ModelNode) -> ModelDecl {
     let owner = Owner(cx.schema.map(|_| node.name.clone()));
     let mut decl = ModelDecl {
         name: node.name.clone(), pos: Pos { line: node.line, column: node.column }, file: node.file, storage, expires_in, attributes: Vec::new(), ephemeral: Vec::new(),
-        indexes: Vec::new(), search: Vec::new(), associations: Vec::new(), scopes: Vec::new(), subscriptions: Vec::new(), changes: None, changed_by: Vec::new(), removed_by: Vec::new(), server_revision: None, cable_when: None, operations: Vec::new(),
+        indexes: Vec::new(), unique: Vec::new(), search: Vec::new(), associations: Vec::new(), scopes: Vec::new(), subscriptions: Vec::new(), changes: None, changed_by: Vec::new(), removed_by: Vec::new(), server_revision: None, cable_when: None, operations: Vec::new(),
     };
     for call in &node.body {
         let mut line = Line::of(call);
@@ -256,14 +256,15 @@ fn model(cx: &mut Cx, node: &ModelNode) -> ModelDecl {
                     decl.ephemeral.push(EphemeralDecl { pos: line.pos, attributes });
                 }
             }
-            "index" => {
+            word @ ("index" | "unique") => {
                 no_block(cx, call);
                 line.no_options(cx);
-                let columns: Vec<String> = call.args.iter().filter_map(|arg| symbol(cx, arg, "index column")).collect();
+                let columns: Vec<String> = call.args.iter().filter_map(|arg| symbol(cx, arg, &format!("{word} column"))).collect();
                 if call.args.is_empty() {
-                    cx.fail(line.pos, "`index` needs 1 or more attribute names like `index :chatId, :createdAt`");
+                    cx.fail(line.pos, format!("`{word}` needs 1 or more attribute names like `{word} :chatId, :createdAt`"));
                 }
-                decl.indexes.push(IndexDecl { pos: line.pos, columns });
+                let lines = if word == "index" { &mut decl.indexes } else { &mut decl.unique };
+                lines.push(IndexDecl { pos: line.pos, columns });
             }
             "search" => {
                 no_block(cx, call);
