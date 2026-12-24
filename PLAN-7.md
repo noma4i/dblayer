@@ -35,8 +35,11 @@ Keep test, implementation and documentation steps reviewable. Do not publish fai
 - [ ] Enforce origin and trust rules before sends. Protect credentials, bootstrap, account transitions and recovery of pending numbered exchanges.
 - [ ] Make consent, replay, clock correction, sequence allocation and credential turnover safe across cancellation, concurrent sends and process death.
 - [ ] Support anonymous reads, offline reopen and device access across account reset. Include V703, V704, V706, V708 and V714.
-- [ ] Reject swapped identities before any ordered bulk write. Verify unchanged revisions and same-vector recovery (V718).
-- [ ] Reject malformed vector lengths before landing a valid prefix. Preserve positional nulls.
+- [x] Reject swapped supplied IDs before writing any member. Preserve revisions and allow same-vector recovery (V718, b47be6288).
+- [x] Reject short and oversized ordered vectors before writing any member. Exclude unrequested rows (V724, b47be6288).
+- [ ] Extend V724 with an extra null and immediate recovery after each shape. Check passive freshness independently.
+- [ ] Protect stored rows from unexplained nulls. Distinguish a missing selected ID from a valid alternate type using declared schema metadata.
+- [ ] Replace row-only bulk results in Rust and generated APIs. Migrate V718 and V724 in place to shared Invalid per affected position.
 - [ ] Correlate member errors, alternate types, absence and partial successes. Preserve unaffected fields and recover independently (V720).
 - [ ] Share only compatible reads. Verify per-ID reuse, settlement timing and terminal refusals (V721-V723).
 - [ ] Prove access checks before reuse, invalidation during flight, one pending repair, retry budgets and positional error histories.
