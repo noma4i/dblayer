@@ -19,11 +19,11 @@ pub(super) struct Exchange { pub line: String, pub signed: bool, pub operation: 
 /// Signals of one held reply: the admission to report and the release to await.
 type Hold = (oneshot::Sender<()>, oneshot::Receiver<()>);
 
-pub(super) struct SignedPeer { pub peer: Mutex<Peer>, pub generation: AtomicI64, pub exchanges: Mutex<Vec<Exchange>>, pub faults: Mutex<Vec<Value>>, credential: Mutex<Value>, held: Mutex<Option<Hold>> }
+pub(super) struct SignedPeer { pub peer: Mutex<Peer>, pub generation: AtomicI64, pub exchanges: Mutex<Vec<Exchange>>, pub faults: Mutex<Vec<Value>>, credential: Mutex<Value>, held: Mutex<Option<Hold>>, pub handoffs: Mutex<Vec<&'static str>> }
 
 impl SignedPeer {
     pub(super) fn new(peer: Peer) -> Self {
-        Self { peer: Mutex::new(peer), generation: AtomicI64::new(1), exchanges: Default::default(), faults: Default::default(), credential: Default::default(), held: Default::default() }
+        Self { peer: Mutex::new(peer), generation: AtomicI64::new(1), exchanges: Default::default(), faults: Default::default(), credential: Default::default(), held: Default::default(), handoffs: Default::default() }
     }
 
     /// Holds the reply of the next admitted `nodes` exchange. The first signal follows its admission; the reply leaves on the second.
@@ -75,6 +75,8 @@ impl SignedPeer {
         }
         if plain["path"] != "/graphql" { return RawOutcome::Failed { failure: RawFailure::deadline() }; }
         let body = &plain["body"];
+        // Every GraphQL attempt the transport hands over, also one the contract answers without admitting it.
+        self.handoffs.lock().unwrap().push(if body["query"].is_null() { "hash" } else { "document" });
         let (query, persisted) = (&body["query"], body.pointer("/extensions/persistedQuery"));
         let hash = persisted.and_then(|persisted| persisted["sha256Hash"].as_str());
         // Malformed: a query that is no text, a persisted extension without a hash, or neither a document nor a hash.

@@ -225,6 +225,44 @@ async fn successful_overlapping_nodes_reads_reuse_ids_at_999_ms_and_refetch_expi
     }).await;
 }
 
+/// Every admitted exchange with its IDs sorted, once each proves the signature, the document and the IDs 1, 2 and 3.
+#[track_caller]
+fn signed_exchanges_of_three(http: &SignedPeer) -> Vec<Exchange> {
+    let mut sent = http.exchanges.lock().unwrap().clone();
+    sent.iter_mut().for_each(|sent| sent.variables["ids"].as_array_mut().unwrap().sort_by(|left, right| left.as_str().cmp(&right.as_str())));
+    let signed = sent.iter().map(|sent| exchange(&["1", "2", "3"], sent.generation, &[])).collect::<Vec<_>>();
+    assert_eq!(sent, signed, "setup: signature, document and IDs of every admitted exchange");
+    sent
+}
+
+/// (admitted exchanges, GraphQL handoffs). A replayed or refused attempt adds a handoff and no admission.
+fn counts(http: &SignedPeer) -> (usize, Vec<&'static str>) { (http.exchanges.lock().unwrap().len(), http.handoffs.lock().unwrap().clone()) }
+
+/// The first read misses the persisted document by its hash and sends the document once.
+const FIRST: [&str; 2] = ["hash", "document"];
+/// A later exchange of the known document is one more handoff with the hash alone.
+const WARM: [&str; 3] = ["hash", "document", "hash"];
+
+/// Runs the first `read` with its reply held for 500 ms of clock time after its admission, then releases it.
+async fn reply_after_500_ms<T>(http: &SignedPeer, clock: &TestClock, read: impl std::future::Future<Output = T>) -> T {
+    let (admission, release) = http.hold_next_reply();
+    let mut read = std::pin::pin!(read);
+    tokio::select! {
+        biased;
+        _ = &mut read => panic!("setup: the first read ended before its reply left"),
+        entered = admission => entered.expect("setup: the peer dropped the held reply"),
+    }
+    assert_eq!(counts(http), (1, FIRST.to_vec()), "setup: (admissions, handoffs) before the clock moves");
+    clock.advance(500);
+    tokio::select! {
+        biased;
+        _ = &mut read => panic!("setup: the first read ended at +500 ms with its reply held"),
+        _ = std::future::ready(()) => {}
+    }
+    release.send(()).expect("setup: the held reply was abandoned");
+    read.await
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn delayed_nodes_reply_is_reused_for_1000_ms_from_settlement_not_dispatch() {
     let keys = Peer::new();
@@ -232,25 +270,10 @@ async fn delayed_nodes_reply_is_reused_for_1000_ms_from_settlement_not_dispatch(
         let (http, database, clock, _directory) = signed_database(keys).await;
         let ask = || database.nodes(database.session_epoch(), "Note".into(), "byIds".into(), ["1", "2", "3"].map(String::from).to_vec());
         let all = |generation| Ok::<_, String>(["1", "2", "3"].map(|id| note(id, generation)).to_vec());
-        let admitted = || http.exchanges.lock().unwrap().len();
+        let admitted = || counts(&http);
         let settle = |result: Result<Vec<WireRow>, DbError>| result.map(notes).map_err(|error| error.to_string());
 
-        let (admission, release) = http.hold_next_reply();
-        let mut first = std::pin::pin!(ask());
-        tokio::select! {
-            biased;
-            _ = &mut first => panic!("setup: the first read ended before its reply left"),
-            entered = admission => entered.expect("setup: the peer dropped the held reply"),
-        }
-        assert_eq!(admitted(), 1, "setup: admission before the clock moves");
-        clock.advance(500);
-        tokio::select! {
-            biased;
-            _ = &mut first => panic!("setup: the first read ended at +500 ms with its reply held"),
-            _ = std::future::ready(()) => {}
-        }
-        release.send(()).expect("setup: the held reply was abandoned");
-        let first = settle(first.await);
+        let first = settle(reply_after_500_ms(&http, &clock, ask()).await);
 
         // +1200 ms: 700 ms after settlement. A changed server value exposes a new exchange.
         clock.advance(700);
@@ -263,15 +286,12 @@ async fn delayed_nodes_reply_is_reused_for_1000_ms_from_settlement_not_dispatch(
         database.close_database().await.unwrap();
 
         assert_eq!(*http.faults.lock().unwrap(), Vec::<Value>::new(), "setup: the peer received an unexpected request");
-        let mut sent = http.exchanges.lock().unwrap().clone();
-        sent.iter_mut().for_each(|sent| sent.variables["ids"].as_array_mut().unwrap().sort_by(|left, right| left.as_str().cmp(&right.as_str())));
-        let signed = sent.iter().map(|sent| exchange(&["1", "2", "3"], sent.generation, &[])).collect::<Vec<_>>();
-        assert_eq!(sent, signed, "setup: signature, document and IDs of every admitted exchange");
+        let sent = signed_exchanges_of_three(&http);
         assert_eq!(sent.first().map(|sent| sent.generation), Some(1), "setup: initial generation");
         assert_eq!(
             (first, reused, renewed),
-            (all(1), (all(1), 1), (all(8), 2)),
-            "(first read released at +500 ms, (values, admitted exchanges) at +1200 ms, the same at +1500 ms)"
+            (all(1), (all(1), (1, FIRST.to_vec())), (all(8), (2, WARM.to_vec()))),
+            "(first read released at +500 ms, (values, (admissions, handoffs)) at +1200 ms, the same at +1500 ms)"
         );
         assert_eq!(sent, [1, 8].map(|generation| exchange(&["1", "2", "3"], generation, &[])));
     }).await;
