@@ -33,6 +33,7 @@ Keep test, implementation and documentation steps reviewable. Do not publish fai
 ## 2. Establish independent data paths
 
 - [ ] Generate typed Rust, Swift and Kotlin calls from one DSL. Reject ambiguous models and unsupported combinations before open.
+- [ ] Generate partitioned compound keys, atomic insert and patch, update without insertion and conditional edits. Prove history ordering and direct upgrade on both clients.
 - [ ] Separate local-only use, GraphQL, REST, custom codecs, Cable and object transfers. Prove plain and protected configurations independently.
 - [ ] Enforce origin and trust rules before sends. Protect credentials, bootstrap, account transitions and recovery of pending numbered exchanges.
 - [ ] Make consent, replay, clock correction, sequence allocation and credential turnover safe across cancellation, concurrent sends and process death.

@@ -151,3 +151,15 @@ A hidden record can produce `NOT_FOUND`. Delete nothing based on that code alone
 Node selections default to `absence: :retain`. Use `absence: :authoritative` only when the source guarantees that the missing item was deleted. A server that hides restricted items behind the same error cannot supply this guarantee.
 
 For 101 IDs split into groups of 100 and 1, a lost second response leaves the first 100 results intact. After retries end, the last position reports the exchange failure. Repeated IDs retain their original positions.
+
+## Save a local row by a compound key
+
+In the 7.0 design, declare both identifiers in one unique key. A collection and an item together identify a progress row. Two collections can contain the same item. An ordinary index speeds up a search but does not make a pair unique.
+
+For a new entry, supply the title and progress as insert values. Supply progress alone in the update patch. A later save retains the original title. To edit only existing entries, use update by key. A missing entry stays absent. If you require a specific revision, a missing or changed entry returns a conflict.
+
+Use the returned row and revision for that edit. An ordered history subscription shows the latest committed order and can skip intermediate orders. When upgrading, map conflicting keys explicitly before activating the new database.
+
+Use the version of the row you edited. Changes to other rows do not invalidate it. A deleted and recreated entry has a new identity. Expect a conflict if you submit its previous version. Text keys compare exact UTF-8 bytes. Keep their spelling consistent across devices.
+
+Progress can move backwards. Save a new ordering value explicitly when a replay belongs at the top of the list. In a batch, a missing update target is skipped. A version conflict cancels the entire batch. For a remote record, edit only its local annotations through the stored identity.
