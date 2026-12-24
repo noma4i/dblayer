@@ -398,7 +398,7 @@ async fn missing_or_empty_file_beside_recovery_material_refuses_a_fresh_database
             query.query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect()
         };
         let tree = |folder: &Path| std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path())
-            .map(|path| (path.clone(), (std::fs::metadata(&path).unwrap().ino(), std::fs::read(&path).unwrap())))
+            .map(|path| (path.clone(), (std::fs::metadata(&path).unwrap().ino(), std::fs::read(&path).ok())))
             .collect::<std::collections::BTreeMap<_, _>>();
 
         let mut problems = Vec::new();
@@ -416,26 +416,57 @@ async fn missing_or_empty_file_beside_recovery_material_refuses_a_fresh_database
             assert!(!material.is_empty());
             assert_eq!(main == original, mode == "WAL", "{mode}: WAL holds the commit; the journal undoes a spilled write");
             if mode == "WAL" { expected.push("bread".into()) }
-            let control = directory.path().join(format!("control{suffix}"));
-            std::fs::write(&control, &main).unwrap();
-            std::fs::write(directory.path().join(format!("control{suffix}{suffix}")), &material).unwrap();
-            assert_eq!(rows(&Connection::open(&control).unwrap()), expected, "{mode}: matching original restores");
+            // What plain SQLite makes of a main file beside this companion, on a separate copy.
+            let recover = |content: &[u8], beside: Option<&[u8]>| -> rusqlite::Result<(String, Vec<String>)> {
+                let folder = tempfile::tempdir().unwrap();
+                let path = folder.path().join("copy.sqlite");
+                std::fs::write(&path, content).unwrap();
+                if let Some(beside) = beside { std::fs::write(folder.path().join(format!("copy.sqlite{suffix}")), beside).unwrap() }
+                let database = Connection::open(&path)?;
+                let check: String = database.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+                let mut query = database.prepare("SELECT title FROM recipe ORDER BY id")?;
+                let found = query.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
+                Ok((check, found))
+            };
+            let restored = ("ok".to_owned(), expected.clone());
+            assert_eq!(recover(&main, Some(&material)).unwrap(), restored, "{mode}: matching original restores");
+            // Only a prefix SQLite cannot restore proves that Storage is required.
+            for (length, beside) in [64, 512].into_iter().flat_map(|length| [(length, Some(&material[..])), (length, None)]) {
+                let verdict = recover(&main[..length], beside);
+                let summary = verdict.as_ref().map(|(check, found)| (check, found.len(), *found == expected));
+                let with = if beside.is_some() { "with companion" } else { "alone" };
+                eprintln!("{suffix} prefix {length} of {} {with}: integrity, rows, original rows = {summary:?}", main.len());
+                assert!(
+                    matches!(&verdict, Err(rusqlite::Error::SqliteFailure(error, _)) if error.code == rusqlite::ErrorCode::DatabaseCorrupt),
+                    "{suffix} prefix {length} {with} is not proven corrupt: {verdict:?}"
+                );
+            }
 
             let shm = (mode == "WAL").then(|| std::fs::read(directory.path().join("source-wal-shm")).unwrap());
             let companions = std::iter::once((suffix, material, true)).chain(shm.map(|bytes| ("-shm", bytes, false)));
             for (companion_suffix, bytes, recovers) in companions {
                 assert!(!bytes.is_empty(), "{companion_suffix}");
                 let foreign = b"id,text\n1,selected by mistake\n".repeat(64);
-                let incomplete = [("missing", None), ("emptied", Some(Vec::new())), ("foreign", Some(foreign))];
-                for (name, content) in incomplete.into_iter().take(if recovers { 3 } else { 2 }) {
+                // Prefixes of the matching source: the signature survives, the database does not.
+                let [header, first_page] = [64, 512].map(|length| main[..length].to_vec());
+                assert!(header.starts_with(b"SQLite format 3\0") && main.len() > first_page.len(), "{mode}");
+                // Name, main file content, whether the companion lies beside it.
+                let selections = [("missing", None, true), ("emptied", Some(Vec::new()), true), ("foreign", Some(foreign), true),
+                    ("partial header", Some(header.clone()), true), ("first page", Some(first_page.clone()), true),
+                    ("intact", Some(main.clone()), true),
+                    ("partial header alone", Some(header), false), ("first page alone", Some(first_page), false)];
+                for (name, content, beside) in selections.into_iter().take(if recovers { 8 } else { 2 }) {
+                    // Plain SQLite restores the intact copy to an unrelated schema, so the refusal is about ownership.
+                    let required = if name == "intact" { "Config(InvalidFormat)" } else { "Storage" };
                     let folder = tempfile::tempdir().unwrap();
                     let path = folder.path().join("library.sqlite");
                     let companion = folder.path().join(format!("library.sqlite{companion_suffix}"));
                     if let Some(content) = content { std::fs::write(&path, content).unwrap() }
-                    std::fs::write(&companion, &bytes).unwrap();
+                    if beside { std::fs::write(&companion, &bytes).unwrap() }
                     let before = tree(folder.path());
                     let outcome = match open(&path).await {
                         Err(DbError::Storage { .. }) => "Storage".to_owned(),
+                        Err(DbError::Config { code: ConfigCode::InvalidFormat, .. }) => "Config(InvalidFormat)".to_owned(),
                         Err(error) => format!("refused as {error:?}"),
                         Ok(database) => format!("opened, close: {:?}", database.close_database().await),
                     };
@@ -444,10 +475,13 @@ async fn missing_or_empty_file_beside_recovery_material_refuses_a_fresh_database
                         .map(|entry| entry.file_name().unwrap().to_owned()).collect::<std::collections::BTreeSet<_>>();
                     let evidence = format!("{companion_suffix} {name}: {outcome}, changed {changed:?}");
                     eprintln!("{evidence}");
-                    if outcome != "Storage" || !changed.is_empty() { problems.push(evidence) }
-                    if name != "foreign" {
+                    if outcome != required || !changed.is_empty() { problems.push(evidence) }
+                    if matches!(name, "missing" | "emptied") {
                         std::fs::rename(&companion, directory.path().join(format!("{name}{companion_suffix}-aside"))).ok();
-                        open(&path).await.unwrap().close_database().await.unwrap();
+                        match open(&path).await {
+                            Ok(database) => database.close_database().await.unwrap(),
+                            Err(error) => problems.push(format!("{companion_suffix} {name}: reopen without companion: {error:?}")),
+                        }
                     }
                 }
             }
