@@ -18,25 +18,42 @@ async fn independent_openers_cannot_bypass_process_ownership() {
             let attempt = open(owner.clone(), name);
             tokio::spawn(async move {
                 tokio::time::timeout(std::time::Duration::from_secs(2), ready.wait()).await.expect("second opener never reached the barrier");
-                (owner, attempt.await)
+                (owner, name, attempt.await)
             })
         };
         let (a, b) = tokio::join!(launch("first.sqlite"), launch("second.sqlite"));
-        let (winner, original, other) = match (a.unwrap(), b.unwrap()) {
-            ((winner, Ok(db)), (other, Err(DbError::Invalid { .. }))) |
-            ((other, Err(DbError::Invalid { .. })), (winner, Ok(db))) => (winner, db, other),
-            ((_, Ok(left)), (_, Ok(right))) => {
+        let (winner, original, other, lost) = match (a.unwrap(), b.unwrap()) {
+            ((winner, _, Ok(db)), (other, lost, Err(DbError::Invalid { .. }))) |
+            ((other, lost, Err(DbError::Invalid { .. })), (winner, _, Ok(db))) => (winner, db, other, lost),
+            ((_, _, Ok(left)), (_, _, Ok(right))) => {
                 left.close_database().await.unwrap();
                 right.close_database().await.unwrap();
                 panic!("two independent openers acquired the process slot");
             }
-            ((_, left), (_, right)) => panic!("unexpected open results: {:?}, {:?}", left.err(), right.err()),
+            ((_, _, left), (_, _, right)) => panic!("unexpected open results: {:?}, {:?}", left.err(), right.err()),
         };
         assert!(winner.opened().is_ok());
-        assert!(other.opened().is_err());
+        assert!(matches!(other.opened(), Err(DbError::NotOpen { .. })));
+        assert!(!directory.path().join(lost).exists(), "the refused open created its database file");
+        let third = OpenDatabase::new();
+        let refused = async |name: &'static str| {
+            match open(third.clone(), name).await {
+                Err(DbError::Invalid { .. }) => {}
+                Err(error) => panic!("unexpected refusal of a third opener: {error:?}"),
+                Ok(intruder) => {
+                    intruder.close_database().await.unwrap();
+                    panic!("a third opener acquired the held process slot at {name}");
+                }
+            }
+            assert!(matches!(third.opened(), Err(DbError::NotOpen { .. })));
+            assert!(!directory.path().join(name).exists(), "the refused open created {name}");
+        };
+        refused("while-winner.sqlite").await;
+        winner.opened().unwrap().session_status().unwrap();
         original.close_database().await.unwrap();
-        let next = open(other.clone(), "next.sqlite").await.unwrap();
+        let next = open(other.clone(), lost).await.expect("the losing opener cannot reuse its path after release");
         original.close_database().await.unwrap();
+        refused("while-successor.sqlite").await;
         other.opened().unwrap().session_status().unwrap();
         next.session_status().unwrap();
         next.close_database().await.unwrap();
