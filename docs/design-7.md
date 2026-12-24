@@ -42,7 +42,7 @@ Compare local latency separately on Apple and Android hardware. Freeze the three
 
 ### Ordered GraphQL results
 
-For an ordered nodes query, each returned ID must match its request position. If two objects trade places, every position in that exchange reports Invalid. Other exchanges keep their results. The database keeps the previous rows, including unchanged neighbors, and inserts nothing from that answer. A later valid read can update the same IDs.
+For an ordered nodes query, expect one position per ID sent. A null occupies a position. A missing or extra position invalidates the entire answer. Each returned ID must match its request position. If two objects trade places, every position in that exchange reports Invalid. Other exchanges keep their results. The database keeps the previous rows, including unchanged neighbors, and inserts nothing from that answer. A later valid read can update the same IDs.
 
 ### When one field fails
 

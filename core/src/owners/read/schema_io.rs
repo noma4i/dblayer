@@ -186,11 +186,13 @@ impl WindowCodec for SchemaWindowCodec {
                 })?;
                 (declared, params, remote.shape.clone(), remote.root.clone().unwrap_or_else(|| operation.root_path.clone()), remote.total_from.clone())
             }
-            WindowKind::Nodes { .. } => {
+            WindowKind::Nodes { ids } => {
                 let declared = self.nodes_relation(model)?;
                 let remote = declared.remote.as_ref().ok_or_else(|| format!("the nodes read of {model} is no remote relation"))?;
                 let operation = self.operation(&remote.operation)?;
-                (declared, Map::new(), RemoteShape::List { coverage: Coverage::Complete }, remote.root.clone().unwrap_or_else(|| operation.root_path.clone()), None)
+                let root = remote.root.clone().unwrap_or_else(|| operation.root_path.clone());
+                ordered_identity(spec, &ids, root_value(&data, &root))?;
+                (declared, Map::new(), RemoteShape::List { coverage: Coverage::Complete }, root, None)
             }
         };
         let extracted = extract(&data, &root, &shape, total_from.as_deref()).map_err(|error| error.to_string())?;
@@ -204,12 +206,19 @@ impl WindowCodec for SchemaWindowCodec {
         let total = extracted.page_info.as_ref().and_then(|info| info.total);
         let absent = match key.kind()? {
             WindowKind::Relation { params, .. } if declared.node == Some(NodeRead::One) => params.get(crate::schema::NODE_PARAM).and_then(Value::as_str).filter(|_| absent_answer || root_value(&data, &root) == Some(&Value::Null)).map(|id| vec![id.to_string()]).unwrap_or_default(),
-            WindowKind::Nodes { ids } => root_value(&data, &root).and_then(Value::as_array).filter(|items| items.len() == ids.len()).map(|items| ids.iter().zip(items).filter(|(_, item)| item.is_null()).map(|(id, _)| id.clone()).collect()).unwrap_or_default(),
+            WindowKind::Nodes { ids } => root_value(&data, &root).and_then(Value::as_array).map(|items| ids.iter().zip(items).filter(|(_, item)| item.is_null()).map(|(id, _)| id.clone()).collect()).unwrap_or_default(),
             WindowKind::Relation { .. } => Vec::new(),
         };
         let (rows, payload) = page_rows(normalized, total, absent);
         Ok(AnswerPage { page, rows, cursor, dependency_models, payload, marker: None, more })
     }
+}
+
+/// A nodes answer has one member per sent id. A supplied id equals the one at its position; an object of another type may supply none.
+fn ordered_identity(spec: &crate::schema::ModelSpec, asked: &[String], answered: Option<&Value>) -> Result<(), String> {
+    let carries = |id: &String, item: &Value| item.is_null() || item.as_object().is_some_and(|object| spec.field("id").and_then(|field| field.read(object)).is_none_or(|got| read_id(&got).is_some_and(|got| got.as_str() == id)));
+    let Some(items) = answered.and_then(Value::as_array) else { return Ok(()) };
+    if items.len() == asked.len() && asked.iter().zip(items).all(|(id, item)| carries(id, item)) { Ok(()) } else { Err("the nodes answer does not match the asked ids by position".into()) }
 }
 
 fn media_integer(value: &Value, field: &str) -> Result<i64, String> {
