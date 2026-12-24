@@ -4,15 +4,15 @@ use crate::test_wait::within;
 use crate::value::{ScalarKind, SortDirection};
 use std::sync::Arc;
 
-struct Notes {
+pub(super) struct Notes {
     _directory: tempfile::TempDir,
     _owner: Arc<OpenDatabase>,
-    database: Arc<Database>,
-    id: String,
-    query: QuerySpec,
+    pub(super) database: Arc<Database>,
+    pub(super) id: String,
+    pub(super) query: QuerySpec,
 }
 
-async fn open_notes() -> Notes {
+pub(super) async fn open_notes() -> Notes {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("notes.sqlite").to_str().unwrap().to_owned();
     let mut model = ModelSpec::new("Note", vec![FieldSpec::scalar("id", ScalarKind::Id), FieldSpec::scalar("text", ScalarKind::Str)]);
@@ -174,7 +174,7 @@ async fn state_iterator_delivers_the_first_terminal_cause_after_both_cancel_and_
     }).await;
 }
 
-fn contents(rows: &[WireRow]) -> Vec<(String, Vec<Cell>)> {
+pub(super) fn contents(rows: &[WireRow]) -> Vec<(String, Vec<Cell>)> {
     rows.iter().map(|row| (row.id.clone(), row.cells.clone())).collect()
 }
 
@@ -199,23 +199,23 @@ fn apply(mut held: Vec<WireRow>, edits: &[RowEdit]) -> Option<Vec<WireRow>> {
     Some(held)
 }
 
-async fn bounded(label: &str, wait: impl std::future::Future<Output = Option<ReadValue>>) -> Result<Option<ReadValue>, String> {
+pub(super) async fn bounded(label: &str, wait: impl std::future::Future<Output = Option<ReadValue>>) -> Result<Option<ReadValue>, String> {
     tokio::time::timeout(std::time::Duration::from_secs(1), wait).await.map_err(|_| format!("{label} timed out"))
 }
 
-fn poll_with<F: std::future::Future>(wait: std::pin::Pin<&mut F>, waker: &std::task::Waker) -> std::task::Poll<F::Output> {
+pub(super) fn poll_with<F: std::future::Future>(wait: std::pin::Pin<&mut F>, waker: &std::task::Waker) -> std::task::Poll<F::Output> {
     wait.poll(&mut std::task::Context::from_waker(waker))
 }
 
 #[derive(Default)]
-struct Wakes(tokio::sync::Notify);
+pub(super) struct Wakes(pub(super) tokio::sync::Notify);
 
 impl std::task::Wake for Wakes {
     fn wake(self: Arc<Self>) { self.0.notify_one(); }
 }
 
 /// Polls again only after the listener was woken. The deadline covers the wake alone and never polls the wait.
-async fn after_wakes<F: std::future::Future>(mut wait: std::pin::Pin<Box<F>>, wakes: Arc<Wakes>, mut polled: std::task::Poll<F::Output>) -> Result<F::Output, &'static str> {
+pub(super) async fn after_wakes<F: std::future::Future>(mut wait: std::pin::Pin<Box<F>>, wakes: Arc<Wakes>, mut polled: std::task::Poll<F::Output>) -> Result<F::Output, &'static str> {
     let waker = std::task::Waker::from(wakes.clone());
     loop {
         if let std::task::Poll::Ready(value) = polled { return Ok(value); }
