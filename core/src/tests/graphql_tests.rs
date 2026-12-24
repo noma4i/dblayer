@@ -162,14 +162,40 @@ async fn lost_standard_mutation_answer_is_unconfirmed_without_a_second_dispatch(
 #[tokio::test(flavor = "multi_thread")]
 async fn disabling_message_protection_never_permits_cleartext_http() {
     within(async {
-        let http = Arc::new(Endpoint::default());
-        let result = connect("http://graphql.test/graphql", http.clone()).await;
-        if let Ok(database) = &result {
-            database.close_database().await.unwrap();
+        let mut holds = true;
+        let mut observed = Vec::new();
+        for origin in [
+            "http://graphql.test/graphql",
+            "HtTp://graphql.test/graphql",
+            "http://localhost/graphql",
+            "http://127.0.0.1/graphql",
+            "http://[::1]/graphql",
+            "http://graphql.test:443/graphql",
+        ] {
+            let http = Arc::new(Endpoint::default());
+            let opened = connect(origin, http.clone()).await;
+            let dispatched_at_open = http.requests.lock().unwrap().len();
+            let (refused, outcome) = match opened {
+                Err(error) => (matches!(error, DbError::Config { code: ConfigCode::InvalidRequest, .. }), format!("open {error:?}")),
+                Ok(database) => {
+                    let online = database.set_online(true).await;
+                    let (entered, _observer) = oneshot::channel();
+                    let (release, gate) = oneshot::channel();
+                    release.send("answered".to_string()).unwrap();
+                    *http.held.lock().unwrap() = Some((entered, gate));
+                    let call = database.call(database.session_epoch(), "Lookup".into(), r#"{"id":"7"}"#.into()).await;
+                    let closed = database.close_database().await;
+                    (false, format!("open accepted; online {online:?}; call {call:?}; close {closed:?}"))
+                }
+            };
+            let dispatched: Vec<_> = http.requests.lock().unwrap().iter().map(|sent| sent.url.clone()).collect();
+            let unexpected = http.unexpected.load(Ordering::SeqCst);
+            // Sole ownership after a refusal leaves nothing that could still dispatch later.
+            let owners = Arc::strong_count(&http);
+            holds &= refused && dispatched_at_open == 0 && dispatched.is_empty() && unexpected == 0 && owners == 1;
+            observed.push(format!("{origin}: {outcome}; dispatches at open {dispatched_at_open}; dispatches in total {} {dispatched:?}; unexpected {unexpected}; transport owners {owners}", dispatched.len()));
         }
-        assert!(http.requests.lock().unwrap().is_empty());
-        assert_eq!(http.unexpected.load(Ordering::SeqCst), 0);
-        assert!(matches!(result, Err(DbError::Config { code: ConfigCode::InvalidRequest, .. })), "expected cleartext refusal, got {:?}", result.map(|_| ()));
+        assert!(holds, "cleartext origin not refused before dispatch:\n{}", observed.join("\n"));
     }).await;
 }
 
