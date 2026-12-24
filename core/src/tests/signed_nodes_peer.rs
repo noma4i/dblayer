@@ -1,0 +1,91 @@
+//! Sealed transport of a signed `nodes` read. It records each answered document without key material.
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+use super::numbered_peer::{seal, Peer};
+use crate::ffi::{ByteProgress, CableEvents, CableOutcome, CredentialStore, DbError, HttpRequest, PutFile, PutTarget, RawFailure, RawOutcome, Transport};
+use crate::server_contract::refusal;
+use crate::transport::TransferIdentity;
+
+/// One `nodes` request the contract admitted, with the verified document its hash stands for. `moved` holds the positions whose answered ID differs from the sent one.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Exchange { pub line: String, pub signed: bool, pub operation: Value, pub document: Value, pub variables: Value, pub generation: i64, pub moved: Vec<usize> }
+
+pub(super) struct SignedPeer { pub peer: Mutex<Peer>, pub generation: AtomicI64, pub exchanges: Mutex<Vec<Exchange>>, pub faults: Mutex<Vec<Value>>, credential: Mutex<Value> }
+
+impl SignedPeer {
+    pub(super) fn new(peer: Peer) -> Self {
+        Self { peer: Mutex::new(peer), generation: AtomicI64::new(1), exchanges: Default::default(), faults: Default::default(), credential: Default::default() }
+    }
+
+    /// A setup fault is kept as evidence and answered with a final error, so nothing retries or panics.
+    fn fault(&self, plain: &Value) -> RawOutcome { RawOutcome::response(200, seal(plain, self.refuse(plain))) }
+
+    fn refuse(&self, plain: &Value) -> Value {
+        self.faults.lock().unwrap().push(plain["body"]["variables"].clone());
+        refusal("setup: unexpected request")
+    }
+}
+
+#[async_trait::async_trait]
+impl Transport for SignedPeer {
+    fn app_headers(&self) -> HashMap<String, String> { HashMap::new() }
+    fn rotate_connections(&self) {}
+
+    async fn send(&self, request: HttpRequest) -> RawOutcome {
+        let mut peer = self.peer.lock().unwrap();
+        let plain = peer.open(&request.body);
+        if plain["path"] == "/sign-in" {
+            let answer = peer.exchange(&plain, |_| {
+                *self.credential.lock().unwrap() = plain["credential"].clone();
+                json!({"data":{"effect":1}})
+            });
+            return answer.map_or_else(|| self.fault(&plain), |answer| RawOutcome::response(200, answer));
+        }
+        if plain["path"] != "/graphql" { return RawOutcome::Failed { failure: RawFailure::deadline() }; }
+        let body = &plain["body"];
+        let (query, persisted) = (&body["query"], body.pointer("/extensions/persistedQuery"));
+        let hash = persisted.and_then(|persisted| persisted["sha256Hash"].as_str());
+        // Malformed: a query that is no text, a persisted extension without a hash, or neither a document nor a hash.
+        let malformed = !(query.is_null() || query.is_string()) || (persisted.is_some() && hash.is_none()) || (query.is_null() && hash.is_none());
+        if malformed { return self.fault(&plain); }
+        if let (Some(query), Some(hash)) = (query.as_str(), hash) {
+            let digest: String = Sha256::digest(query.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect();
+            if digest != hash { return self.fault(&plain); }
+        }
+        // Only an admitted new request reads the current script and publishes facts; a replay keeps its stored answer.
+        let answer = peer.exchange(&plain, |contract| {
+            if let (Some(query), Some(hash)) = (query.as_str(), hash) { contract.register_document(hash, query); }
+            let document = query.as_str().or_else(|| hash.and_then(|hash| contract.document(hash)));
+            let generation = self.generation.load(Ordering::SeqCst);
+            let wanted = if generation == 1 { 3 } else { 4 };
+            let Some(ids) = body["variables"]["ids"].as_array().filter(|ids| ids.len() == wanted && ids.iter().all(Value::is_string)) else {
+                return self.refuse(&plain);
+            };
+            let mut nodes: Vec<Value> = ids.iter().map(|id| json!({"__typename":"Note","id":id,"text":format!("{}-{generation}", id.as_str().unwrap_or_default()),"rank":generation})).collect();
+            // Generation 2 is the malformed one: two whole objects trade places inside a valid prefix and suffix.
+            if generation == 2 { nodes.swap(1, 2); }
+            let moved = (0..ids.len()).filter(|at| nodes[*at]["id"] != ids[*at]).collect();
+            let signed = plain["credential"].is_string() && plain["credential"] == *self.credential.lock().unwrap();
+            self.exchanges.lock().unwrap().push(Exchange { line: format!("{} {}", request.method, request.url), signed, operation: body["operationName"].clone(), document: json!(document), variables: body["variables"].clone(), generation, moved });
+            json!({"data":{"nodes":nodes}})
+        });
+        answer.map_or_else(|| self.fault(&plain), |answer| RawOutcome::response(200, answer))
+    }
+
+    async fn open_cable(&self, _: String, _: HashMap<String, String>, _: u64, _: Arc<dyn CableEvents>) -> CableOutcome { CableOutcome::Failed { failure: RawFailure::deadline(), handshake_status: None } }
+    async fn put(&self, _: PutTarget, _: PutFile, _: TransferIdentity, _: Arc<ByteProgress>) -> RawOutcome { RawOutcome::Failed { failure: RawFailure::deadline() } }
+}
+
+#[derive(Default)]
+pub(super) struct Vault(Mutex<Option<String>>);
+
+impl CredentialStore for Vault {
+    fn get(&self) -> Result<Option<String>, DbError> { Ok(self.0.lock().unwrap().clone()) }
+    fn set(&self, credential: String) -> Result<(), DbError> { *self.0.lock().unwrap() = Some(credential); Ok(()) }
+    fn clear(&self) -> Result<(), DbError> { *self.0.lock().unwrap() = None; Ok(()) }
+}
