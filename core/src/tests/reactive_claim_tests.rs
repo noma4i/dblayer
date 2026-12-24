@@ -1,4 +1,4 @@
-use super::reactive_end_tests::{after_wakes, bounded, contents, open_notes, poll_with, Wakes};
+use super::reactive_end_tests::{advance, after_wakes, bounded, contents, open_notes, poll_with, Wakes};
 use crate::ffi::{Cell, EndCause, ReadClaim, ReadRequest, ReadStream, ReadValue};
 use crate::test_wait::within;
 use std::sync::Arc;
@@ -18,6 +18,34 @@ async fn first_rows<E: std::fmt::Debug>(stream: &ReadStream, claim: Result<ReadC
 
 fn refused_as_invalid(claim: &Result<ReadClaim, &'static str>) -> bool {
     matches!(claim, Ok(ReadClaim::Ended { cause: EndCause::Invalid { .. } }))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn state_iterator_outlives_the_ordered_handle_that_subscribed_it() {
+    within(async {
+        let notes = open_notes().await;
+        let ordered = notes.database.in_order();
+        let stream = ordered.subscribe_values(ordered.session_epoch(), ReadRequest::List { query: notes.query.clone() });
+        drop(ordered);
+
+        let claim = claim_within(&stream).await;
+        let Ok(ReadClaim::Claimed { reader }) = claim else { panic!("claim after the ordered handle was dropped: {claim:?}") };
+        let initial = bounded("initial pull", stream.pull(reader)).await;
+        let Ok(Some(ReadValue::Snapshot { revision, rows, .. })) = initial else { panic!("no complete initial value: {initial:?}") };
+        assert_eq!(contents(&rows), [(notes.id.clone(), vec![Cell::Text { value: "kept".into() }])]);
+
+        let mut wait = Box::pin(stream.pull(reader));
+        let wakes = Arc::new(Wakes::default());
+        let first_poll = poll_with(wait.as_mut(), &Waker::from(wakes.clone()));
+        assert!(first_poll.is_pending(), "setup: a wait with no change available completed: {first_poll:?}");
+
+        let edit = notes.database.update(notes.database.session_epoch(), "Note".into(), notes.id.clone(), r#"{"text":"edited"}"#.into(), "{}".into());
+        tokio::time::timeout(std::time::Duration::from_secs(1), edit).await.expect("the edit through the retained database did not complete").unwrap();
+        let next = after_wakes(wait, wakes, first_poll).await;
+        let delivered = advance(&next, revision, &rows).map(|(_, rows)| contents(&rows));
+        assert_eq!(delivered, Some(vec![(notes.id.clone(), vec![Cell::Text { value: "edited".into() }])]), "the pending pull did not deliver the edit on a newer revision than {revision}: {next:?}");
+        notes.database.close_database().await.unwrap();
+    }).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

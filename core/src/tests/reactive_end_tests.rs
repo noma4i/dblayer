@@ -281,7 +281,7 @@ async fn state_iterator_keeps_delivering_after_one_pending_wait_is_dropped() {
     }).await;
 }
 
-fn advance(answer: &Result<Option<ReadValue>, &'static str>, base: i64, held: &[WireRow]) -> Option<(i64, Vec<WireRow>)> {
+pub(super) fn advance(answer: &Result<Option<ReadValue>, &'static str>, base: i64, held: &[WireRow]) -> Option<(i64, Vec<WireRow>)> {
     match answer {
         Ok(Some(ReadValue::Snapshot { revision, rows, .. })) if *revision > base => Some((*revision, rows.clone())),
         Ok(Some(ReadValue::Delta { base: from, revision, edits, .. })) if *from == base && *revision > base => apply(held.to_vec(), edits).map(|rows| (*revision, rows)),

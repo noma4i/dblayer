@@ -7,4 +7,5 @@ mod signed_nodes_peer;
 mod public_nodes_tests;
 mod reactive_end_tests;
 mod reactive_claim_tests;
+mod reactive_cause_tests;
 mod durable_open_tests;
