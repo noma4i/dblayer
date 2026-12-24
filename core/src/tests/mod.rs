@@ -2,6 +2,8 @@ mod lifetime_tests;
 mod migration_tests;
 mod graphql_tests;
 mod migration_refusal_tests;
+mod numbered_peer;
+mod signed_nodes_peer;
 mod public_nodes_tests;
 mod reactive_end_tests;
 mod durable_open_tests;

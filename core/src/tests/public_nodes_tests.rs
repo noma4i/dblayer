@@ -2,6 +2,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use super::numbered_peer::Peer;
+use super::signed_nodes_peer::{Exchange, SignedPeer, Vault};
+use crate::ffi::{DbError, EncryptedConfig, EncryptedEndpoints, EncryptedOperationClass, EncryptedSessionOperation, TestClock, WireRow};
 use crate::ffi::{ByteProgress, CableEvents, CableOutcome, Cell, Config, Database, HttpRequest, OpenDatabase, OpenOptions, OpenPorts, OperationDefinition, PutFile, PutTarget, RawFailure, RawOutcome, SessionStanding, Transport};
 use crate::schema::{Coverage, FieldSpec, ModelSpec, NodeRead, RelationSpec, RemoteShape, RemoteSpec, Storage};
 use crate::test_wait::within;
@@ -77,6 +80,71 @@ async fn open(owner: &OpenDatabase, path: String, http: Arc<Notes>) -> Arc<Datab
     let options = OpenOptions { operations: vec![OperationDefinition { name: "NoteNodes".into(), document: DOCUMENT.into() }] };
     let ports = OpenPorts { endpoint: Some(ENDPOINT.into()), transport: Some(http), ..Default::default() };
     owner.open(Config { path: Some(path) }, schema(), options, ports, None).await.expect("database open refused")
+}
+
+type Note = (String, Vec<Cell>);
+
+fn note(id: &str, generation: i64) -> Note {
+    (id.into(), vec![Cell::Text { value: format!("{id}-{generation}") }, Cell::Int { value: generation }])
+}
+
+fn notes(rows: Vec<WireRow>) -> Vec<Note> { rows.into_iter().map(|row| (row.id, row.cells)).collect() }
+
+/// The stored rows of ids 1..4, each with its revision.
+async fn stored_notes(database: &Database) -> Vec<Option<(i64, Note)>> {
+    let mut rows = Vec::new();
+    for id in ["1", "2", "3", "4"] {
+        let row = database.read_row(database.session_epoch(), "Note".into(), id.into()).await.expect("stored read refused");
+        rows.push(row.map(|row| (row.revision, (row.id, row.cells))));
+    }
+    rows
+}
+
+fn contents(rows: &[Option<(i64, Note)>]) -> Vec<Option<Note>> { rows.iter().map(|row| row.as_ref().map(|(_, note)| note.clone())).collect() }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn swapped_ordered_nodes_are_refused_without_landing() {
+    let (peer, server_key, pin) = Peer::new();
+    within(async {
+        let http = Arc::new(SignedPeer::new(peer));
+        let session = EncryptedSessionOperation { path: "/sign-in".into(), class: EncryptedOperationClass::Login };
+        let endpoints = EncryptedEndpoints { graphql: "/graphql".into(), cable: "/cable".into(), logout: "/logout".into(), bootstrap: "/bootstrap".into(), session_operations: [("signIn".into(), session)].into() };
+        let encrypted = EncryptedConfig { origin: "https://peer.test".into(), server_key, pin, endpoints, protocol_label: "test".into(), cable_purpose: "test".into(), cable_channel: "test".into() };
+        let ports = OpenPorts { encrypted: Some(encrypted), credentials: Some(Arc::new(Vault::default())), executor: Some(http.clone()), ..Default::default() };
+        let options = OpenOptions { operations: vec![OperationDefinition { name: "NoteNodes".into(), document: DOCUMENT.into() }] };
+        let directory = tempfile::tempdir().unwrap();
+        let config = Config { path: Some(directory.path().join("signed.sqlite").to_str().unwrap().to_owned()) };
+        let clock = TestClock::new(1_000);
+        let database = OpenDatabase::new().open_with_clock(config, schema(), ports, clock.clone(), options, None).await.expect("database open refused");
+        database.set_online(true).await.unwrap();
+        database.session_call("signIn".into(), json!({"value":"account"}).to_string()).await.expect("login refused");
+        let ask = |ids: &[&str]| database.nodes(database.session_epoch(), "Note".into(), "byIds".into(), ids.iter().map(|id| id.to_string()).collect());
+
+        let reference = notes(ask(&["1", "2", "3"]).await.expect("reference read refused"));
+        assert_eq!(reference, ["1", "2", "3"].map(|id| note(id, 1)));
+        let before = stored_notes(&database).await;
+        assert_eq!(contents(&before), [Some(note("1", 1)), Some(note("2", 1)), Some(note("3", 1)), None]);
+        let asked = ["4", "3", "2", "1"];
+        // Each later ask starts past the 1 s repeat suppression, so no earlier result can answer it.
+        clock.advance(1_001);
+        http.generation.store(2, Ordering::SeqCst);
+        let swapped = ask(&asked).await.map(notes);
+        let after = stored_notes(&database).await;
+        clock.advance(1_001);
+        http.generation.store(3, Ordering::SeqCst);
+        let recovered = ask(&asked).await.map(notes).map_err(|error| error.to_string());
+        let updated = contents(&stored_notes(&database).await);
+        database.close_database().await.unwrap();
+
+        assert_eq!(*http.faults.lock().unwrap(), Vec::<Value>::new(), "setup: the peer received an unexpected vector");
+        let mut sent = http.exchanges.lock().unwrap().clone();
+        sent.iter_mut().for_each(|exchange| exchange.variables["ids"].as_array_mut().unwrap().sort_by(|left, right| left.as_str().cmp(&right.as_str())));
+        let exchange = |ids: &[&str], generation, moved: &[usize]| Exchange { line: "POST https://peer.test/graphql".into(), signed: true, operation: json!("NoteNodes"), document: json!(DOCUMENT), variables: json!({ "ids": ids }), generation, moved: moved.to_vec() };
+        assert_eq!(sent, [exchange(&["1", "2", "3"], 1, &[]), exchange(&["1", "2", "3", "4"], 2, &[1, 2]), exchange(&["1", "2", "3", "4"], 3, &[])]);
+
+        let expected = (true, before, Ok(asked.map(|id| note(id, 3)).to_vec()), ["1", "2", "3", "4"].map(|id| Some(note(id, 3))).to_vec());
+        assert_eq!((matches!(swapped, Err(DbError::Invalid { .. })), after, recovered, updated), expected, "(refused, rows after the swap, later read, rows after it); the swapped read answered {swapped:?}");
+    }).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

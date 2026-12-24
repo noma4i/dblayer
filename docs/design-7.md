@@ -39,3 +39,7 @@ Ending an account ends its streams. Create new observations for the next account
 Subscribe to scheduling decisions before changing connectivity. Match the observation token, database generation and event ordinal. Wait for scheduling completion across reads and sockets. Follow linked decisions through withdrawal and permit return. Check which keys stayed local, joined work or acquired pending or dispatched work. Compare against actual transport requests and subsequent local delivery. A missing ordinal makes the observation inconclusive. An empty request log alone proves nothing.
 
 Compare local latency separately on Apple and Android hardware. Freeze the three slowest baseline scenarios at 10,000 rows per platform. Require half their p95 and no reproducible regressions elsewhere. Include cold and warm runs, memory, work and wakeups. Lost results invalidate a run. At settled idle, expect no polling.
+
+### Ordered GraphQL results
+
+For an ordered nodes query, each returned ID must match its request position. If two objects trade places, the read returns Invalid. The database keeps the previous rows, including unchanged neighbors, and inserts nothing from that answer. A later valid read can update the same IDs.
