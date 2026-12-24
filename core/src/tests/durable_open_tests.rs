@@ -96,6 +96,54 @@ async fn pathless_open_refuses_a_durable_local_model() {
     }).await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn explicit_empty_unique_key_is_refused_leaving_nothing_new_and_absent_key_opens() {
+    within(async {
+        let directory = tempfile::tempdir().unwrap();
+        let file = |name: &str| directory.path().join(name).to_str().unwrap().to_owned();
+        let path = file("parent/notes.sqlite");
+        let mut model = ModelSpec::new("Note", vec![FieldSpec::scalar("id", ScalarKind::Id), FieldSpec::scalar("text", ScalarKind::Str)]);
+        model.storage = Storage::Local;
+        let absent = serde_json::json!({"models": [model]});
+        assert!(absent["models"][0].get("unique_key").is_none(), "setup: the control descriptor must omit unique_key: {absent}");
+        let keyed_by = |key: serde_json::Value| {
+            let mut models = absent.clone();
+            models["models"][0]["unique_key"] = key;
+            models
+        };
+        let empty = keyed_by(serde_json::json!([]));
+        let owner = OpenDatabase::new();
+        let open_at = |path: &str, models: &serde_json::Value| owner.open(Config { path: Some(path.to_owned()) }, models.to_string(), OpenOptions::default(), OpenPorts::default(), None);
+        let open = |models: &serde_json::Value| open_at(&path, models);
+        let refusal = || async {
+            match open(&empty).await {
+                Ok(database) => {
+                    database.close_database().await.unwrap();
+                    None
+                }
+                Err(error) => Some(error),
+            }
+        };
+
+        let fresh = refusal().await;
+        let left: Vec<_> = std::fs::read_dir(directory.path()).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        assert!(matches!(fresh, Some(DbError::Invalid { .. })) && left.is_empty(), "explicit empty unique_key: refusal {fresh:?}, left behind {left:?}");
+
+        let first = open(&absent).await.expect("an absent unique_key must open on the same opener and path");
+        let written = first.create(first.session_epoch(), "Note".into(), r#"{"text":"kept"}"#.into(), "{}".into()).await.unwrap();
+        let id = written.optimistic_value.expect("local create returned no row").id;
+        first.close_database().await.unwrap();
+        let keyed = open_at(&file("keyed.sqlite"), &keyed_by(serde_json::json!(["text"]))).await.expect("a nonempty text unique_key must open");
+        keyed.close_database().await.unwrap();
+        let over_data = refusal().await;
+        assert!(matches!(over_data, Some(DbError::Invalid { .. })), "explicit empty unique_key over existing data: refusal {over_data:?}");
+        let reopened = open(&absent).await.expect("the unkeyed database must reopen");
+        let row = reopened.read_row(reopened.session_epoch(), "Note".into(), id).await.unwrap();
+        reopened.close_database().await.unwrap();
+        assert_eq!(row.map(|row| row.cells), Some(vec![Cell::Text { value: "kept".into() }]));
+    }).await;
+}
+
 struct Attached {
     label: &'static str,
     row: String,
