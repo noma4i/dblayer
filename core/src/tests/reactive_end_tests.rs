@@ -146,6 +146,88 @@ fn apply(mut held: Vec<WireRow>, edits: &[RowEdit]) -> Option<Vec<WireRow>> {
     Some(held)
 }
 
+async fn bounded(label: &str, wait: impl std::future::Future<Output = Option<ReadValue>>) -> Result<Option<ReadValue>, String> {
+    tokio::time::timeout(std::time::Duration::from_secs(1), wait).await.map_err(|_| format!("{label} timed out"))
+}
+
+fn poll_with<F: std::future::Future>(wait: std::pin::Pin<&mut F>, waker: &std::task::Waker) -> std::task::Poll<F::Output> {
+    wait.poll(&mut std::task::Context::from_waker(waker))
+}
+
+#[derive(Default)]
+struct Wakes(tokio::sync::Notify);
+
+impl std::task::Wake for Wakes {
+    fn wake(self: Arc<Self>) { self.0.notify_one(); }
+}
+
+/// Polls again only after the listener was woken. The deadline covers the wake alone and never polls the wait.
+async fn after_wakes<F: std::future::Future>(mut wait: std::pin::Pin<Box<F>>, wakes: Arc<Wakes>, mut polled: std::task::Poll<F::Output>) -> Result<F::Output, &'static str> {
+    let waker = std::task::Waker::from(wakes.clone());
+    loop {
+        if let std::task::Poll::Ready(value) = polled { return Ok(value); }
+        tokio::time::timeout(std::time::Duration::from_secs(1), wakes.0.notified()).await.map_err(|_| "no wake within 1 s after a Pending poll")?;
+        polled = poll_with(wait.as_mut(), &waker);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn state_iterator_keeps_delivering_after_one_pending_wait_is_dropped() {
+    within(async {
+        let notes = open_notes().await;
+        let kept = (notes.id.clone(), vec![Cell::Text { value: "kept".into() }]);
+        let mut readers = Vec::new();
+        for _ in 0..2 {
+            let stream = notes.database.subscribe_values(notes.database.session_epoch(), ReadRequest::List { query: notes.query.clone() });
+            let ReadClaim::Claimed { reader } = stream.claim_reader().await else { panic!("the only reader was refused") };
+            let initial = bounded("setup: initial wait", stream.pull(reader)).await;
+            let Ok(Some(ReadValue::Snapshot { revision, rows, .. })) = initial else { panic!("setup: no complete initial value: {initial:?}") };
+            assert_eq!(contents(&rows), [kept.clone()]);
+            readers.push((stream, reader, revision, rows));
+        }
+
+        let mut competing = None;
+        let mut replacements = Vec::new();
+        for (index, (stream, reader, ..)) in readers.iter().enumerate() {
+            let mut dropped = Box::pin(stream.pull(*reader));
+            let first_poll = poll_with(dropped.as_mut(), std::task::Waker::noop());
+            assert!(first_poll.is_pending(), "setup: a wait with no change available completed: {first_poll:?}");
+            if index == 0 {
+                competing = Some(bounded("competing wait", stream.pull(*reader)).await);
+            }
+            drop(dropped);
+            let mut replacement = Box::pin(stream.pull(*reader));
+            let wakes = Arc::new(Wakes::default());
+            let first_poll = poll_with(replacement.as_mut(), &std::task::Waker::from(wakes.clone()));
+            replacements.push((replacement, wakes, first_poll));
+        }
+
+        let added_id = notes.database.create(notes.database.session_epoch(), "Note".into(), r#"{"text":"added"}"#.into(), "{}".into()).await.unwrap().optimistic_value.unwrap().id;
+        assert_ne!(added_id, notes.id);
+        let mut expected = vec![kept, (added_id, vec![Cell::Text { value: "added".into() }])];
+        expected.sort_by(|left, right| left.0.cmp(&right.0));
+
+        let mut observed = Vec::new();
+        let mut delivered = Vec::new();
+        for ((_, _, first, held), (replacement, wakes, first_poll)) in readers.iter().zip(replacements).rev() {
+            let (first, held) = (*first, held.clone());
+            let answer = after_wakes(replacement, wakes, first_poll).await;
+            delivered.push(match &answer {
+                Ok(Some(ReadValue::Snapshot { revision, rows, .. })) if *revision > first => Some(contents(rows)),
+                Ok(Some(ReadValue::Delta { base, revision, edits, .. })) if *base == first && *revision > first => apply(held, edits).map(|rows| contents(&rows)),
+                _ => None,
+            });
+            observed.push((first, answer));
+        }
+        notes.database.close_database().await.unwrap();
+
+        let report = format!("readers [uncontested, witness] as (initial revision, replacement answer): {observed:?}; competing wait: {competing:?}");
+        assert_eq!(delivered[0], Some(expected.clone()), "delivery, uncontested reader: {report}");
+        assert!(matches!(competing, Some(Ok(Some(ReadValue::Ended { .. })))), "setup, witness reader: a concurrent wait must fail; {report}");
+        assert_eq!(delivered[1], Some(expected), "delivery, witness reader: {report}");
+    }).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn device_reader_keeps_delivering_local_rows_after_a_session_reset() {
     within(async {
