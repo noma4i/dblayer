@@ -1,0 +1,89 @@
+use super::reactive_end_tests::{after_wakes, bounded, contents, open_notes, poll_with, Wakes};
+use crate::ffi::{Cell, EndCause, ReadClaim, ReadRequest, ReadStream, ReadValue};
+use crate::test_wait::within;
+use std::sync::Arc;
+use std::task::{Poll, Waker};
+
+async fn claim_within(stream: &ReadStream) -> Result<ReadClaim, &'static str> {
+    tokio::time::timeout(std::time::Duration::from_secs(1), stream.claim_reader()).await.map_err(|_| "claim timed out")
+}
+
+async fn first_rows<E: std::fmt::Debug>(stream: &ReadStream, claim: Result<ReadClaim, E>) -> Result<Vec<(String, Vec<Cell>)>, String> {
+    let Ok(ReadClaim::Claimed { reader }) = claim else { return Err(format!("not claimed: {claim:?}")) };
+    match bounded("first wait", stream.pull(reader)).await? {
+        Some(ReadValue::Snapshot { rows, .. }) => Ok(contents(&rows)),
+        other => Err(format!("no complete first value: {other:?}")),
+    }
+}
+
+fn refused_as_invalid(claim: &Result<ReadClaim, &'static str>) -> bool {
+    matches!(claim, Ok(ReadClaim::Ended { cause: EndCause::Invalid { .. } }))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn state_iterator_keeps_an_acquisition_for_its_first_claimant_until_abandoned() {
+    within(async {
+        let notes = open_notes().await;
+        let kept = vec![(notes.id.clone(), vec![Cell::Text { value: "kept".into() }])];
+        let subscribe = || notes.database.subscribe_values(notes.database.session_epoch(), ReadRequest::List { query: notes.query.clone() });
+
+        let contested = subscribe();
+        let mut first = Box::pin(contested.claim_reader());
+        let wakes = Arc::new(Wakes::default());
+        let first_poll = poll_with(first.as_mut(), &Waker::from(wakes.clone()));
+        let first_path = if first_poll.is_pending() { "Pending, left unpolled" } else { "Ready at once" };
+        let second = claim_within(&contested).await;
+        let third = claim_within(&contested).await;
+        let first_claim = after_wakes(first, wakes, first_poll).await;
+        let first_value = first_rows(&contested, first_claim).await;
+
+        let reclaimed = subscribe();
+        let mut abandoned = Box::pin(reclaimed.claim_reader());
+        let abandoned_wakes = Arc::new(Wakes::default());
+        let (abandoned_path, next_claim) = match poll_with(abandoned.as_mut(), &Waker::from(abandoned_wakes.clone())) {
+            Poll::Pending => {
+                tokio::time::timeout(std::time::Duration::from_secs(1), abandoned_wakes.0.notified()).await.expect("the pending acquisition got no wake within 1 s");
+                drop(abandoned);
+                ("Pending, woken, dropped", claim_within(&reclaimed).await)
+            }
+            Poll::Ready(claim) => ("Ready at once, kept", Ok(claim)),
+        };
+        let next_value = first_rows(&reclaimed, next_claim).await;
+
+        let ended = subscribe();
+        let mut early = Box::pin(ended.claim_reader());
+        let early_wakes = Arc::new(Wakes::default());
+        let (ended_path, held) = match poll_with(early.as_mut(), &Waker::from(early_wakes.clone())) {
+            Poll::Pending => {
+                // Read the wake without yielding: an await here would give the claim time to finish before the drop.
+                let woken = poll_with(std::pin::pin!(early_wakes.0.notified()), Waker::noop()).is_ready();
+                drop(early);
+                (if woken { "Pending, wake observed before drop" } else { "Pending, no wake observed before drop" }, None)
+            }
+            Poll::Ready(claim) => ("Ready at once, token kept", Some(claim)),
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(1), ended.cancel()).await.expect("stream cancellation did not complete");
+        notes.database.close_database().await.unwrap();
+        let rightful = match held {
+            Some(claim) => Ok(claim),
+            None => claim_within(&ended).await,
+        };
+        let terminal = match rightful {
+            Ok(ReadClaim::Claimed { reader }) => Ok((bounded("first terminal pull", ended.pull(reader)).await, bounded("second terminal pull", ended.pull(reader)).await)),
+            other => Err(format!("not claimed: {other:?}")),
+        };
+
+        let paths = format!("contested first claim {first_path}; woken abandonment {abandoned_path}; abandonment before cancel and close {ended_path}");
+        println!("V735 paths: {paths}");
+        for (scenario, path, proof) in [("contested", first_path, "Pending, left unpolled"), ("woken abandonment", abandoned_path, "Pending, woken, dropped"), ("abandonment before close", ended_path, "Pending, no wake observed before drop")] {
+            if path != proof { println!("V735 INCONCLUSIVE {scenario}: no Pending evidence, path was {path}"); }
+        }
+
+        let cancelled_once = Ok((Ok(Some(ReadValue::Ended { cause: EndCause::Cancelled })), Ok(None)));
+        assert_eq!(
+            (refused_as_invalid(&second), refused_as_invalid(&third), first_value, next_value, terminal),
+            (true, true, Ok(kept.clone()), Ok(kept), cancelled_once),
+            "outcomes [second claim is Invalid, third claim is Invalid, first claimant value, value after the woken abandonment, two terminal pulls after cancel and close]; second claim {second:?}; third claim {third:?}; paths: {paths}"
+        );
+    }).await;
+}
