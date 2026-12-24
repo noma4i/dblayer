@@ -7,6 +7,8 @@ HTTP subscription errors follow query retry classification: 5xx errors retry, wh
 
 ## Connecting
 
+For the 7.0 standard GraphQL client, configure an HTTPS endpoint. Opening an HTTP address fails with `Config(InvalidRequest)` even on loopback or port 443. The development exception below describes the 6.x protected client.
+
 1. Pass the endpoint and a `headers` closure to `open`, or create a transport with the endpoint and a token supplier. The closure runs for every request, so a refreshed token is sent without reopening the database.
 2. Open the database with your models and the transport.
 3. Pass your GraphQL operation types. The name and document come from the type, the response root is the first field of the document.
