@@ -1,9 +1,9 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use crate::ffi::{ByteProgress, CableEvents, CableOutcome, Cell, Config, ConfigCode, DbError, HttpRequest, OpenDatabase, OpenOptions, OpenPorts, OperationDefinition, PutFile, PutTarget, RawFailure, RawOutcome, SessionStanding, Transport};
+use crate::ffi::{ByteProgress, CableEvents, CableOutcome, Cell, Config, ConfigCode, DbError, HttpRequest, OpenDatabase, OpenOptions, OpenPorts, OperationDefinition, PutFile, PutTarget, RawFailure, RawOutcome, SessionStanding, TestClock, Transport};
 use crate::schema::{FieldSpec, ModelSpec, Storage};
 use crate::test_wait::within;
 use crate::transport::TransferIdentity;
@@ -17,7 +17,7 @@ const OTHER_PORT: &str = "https://a.test:8443/graphql";
 const OTHER_HOST: &str = "https://b.test/graphql";
 
 #[derive(Default)]
-struct Endpoint { requests: Mutex<Vec<HttpRequest>>, unexpected: AtomicUsize, held: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<String>)>> }
+struct Endpoint { requests: Mutex<Vec<HttpRequest>>, unexpected: AtomicUsize, held: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<String>)>>, scripted: Mutex<HashMap<String, VecDeque<RawOutcome>>>, applied: Mutex<Vec<String>> }
 
 #[async_trait::async_trait]
 impl Transport for Endpoint {
@@ -27,6 +27,16 @@ impl Transport for Endpoint {
     async fn send(&self, request: HttpRequest) -> RawOutcome {
         self.requests.lock().unwrap().push(request.clone());
         let held = self.held.lock().unwrap().take();
+        let input = serde_json::from_str::<Value>(&request.body).ok().and_then(|body| body["variables"]["text"].as_str().map(str::to_owned));
+        let scripted = input.and_then(|input| self.scripted.lock().unwrap().get_mut(&input)?.pop_front().map(|outcome| (input, outcome)));
+        if let Some((input, outcome)) = scripted {
+            self.applied.lock().unwrap().push(input);
+            if let Some((entered, release)) = held {
+                entered.send(()).expect("handoff observer left");
+                tokio::time::timeout(Duration::from_secs(5), release).await.expect("failure not released").expect("failure gate dropped");
+            }
+            return outcome;
+        }
         if let Some((entered, release)) = held {
             entered.send(()).expect("handoff observer left");
             let text = tokio::time::timeout(Duration::from_secs(5), release).await.expect("response not released").expect("response gate dropped");
@@ -81,6 +91,72 @@ async fn public_graphql_needs_no_custom_session() {
         assert!(call.headers.keys().all(|key| matches!(key.to_ascii_lowercase().as_str(), "content-type" | "accept" | "user-agent")), "unexpected header names: {:?}", call.headers.keys());
         assert!(call.headers.iter().any(|(name, value)| name.eq_ignore_ascii_case("content-type") && value == "application/json"));
     }).await;
+}
+
+async fn append_with_uncertain_answer(text: &str, failure: RawOutcome) -> (bool, String) {
+    let url = "https://graphql.test/graphql";
+    let document = "mutation Append($id: ID!, $text: String!) { appendNote(id: $id, text: $text) { id text } }";
+    let reply = |id: &str, value: &str| RawOutcome::response(200, json!({"data":{"appendNote":{"id":id,"text":value}}}).to_string());
+    let script = HashMap::from([
+        ("control".to_string(), VecDeque::from([reply("server-control", "stamped by the server")])),
+        (text.to_string(), VecDeque::from([failure, reply("server-replay", "replayed")])),
+        ("later".to_string(), VecDeque::from([reply("server-later", "confirmed for the later input")])),
+    ]);
+    let http = Arc::new(Endpoint { scripted: Mutex::new(script), ..Default::default() });
+    let clock = TestClock::new(1_000);
+    let options = OpenOptions { operations: vec![OperationDefinition { name: "Append".into(), document: document.into() }] };
+    let schema = json!({"models": [], "operations": [{"name": "Append", "returns": FieldSpec::raw("Append")}]});
+    let ports = OpenPorts { endpoint: Some(url.into()), transport: Some(http.clone()), ..Default::default() };
+    let database = OpenDatabase::new().open_with_clock(Config { path: None }, schema.to_string(), ports, clock.clone(), options, None).await.unwrap();
+    database.set_online(true).await.unwrap();
+    let send = |value: &str| {
+        let (database, input) = (database.clone(), json!({"id":"7","text":value}).to_string());
+        async move { database.call(database.session_epoch(), "Append".into(), input).await }
+    };
+    let control = send("control").await.map(|answer| serde_json::from_str::<Value>(&answer).unwrap());
+    let (entered_tx, entered_rx) = oneshot::channel();
+    let (release_tx, release_rx) = oneshot::channel();
+    *http.held.lock().unwrap() = Some((entered_tx, release_rx));
+    let mut pending = tokio::spawn(send(text));
+    tokio::select! {
+        early = &mut pending => panic!("call ended before the transport handoff: {early:?}"),
+        entered = entered_rx => entered.unwrap(),
+    }
+    let waiting = !pending.is_finished();
+    let released = release_tx.send(String::new()).is_ok();
+    let result = loop {
+        let armed = clock.armed();
+        clock.advance(1_000);
+        tokio::select! {
+            done = &mut pending => break done.expect("call task failed"),
+            _ = clock.await_armed(armed) => {}
+        }
+    };
+    clock.advance(60_000);
+    let later = send("later").await.map(|answer| serde_json::from_str::<Value>(&answer).unwrap());
+    database.close_database().await.unwrap();
+
+    let applied = http.applied.lock().unwrap().clone();
+    let dispatches: Vec<_> = http.requests.lock().unwrap().iter().map(|sent| (sent.url.clone(), sent.method.clone(), serde_json::from_str::<Value>(&sent.body).unwrap())).collect();
+    let expected = ["control", text, "later"].map(|value| (url.to_string(), "POST".to_string(), json!({"operationName":"Append","variables":{"id":"7","text":value},"query":document})));
+    let unexpected = http.unexpected.load(Ordering::SeqCst);
+    let holds = matches!(&control, Ok(value) if *value == json!({"id":"server-control","text":"stamped by the server"}))
+        && waiting && released
+        && matches!(result, Err(DbError::Unconfirmed))
+        && matches!(&later, Ok(value) if *value == json!({"id":"server-later","text":"confirmed for the later input"}))
+        && applied == ["control", text, "later"]
+        && dispatches == expected
+        && unexpected == 0;
+    let sent: Vec<_> = dispatches.iter().map(|(to, method, body)| format!("{method} {to} {} {}", body["operationName"], body["variables"])).collect();
+    (holds, format!("control {control:?}; pending at held failure {waiting}; released {released}; caller {result:?}; later call {later:?}; applied {applied:?}; dispatches {sent:?}; exact requests {}; unexpected {unexpected}", dispatches == expected))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lost_standard_mutation_answer_is_unconfirmed_without_a_second_dispatch() {
+    let lost = RawOutcome::Failed { failure: RawFailure { domain: "NSURLErrorDomain".into(), code: Some(-1005), message: "the connection was lost after the server applied the request".into() } };
+    let link = within(append_with_uncertain_answer("after link loss", lost)).await;
+    let gateway = within(append_with_uncertain_answer("after gateway timeout", RawOutcome::response(504, ""))).await;
+    assert!(link.0 && gateway.0, "\nlost link (-1005) holds={}: {}\ngateway 504 holds={}: {}", link.0, link.1, gateway.0, gateway.1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

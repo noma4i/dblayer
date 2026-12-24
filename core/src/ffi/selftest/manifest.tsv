@@ -14,3 +14,4 @@ V711	foreign-after-close	core	state_iterator_refuses_a_foreign_reader_after_its_
 V712	device-reader-reset	core	device_reader_keeps_delivering_local_rows_after_a_session_reset	red	Keep a device subscription delivering local rows across an account reset	Delivery
 V713	device-attachments	core	device_attachments_keep_their_owner_and_bytes_across_account_reset_and_reopen	red	Retain device attachments across account reset and reopen	Store
 V714	device-read-reset	core	public_device_read_outlives_an_account_reset	red	Deliver and commit an anonymous device read in flight across a credential-free account reset	GraphQL
+V715	mutation-uncertain	core	lost_standard_mutation_answer_is_unconfirmed_without_a_second_dispatch	red	Report a possibly applied standard mutation as Unconfirmed without a second handoff	GraphQL
