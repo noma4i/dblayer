@@ -226,6 +226,58 @@ async fn successful_overlapping_nodes_reads_reuse_ids_at_999_ms_and_refetch_expi
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn delayed_nodes_reply_is_reused_for_1000_ms_from_settlement_not_dispatch() {
+    let keys = Peer::new();
+    within(async {
+        let (http, database, clock, _directory) = signed_database(keys).await;
+        let ask = || database.nodes(database.session_epoch(), "Note".into(), "byIds".into(), ["1", "2", "3"].map(String::from).to_vec());
+        let all = |generation| Ok::<_, String>(["1", "2", "3"].map(|id| note(id, generation)).to_vec());
+        let admitted = || http.exchanges.lock().unwrap().len();
+        let settle = |result: Result<Vec<WireRow>, DbError>| result.map(notes).map_err(|error| error.to_string());
+
+        let (admission, release) = http.hold_next_reply();
+        let mut first = std::pin::pin!(ask());
+        tokio::select! {
+            biased;
+            _ = &mut first => panic!("setup: the first read ended before its reply left"),
+            entered = admission => entered.expect("setup: the peer dropped the held reply"),
+        }
+        assert_eq!(admitted(), 1, "setup: admission before the clock moves");
+        clock.advance(500);
+        tokio::select! {
+            biased;
+            _ = &mut first => panic!("setup: the first read ended at +500 ms with its reply held"),
+            _ = std::future::ready(()) => {}
+        }
+        release.send(()).expect("setup: the held reply was abandoned");
+        let first = settle(first.await);
+
+        // +1200 ms: 700 ms after settlement. A changed server value exposes a new exchange.
+        clock.advance(700);
+        http.generation.store(7, Ordering::SeqCst);
+        let reused = (settle(ask().await), admitted());
+        // +1500 ms: 1000 ms after settlement, 300 ms after the reuse.
+        clock.advance(300);
+        http.generation.store(8, Ordering::SeqCst);
+        let renewed = (settle(ask().await), admitted());
+        database.close_database().await.unwrap();
+
+        assert_eq!(*http.faults.lock().unwrap(), Vec::<Value>::new(), "setup: the peer received an unexpected request");
+        let mut sent = http.exchanges.lock().unwrap().clone();
+        sent.iter_mut().for_each(|sent| sent.variables["ids"].as_array_mut().unwrap().sort_by(|left, right| left.as_str().cmp(&right.as_str())));
+        let signed = sent.iter().map(|sent| exchange(&["1", "2", "3"], sent.generation, &[])).collect::<Vec<_>>();
+        assert_eq!(sent, signed, "setup: signature, document and IDs of every admitted exchange");
+        assert_eq!(sent.first().map(|sent| sent.generation), Some(1), "setup: initial generation");
+        assert_eq!(
+            (first, reused, renewed),
+            (all(1), (all(1), 1), (all(8), 2)),
+            "(first read released at +500 ms, (values, admitted exchanges) at +1200 ms, the same at +1500 ms)"
+        );
+        assert_eq!(sent, [1, 8].map(|generation| exchange(&["1", "2", "3"], generation, &[])));
+    }).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn anonymous_public_nodes_survive_offline_reopen() {
     within(async {
         let directory = tempfile::tempdir().unwrap();

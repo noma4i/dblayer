@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use tokio::sync::oneshot;
 
 use super::numbered_peer::{seal, Peer};
 use crate::ffi::{ByteProgress, CableEvents, CableOutcome, CredentialStore, DbError, HttpRequest, PutFile, PutTarget, RawFailure, RawOutcome, Transport};
@@ -15,11 +16,21 @@ use crate::transport::TransferIdentity;
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Exchange { pub line: String, pub signed: bool, pub operation: Value, pub document: Value, pub variables: Value, pub generation: i64, pub moved: Vec<usize> }
 
-pub(super) struct SignedPeer { pub peer: Mutex<Peer>, pub generation: AtomicI64, pub exchanges: Mutex<Vec<Exchange>>, pub faults: Mutex<Vec<Value>>, credential: Mutex<Value> }
+/// Signals of one held reply: the admission to report and the release to await.
+type Hold = (oneshot::Sender<()>, oneshot::Receiver<()>);
+
+pub(super) struct SignedPeer { pub peer: Mutex<Peer>, pub generation: AtomicI64, pub exchanges: Mutex<Vec<Exchange>>, pub faults: Mutex<Vec<Value>>, credential: Mutex<Value>, held: Mutex<Option<Hold>> }
 
 impl SignedPeer {
     pub(super) fn new(peer: Peer) -> Self {
-        Self { peer: Mutex::new(peer), generation: AtomicI64::new(1), exchanges: Default::default(), faults: Default::default(), credential: Default::default() }
+        Self { peer: Mutex::new(peer), generation: AtomicI64::new(1), exchanges: Default::default(), faults: Default::default(), credential: Default::default(), held: Default::default() }
+    }
+
+    /// Holds the reply of the next admitted `nodes` exchange. The first signal follows its admission; the reply leaves on the second.
+    pub(super) fn hold_next_reply(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let ((admitted, admission), (release, released)) = (oneshot::channel(), oneshot::channel());
+        *self.held.lock().unwrap() = Some((admitted, released));
+        (admission, release)
     }
 
     /// A setup fault is kept as evidence and answered with a final error, so nothing retries or panics.
@@ -37,6 +48,22 @@ impl Transport for SignedPeer {
     fn rotate_connections(&self) {}
 
     async fn send(&self, request: HttpRequest) -> RawOutcome {
+        let mut hold = None;
+        let outcome = self.answer(request, &mut hold);
+        if let Some((admitted, released)) = hold {
+            let _ = admitted.send(());
+            let _ = released.await;
+        }
+        outcome
+    }
+
+    async fn open_cable(&self, _: String, _: HashMap<String, String>, _: u64, _: Arc<dyn CableEvents>) -> CableOutcome { CableOutcome::Failed { failure: RawFailure::deadline(), handshake_status: None } }
+    async fn put(&self, _: PutTarget, _: PutFile, _: TransferIdentity, _: Arc<ByteProgress>) -> RawOutcome { RawOutcome::Failed { failure: RawFailure::deadline() } }
+}
+
+impl SignedPeer {
+    /// Answers one request with every peer lock released on return. `hold` is filled only when this request is the one admitted.
+    fn answer(&self, request: HttpRequest, hold: &mut Option<Hold>) -> RawOutcome {
         let mut peer = self.peer.lock().unwrap();
         let plain = peer.open(&request.body);
         if plain["path"] == "/sign-in" {
@@ -77,6 +104,7 @@ impl Transport for SignedPeer {
             let moved = (0..ids.len()).filter(|at| nodes[*at]["id"] != ids[*at]).collect();
             let signed = plain["credential"].is_string() && plain["credential"] == *self.credential.lock().unwrap();
             self.exchanges.lock().unwrap().push(Exchange { line: format!("{} {}", request.method, request.url), signed, operation: body["operationName"].clone(), document: json!(document), variables: body["variables"].clone(), generation, moved });
+            *hold = self.held.lock().unwrap().take();
             match failed {
                 Some(at) => json!({"data":{"nodes":nodes},"errors":[{"message":"text resolver failed","path":["nodes",at,"text"]}]}),
                 None => json!({"data":{"nodes":nodes}}),
@@ -84,9 +112,6 @@ impl Transport for SignedPeer {
         });
         answer.map_or_else(|| self.fault(&plain), |answer| RawOutcome::response(200, answer))
     }
-
-    async fn open_cable(&self, _: String, _: HashMap<String, String>, _: u64, _: Arc<dyn CableEvents>) -> CableOutcome { CableOutcome::Failed { failure: RawFailure::deadline(), handshake_status: None } }
-    async fn put(&self, _: PutTarget, _: PutFile, _: TransferIdentity, _: Arc<ByteProgress>) -> RawOutcome { RawOutcome::Failed { failure: RawFailure::deadline() } }
 }
 
 #[derive(Default)]

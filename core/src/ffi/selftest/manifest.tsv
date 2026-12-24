@@ -21,3 +21,4 @@ V718	nodes-order	core	swapped_ordered_nodes_are_refused_without_landing	red	Refu
 V719	competing-pull	core	state_iterator_keeps_its_cancelled_result_from_a_competing_pull	red	Refuse a competing pull without consuming the pending cancelled result	Delivery
 V720	indexed-field-error	core	indexed_field_error_keeps_that_member_and_commits_its_neighbors	red	Commit the healthy neighbors of a member with an indexed field error and retain that member	GraphQL
 V721	nodes-member-reuse	core	successful_overlapping_nodes_reads_reuse_ids_at_999_ms_and_refetch_expired_members_at_1000_ms	red	Reuse individual IDs of overlapping successful lookups at 999 ms and re-fetch expired members at 1000 ms	GraphQL
+V722	nodes-reuse-settlement	core	delayed_nodes_reply_is_reused_for_1000_ms_from_settlement_not_dispatch	red	Count the successful lookup reuse interval from settlement of a delayed reply, not from its dispatch	GraphQL
