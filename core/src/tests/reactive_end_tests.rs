@@ -57,14 +57,65 @@ async fn state_iterator_stays_exhausted_after_releasing_its_cancelled_reader() {
     }).await;
 }
 
+async fn claim_and_read(stream: &ReadStream) -> Result<(u64, i64, Vec<WireRow>), String> {
+    let ReadClaim::Claimed { reader } = stream.claim_reader().await else { return Err("claim refused".into()) };
+    match bounded("initial wait", stream.pull(reader)).await {
+        Ok(Some(ReadValue::Snapshot { revision, rows, .. })) => Ok((reader, revision, rows)),
+        other => Err(format!("no complete initial value: {other:?}")),
+    }
+}
+
+fn initial_and_updated(next: &Result<Option<ReadValue>, &'static str>, revision: i64, rows: &[WireRow]) -> Result<(Vec<(String, Vec<Cell>)>, Vec<(String, Vec<Cell>)>), String> {
+    let after = advance(next, revision, rows).map(|(_, rows)| contents(&rows));
+    after.map(|after| (contents(rows), after)).ok_or_else(|| format!("no update on revision {revision}: {next:?}"))
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn state_iterator_refuses_a_foreign_reader_after_its_database_closed() {
     within(async {
         let notes = open_notes().await;
-        let (first, first_reader) = issue_reader(&notes).await;
-        let (second, second_reader) = issue_reader(&notes).await;
+        let subscribe = || notes.database.subscribe_values(notes.database.session_epoch(), ReadRequest::List { query: notes.query.clone() });
+        let (first, second, unbound_pulled, unbound_released) = (subscribe(), subscribe(), subscribe(), subscribe());
+        let first_held = claim_and_read(&first).await.expect("setup: first reader");
+        let second_held = claim_and_read(&second).await.expect("setup: second reader");
+        let (first_reader, second_reader) = (first_held.0, second_held.0);
+
+        let foreign_idle = first.pull(second_reader).await;
+        let mut waits = Vec::new();
+        for (stream, reader) in [(&first, first_reader), (&second, second_reader)] {
+            let mut wait = Box::pin(stream.pull(reader));
+            let wakes = Arc::new(Wakes::default());
+            let first_poll = poll_with(wait.as_mut(), &std::task::Waker::from(wakes.clone()));
+            assert!(first_poll.is_pending(), "setup: a legitimate wait completed with no change available: {first_poll:?}");
+            waits.push((wait, wakes));
+        }
 
         let foreign_live = first.pull(second_reader).await;
+        let foreign_unbound = bounded("foreign pull before binding", unbound_pulled.pull(second_reader)).await;
+        second.release_reader(first_reader);
+        unbound_released.release_reader(second_reader);
+        let pulled_held = claim_and_read(&unbound_pulled).await;
+        let released_held = claim_and_read(&unbound_released).await;
+
+        let added_id = notes.database.create(notes.database.session_epoch(), "Note".into(), r#"{"text":"added"}"#.into(), "{}".into()).await.unwrap().optimistic_value.unwrap().id;
+        let kept = (notes.id.clone(), vec![Cell::Text { value: "kept".into() }]);
+        let mut inserted = vec![kept.clone(), (added_id, vec![Cell::Text { value: "added".into() }])];
+        inserted.sort_by(|left, right| left.0.cmp(&right.0));
+
+        let mut delivered = Vec::new();
+        for ((wait, wakes), (_, revision, rows)) in waits.into_iter().zip([first_held, second_held]) {
+            let next = after_wakes(wait, wakes, std::task::Poll::Pending).await;
+            delivered.push(initial_and_updated(&next, revision, &rows));
+        }
+        for (stream, held) in [(&unbound_pulled, pulled_held), (&unbound_released, released_held)] {
+            delivered.push(match held {
+                Ok((reader, revision, rows)) => {
+                    let next = bounded("wait for the change", stream.pull(reader)).await.map_err(|_| "timed out");
+                    initial_and_updated(&next, revision, &rows)
+                }
+                Err(refusal) => Err(refusal),
+            });
+        }
         notes.database.close_database().await.unwrap();
         let foreign_pending = first.pull(second_reader).await;
         let first_own = (first.pull(first_reader).await, first.pull(first_reader).await);
@@ -72,12 +123,14 @@ async fn state_iterator_refuses_a_foreign_reader_after_its_database_closed() {
         let foreign_exhausted = first.pull(second_reader).await;
         let after_refusal = (first.pull(first_reader).await, second.pull(second_reader).await);
 
-        let refused_as_invalid = matches!(foreign_live, Some(ReadValue::Ended { cause: EndCause::Invalid { .. } }));
+        let [idle_invalid, concurrent_invalid] = [&foreign_idle, &foreign_live].map(|answer| matches!(answer, Some(ReadValue::Ended { cause: EndCause::Invalid { .. } })));
+        let unbound_refused = matches!(foreign_unbound, Ok(Some(ReadValue::Ended { cause: EndCause::Invalid { .. } })));
         let closed_once = (Some(ReadValue::Ended { cause: EndCause::Closed }), None);
+        let legitimate: Vec<Result<_, String>> = vec![Ok((vec![kept], inserted)); 4];
         assert_eq!(
-            (refused_as_invalid, foreign_pending, first_own, second_own, foreign_exhausted, after_refusal),
-            (true, foreign_live.clone(), closed_once.clone(), closed_once, foreign_live, (None, None)),
-            "outcomes [live refusal is Invalid, foreign after close, first own twice, second own twice, foreign after exhaustion, both after it]"
+            (unbound_refused, delivered, idle_invalid, concurrent_invalid, foreign_pending, first_own, second_own, foreign_exhausted, after_refusal),
+            (true, legitimate, true, true, foreign_idle.clone(), closed_once.clone(), closed_once, foreign_idle, (None, None)),
+            "outcomes [foreign pull before binding is Invalid, (initial, updated) lists of donor first, second after foreign release, unbound after foreign pull, unbound after foreign release; idle live refusal is Invalid, concurrent live refusal is Invalid, foreign after close, first own twice, second own twice, foreign after exhaustion, both after it]; unbound pull answered {foreign_unbound:?}"
         );
     }).await;
 }
