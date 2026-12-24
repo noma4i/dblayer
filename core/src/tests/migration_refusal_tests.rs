@@ -255,3 +255,85 @@ async fn foreign_database_refuses_open_and_preserves_schema_rows_and_neighbors()
         assert_eq!(problems, Vec::<String>::new());
     }).await;
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn missing_or_empty_file_beside_attachments_refuses_a_fresh_database() {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::os::unix::fs::MetadataExt;
+    use std::path::{Path, PathBuf};
+    within(async {
+        let directory = tempfile::tempdir().unwrap();
+        let fields = vec![FieldSpec::scalar("id", ScalarKind::Id), FieldSpec::scalar("text", ScalarKind::Str)];
+        let mut model = ModelSpec::new("Note", fields);
+        model.storage = Storage::Local;
+        let models = serde_json::json!({"models": [model]}).to_string();
+        let owner = OpenDatabase::new();
+        let open = |path: &Path| {
+            let config = Config { path: Some(path.to_str().unwrap().to_owned()) };
+            owner.open(config, models.clone(), OpenOptions::default(), OpenPorts::default(), None)
+        };
+        let tree = |folder: &Path| {
+            let mut found = BTreeMap::<PathBuf, (u64, Option<Vec<u8>>)>::new();
+            let mut pending = vec![folder.to_owned()];
+            while let Some(parent) = pending.pop() {
+                for path in std::fs::read_dir(parent).unwrap().map(|entry| entry.unwrap().path()) {
+                    if path.is_dir() { pending.push(path.clone()) }
+                    let identity = std::fs::metadata(&path).unwrap().ino();
+                    found.insert(path.strip_prefix(folder).unwrap().to_owned(), (identity, std::fs::read(&path).ok()));
+                }
+            }
+            found
+        };
+        let cases = ["missing", "emptied"].map(|name| {
+            let folder = directory.path().join(name);
+            for kept in ["library.sqlite.files/keepsake", "library.sqlite.files/cache/preview", "library.sqlite.files/prepared/draft", "photo.jpg"] {
+                let path = folder.join(kept);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, kept).unwrap();
+            }
+            if name == "emptied" { std::fs::File::create_new(folder.join("library.sqlite")).unwrap(); }
+            let (before, attached) = (tree(&folder), tree(&folder.join("library.sqlite.files")));
+            (name, folder, before, attached)
+        });
+        let changed = |folder: &Path, before: &BTreeMap<PathBuf, (u64, Option<Vec<u8>>)>| {
+            let after = tree(folder);
+            let names = before.keys().chain(after.keys()).filter(|name| before.get(*name) != after.get(*name));
+            names.cloned().collect::<BTreeSet<PathBuf>>()
+        };
+
+        let mut problems = Vec::new();
+        for (name, folder, before, _) in &cases {
+            match open(&folder.join("library.sqlite")).await {
+                Err(DbError::Storage { .. }) => {}
+                Err(error) => problems.push(format!("{name}: refused as {error:?}")),
+                Ok(database) => problems.push(format!("{name}: opened, close: {:?}", database.close_database().await)),
+            }
+            let touched = changed(folder, before);
+            if !touched.is_empty() { problems.push(format!("{name}: changed {touched:?}")) }
+        }
+
+        for (name, folder, before, _) in &cases {
+            let touched = changed(folder, before);
+            if !touched.is_empty() { problems.push(format!("{name} after both opens: changed {touched:?}")) }
+        }
+
+        for (name, folder, _, attached) in &cases {
+            let aside = directory.path().join(format!("{name}-set-aside"));
+            if let Err(error) = std::fs::rename(folder.join("library.sqlite.files"), &aside) {
+                problems.push(format!("{name}: attachments not moved aside: {:?}", error.kind()));
+            }
+            let path = folder.join("library.sqlite");
+            let database = open(&path).await.unwrap();
+            let created = database.create(database.session_epoch(), "Note".into(), r#"{"text":"kept"}"#.into(), "{}".into()).await.unwrap();
+            let id = created.optimistic_value.unwrap().id;
+            database.close_database().await.unwrap();
+            let database = open(&path).await.unwrap();
+            let row = database.read_row(database.session_epoch(), "Note".into(), id).await.unwrap().unwrap();
+            assert_eq!(row.cells, [Cell::Text { value: "kept".into() }]);
+            database.close_database().await.unwrap();
+            if !aside.is_dir() || tree(&aside) != *attached { problems.push(format!("{name}: set-aside attachments differ")) }
+        }
+        assert_eq!(problems, Vec::<String>::new());
+    }).await;
+}
