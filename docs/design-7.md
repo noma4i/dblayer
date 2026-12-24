@@ -42,7 +42,7 @@ Compare local latency separately on Apple and Android hardware. Freeze the three
 
 ### Ordered GraphQL results
 
-For an ordered nodes query, each returned ID must match its request position. If two objects trade places, the read returns Invalid. The database keeps the previous rows, including unchanged neighbors, and inserts nothing from that answer. A later valid read can update the same IDs.
+For an ordered nodes query, each returned ID must match its request position. If two objects trade places, every position in that exchange reports Invalid. Other exchanges keep their results. The database keeps the previous rows, including unchanged neighbors, and inserts nothing from that answer. A later valid read can update the same IDs.
 
 ### When one field fails
 
@@ -51,3 +51,23 @@ An indexed resolver error can affect one item in an otherwise valid answer. For 
 A failed refresh does not extend the freshness period. A new request alone cannot tell you when the last successful read committed. Failed reads also qualify for repair.
 
 A field error without a declared transient classification does not trigger an automatic retry. A bulk lookup reports the failure in its original position, including repeated occurrences. A retained row cannot stand in for a successful result.
+
+### Bulk reads and retries
+
+Ask for the same ID twice and receive its outcome twice in the requested order. Rust sends each distinct ID once per round. Only members whose errors are all transient can retry within budget. The call waits for their final outcomes. Cancellation withdraws your interest. Other callers keep their own deadlines. At your deadline unfinished positions report Timeout.
+
+For each compatible ID, an explicit request within one second reuses even a terminal exchange failure unless invalidated. Reuse does not restart the second. An idle observation cannot repeat a permanent failure whenever a permit becomes free. A new eligible demand, such as a reconnect with a live Stale observation, can request repair.
+
+### Shared work and caller errors
+
+An explicit bulk call forces a read. A Stale observation does not. The two wait their turn for the same key. A background repair cannot satisfy a forced request by itself. Rust first joins compatible active work. Only an explicit exchange starts the one-second interval. One caller timing out does not cache a timeout for another caller.
+
+A position can carry its own earlier field errors alongside a shared refusal of the final exchange. For example, two entries for the same ID report the same failure. Another ID keeps its own error history. If authentication fails without revocation, the affected exchange reports Unauthorized. The session remains active.
+
+Reuse applies per ID. Read 1, 2 and 3 together. After 999 ms, asking for 3, 4 and 2 fetches only 4. One millisecond later the same request fetches 3 and 2 if they settled together initially. Reading them again did not renew their age. A newer edit or deletion invalidates the corresponding cached answer.
+
+A retry round covers all unresolved eligible IDs for one caller, even across multiple requests. A separate caller cannot spend your round. Losing permission to run ends pending explicit reads visibly. Observations can retain repair work. If the account scope ends before delivery, the entire account call fails without returning private rows.
+
+Declare retryable HTTP statuses and server error codes on the operation. A connection reset qualifies by default. Message text cannot make a failure retryable. An access refusal takes precedence over any retry setting.
+
+Explicit requests require execution permission even when all IDs have recent results. Local observation remains available. If the last caller waiting to retry cancels, the intermediate failure stays out of the cache. Reusing a final failure gives you only that exchange's errors. A failed explicit refresh leaves one pending repair for an invalidated selection that still has an eligible observer.
