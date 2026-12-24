@@ -30,7 +30,7 @@ Keep test, implementation and documentation steps reviewable. Do not publish fai
 - [ ] Preserve compatible data and refuse unsafe migrations without touching originals. Include V702, V705 and V707.
 - [x] Reject missing disk paths for durable local, mixed and replica configurations. Preserve memory-only use (V707, c3bc95f36).
 - [x] Refuse SQLite URI paths for durable storage and reopen reserved-looking literal filenames (V707, 53f4a76f3).
-- [x] Preserve unreadable non-database bytes and attachments on open failure (V726, 553b6fda6).
+- [ ] Preserve unreadable non-database bytes and attachments on open failure. V726 reopened after the one-byte input bypassed 553b6fda6.
 - [ ] Establish ownership before changing SQLite or its neighbors. Cover unrelated databases (V728), orphan attachments (V729), journals (V734) and historical formats.
 - [x] Reject SQLite file URIs for volatile models before Store creation (V707, RED d1f400162, GREEN dec689016).
 - [ ] Preserve attachment identity across links, direct upgrades and interrupted restores. Prove truncated database recovery without modifying the original.

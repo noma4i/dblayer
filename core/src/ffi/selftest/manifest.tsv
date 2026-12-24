@@ -25,7 +25,7 @@ V722	nodes-reuse-settlement	core	delayed_nodes_reply_is_reused_for_1000_ms_from_
 V723	nodes-failure-reuse	core	refused_nodes_exchange_is_reused_inside_1000_ms_and_asked_again_after_it	red	Reuse the refusal of an ordered nodes exchange inside 1000 ms and ask the server again after it	GraphQL
 V724	nodes-length	core	short_ordered_nodes_vector_is_refused_without_landing	green	Refuse an ordered nodes answer one position short or one long and keep the stored rows	GraphQL
 V725	nodes-unexplained-null	core	unexplained_null_keeps_that_member_and_commits_its_neighbors	green	Retain a member answered null without error or declared absence and commit its neighbors	GraphQL
-V726	foreign-file-refusal	core	foreign_file_refuses_open_and_preserves_bytes_and_attachments	green	Refuse a file that is not a database and keep it and nearby files unchanged	Direct upgrade
+V726	foreign-file-refusal	core	foreign_file_refuses_open_and_preserves_bytes_and_attachments	red	Refuse a file that is not a database and keep it and nearby files unchanged	Direct upgrade
 V727	node-undeclared-absence	core	forced_single_node_read_keeps_the_stored_row_on_bare_null_and_undeclared_not_found	green	Retain the stored row of a forced single node read answered null, bare or with exact NOT_FOUND, without declared absence	GraphQL
 V728	foreign-database-refusal	core	foreign_database_refuses_open_and_preserves_schema_rows_and_neighbors	red	Refuse another application database and keep its schema, rows, version, journal mode and nearby files	Direct upgrade
 V729	orphan-attachments-refusal	core	missing_or_empty_file_beside_attachments_refuses_a_fresh_database	red	Refuse a missing or empty database file beside its surviving attachments and keep the path and nearby files unchanged	Direct upgrade

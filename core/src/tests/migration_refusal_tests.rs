@@ -75,6 +75,8 @@ async fn foreign_file_refuses_open_and_preserves_bytes_and_attachments() {
         let directory = tempfile::tempdir().unwrap();
         let alone = directory.path().join("alone.sqlite");
         let export = directory.path().join("export.sqlite");
+        let short = directory.path().join("short.sqlite");
+        let lone = directory.path().join("lone.sqlite");
         let foreign = "id,text\n1,selected by mistake\n".repeat(64);
         let identity = |path: &std::path::Path| std::fs::metadata(path).map(|found| (found.dev(), found.ino()));
         let kept = [
@@ -84,6 +86,11 @@ async fn foreign_file_refuses_open_and_preserves_bytes_and_attachments() {
             (directory.path().join("export.sqlite.files/keepsake"), "planted content"),
             (directory.path().join("export.sqlite.files/prepared/draft"), "planted draft"),
             (directory.path().join("export.sqlite.files/transfers/upload"), "planted copy"),
+            (short.clone(), "x"),
+            (directory.path().join("short.sqlite.files/keepsake"), "planted content"),
+            (directory.path().join("short.sqlite.files/prepared/draft"), "planted draft"),
+            (directory.path().join("short.sqlite.files/transfers/upload"), "planted copy"),
+            (lone.clone(), "x"),
         ].map(|(path, content)| {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, content).unwrap();
@@ -92,8 +99,10 @@ async fn foreign_file_refuses_open_and_preserves_bytes_and_attachments() {
         });
         let damaged = |stage: &str| {
             let mut report = Vec::new();
-            if directory.path().join("alone.sqlite.files").exists() {
-                report.push(format!("{stage}: alone.sqlite: attachment tree created"));
+            for name in ["alone.sqlite", "lone.sqlite"] {
+                if directory.path().join(format!("{name}.files")).exists() {
+                    report.push(format!("{stage}: {name}: attachment tree created"));
+                }
             }
             for (path, content, original) in &kept {
                 let name = path.strip_prefix(directory.path()).unwrap().display();
@@ -129,7 +138,7 @@ async fn foreign_file_refuses_open_and_preserves_bytes_and_attachments() {
         };
 
         let mut problems = Vec::new();
-        for (name, path) in [("alone.sqlite", &alone), ("export.sqlite", &export)] {
+        for (name, path) in [("alone.sqlite", &alone), ("export.sqlite", &export), ("short.sqlite", &short), ("lone.sqlite", &lone)] {
             let outcome = match open(path).await {
                 Err(DbError::Storage { .. }) => "Storage".to_owned(),
                 Err(error) => format!("{error:?}"),
