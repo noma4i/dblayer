@@ -1,7 +1,7 @@
 use std::io::{Read, Write};
 use std::sync::Arc;
 
-use crate::ffi::{Cell, Config, ConfigCode, Database, DbError, OpenDatabase, OpenOptions, OpenPorts, WireFile};
+use crate::ffi::{Cell, Config, ConfigCode, Database, DbError, OpenDatabase, OpenOptions, OpenPorts, TestClock, WireFile};
 use crate::schema::{FieldSpec, ModelSpec, Storage};
 use crate::test_wait::within;
 use crate::value::ScalarKind;
@@ -12,7 +12,7 @@ async fn refusal_failure(opened: Result<Arc<Database>, DbError>, case: &str) -> 
         Err(error) => Some(format!("{case}: expected Config(InvalidRequest), got {error:?}")),
         Ok(database) => {
             database.close_database().await.unwrap();
-            Some(format!("{case}: accepted a durable local model without a disk path"))
+            Some(format!("{case}: accepted a durable model without a disk path"))
         }
     }
 }
@@ -45,6 +45,14 @@ async fn pathless_open_refuses_a_durable_local_model() {
         both.close_database().await.unwrap();
         let between = refusal_failure(open(None, mixed).await, "local model between two memory models").await;
 
+        let cached = schema(vec![model("Cached", Storage::Disk)]);
+        let clocked = |path, models| owner.open_with_clock(Config { path }, models, OpenPorts::default(), TestClock::new(0), OpenOptions::default(), None);
+        let remote = refusal_failure(clocked(None, cached.clone()).await, "persistent replica through the clock opening").await;
+        let cache = clocked(disk("cache.sqlite"), cached).await.expect("the replica schema must open on disk");
+        let missing = cache.read_row(cache.session_epoch(), "Cached".into(), "absent".into()).await.expect("the disk replica must serve calls");
+        cache.close_database().await.unwrap();
+        assert!(missing.is_none(), "a new disk replica holds no row");
+
         let volatile = open(None, schema(vec![model("Draft", Storage::Memory)])).await.expect("the same opener must accept a memory-only model without a path");
         let row = volatile.create(volatile.session_epoch(), "Draft".into(), r#"{"text":"held"}"#.into(), "{}".into()).await.unwrap();
         let id = row.optimistic_value.expect("memory create returned no row").id;
@@ -53,7 +61,7 @@ async fn pathless_open_refuses_a_durable_local_model() {
         let stored = stored.expect("pathless memory write is not readable");
         assert_eq!((stored.id, stored.cells), (id, vec![Cell::Text { value: "held".into() }]));
 
-        let failures: Vec<String> = [first, closed, between].into_iter().flatten().collect();
+        let failures: Vec<String> = [first, closed, between, remote].into_iter().flatten().collect();
         assert!(failures.is_empty(), "pathless refusals:\n{}", failures.join("\n"));
     }).await;
 }
