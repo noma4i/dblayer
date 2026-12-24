@@ -301,6 +301,31 @@ async fn state_iterator_withholds_an_unconsumed_update_after_its_stream_is_cance
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn state_iterator_keeps_its_cancelled_result_from_a_competing_pull() {
+    within(async {
+        let notes = open_notes().await;
+        let (stream, reader) = issue_reader(&notes).await;
+
+        let mut outstanding = Box::pin(stream.pull(reader));
+        let first_poll = poll_with(outstanding.as_mut(), std::task::Waker::noop());
+        assert!(first_poll.is_pending(), "setup: a wait with no change available completed: {first_poll:?}");
+        tokio::time::timeout(std::time::Duration::from_secs(1), stream.cancel()).await.expect("stream cancellation did not complete");
+
+        let competing = bounded("competing pull", stream.pull(reader)).await;
+        let original = bounded("outstanding pull", outstanding).await;
+        let next = bounded("next pull", stream.pull(reader)).await;
+        notes.database.close_database().await.unwrap();
+
+        let refused_as_invalid = matches!(competing, Ok(Some(ReadValue::Ended { cause: EndCause::Invalid { .. } })));
+        assert_eq!(
+            (refused_as_invalid, &original, &next),
+            (true, &Ok(Some(ReadValue::Ended { cause: EndCause::Cancelled })), &Ok(None)),
+            "outcomes [competing pull is Invalid, outstanding pull, next pull]; competing {competing:?}, outstanding {original:?}, next {next:?}"
+        );
+    }).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn device_reader_keeps_delivering_local_rows_after_a_session_reset() {
     within(async {
         let notes = open_notes().await;

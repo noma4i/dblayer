@@ -18,3 +18,4 @@ V715	mutation-uncertain	core	lost_standard_mutation_answer_is_unconfirmed_withou
 V716	dropped-wait	core	state_iterator_keeps_delivering_after_one_pending_wait_is_dropped	red	Dropping one pending wait keeps the reader delivering later rows	Delivery
 V717	cancel-before-accept	core	state_iterator_withholds_an_unconsumed_update_after_its_stream_is_cancelled	red	Cancelling a stream withholds rows its pending pull has not yet returned	Delivery
 V718	nodes-order	core	swapped_ordered_nodes_are_refused_without_landing	red	Refuse an ordered nodes answer with traded objects and keep the stored rows	GraphQL
+V719	competing-pull	core	state_iterator_keeps_its_cancelled_result_from_a_competing_pull	red	Refuse a competing pull without consuming the pending cancelled result	Delivery
