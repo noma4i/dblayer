@@ -12,6 +12,16 @@ If the database is missing or empty but its attachments survive, keep the direct
 Restore the matching database and its recovery files together, or choose a separate empty location for a new database.
 An unrelated SQLite database returns Config(InvalidFormat). Matching a version number alone cannot identify a DBLayer database.
 
+### Prepare a direct upgrade
+
+Record the library version and generated model declarations for each distributed build. Include optional features that add tables.
+Two builds with identical table definitions can encode values differently. Keep separate examples until both decode to the same values.
+Include a pending write, an interrupted upload, local edits and a referenced file where supported.
+Use disposable accounts and data created through the released application.
+
+Stop other writers, including extensions and background jobs, before conversion. Keep the source database, its journals and attachment directory together.
+If validation fails, preserve the source. After activation, open only the new location. Running the previous app against the converted database can lose new edits.
+
 ## Separate acceptance from confirmation
 
 Use a queued action for work that must survive process loss. The database commits typed arguments, dependencies and optimistic edits together. Save the action identity. A visible row alone cannot prove success. Read the receipt for that action. The current row can include later edits.
