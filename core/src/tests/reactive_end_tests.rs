@@ -228,6 +228,78 @@ async fn state_iterator_keeps_delivering_after_one_pending_wait_is_dropped() {
     }).await;
 }
 
+fn advance(answer: &Result<Option<ReadValue>, &'static str>, base: i64, held: &[WireRow]) -> Option<(i64, Vec<WireRow>)> {
+    match answer {
+        Ok(Some(ReadValue::Snapshot { revision, rows, .. })) if *revision > base => Some((*revision, rows.clone())),
+        Ok(Some(ReadValue::Delta { base: from, revision, edits, .. })) if *from == base && *revision > base => apply(held.to_vec(), edits).map(|rows| (*revision, rows)),
+        _ => None,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn state_iterator_withholds_an_unconsumed_update_after_its_stream_is_cancelled() {
+    within(async {
+        let notes = open_notes().await;
+        let kept = (notes.id.clone(), vec![Cell::Text { value: "kept".into() }]);
+        let mut readers = Vec::new();
+        for _ in 0..2 {
+            let stream = notes.database.subscribe_values(notes.database.session_epoch(), ReadRequest::List { query: notes.query.clone() });
+            let ReadClaim::Claimed { reader } = stream.claim_reader().await else { panic!("the only reader was refused") };
+            let initial = bounded("setup: initial wait", stream.pull(reader)).await;
+            let Ok(Some(ReadValue::Snapshot { revision, rows, .. })) = initial else { panic!("setup: no complete initial value: {initial:?}") };
+            assert_eq!(contents(&rows), [kept.clone()]);
+            readers.push((stream, reader, revision, rows));
+        }
+        let (peer, peer_reader, peer_revision, peer_rows) = readers.pop().unwrap();
+        let (cancelled, cancelled_reader, ..) = readers.pop().unwrap();
+
+        let mut pending = Vec::new();
+        for (stream, reader) in [(&cancelled, cancelled_reader), (&peer, peer_reader)] {
+            let mut wait = Box::pin(stream.pull(reader));
+            let wakes = Arc::new(Wakes::default());
+            let first_poll = poll_with(wait.as_mut(), &std::task::Waker::from(wakes.clone()));
+            assert!(first_poll.is_pending(), "setup: a wait with no change available completed: {first_poll:?}");
+            let competing = bounded("setup: competing wait", stream.pull(reader)).await;
+            assert!(matches!(competing, Ok(Some(ReadValue::Ended { cause: EndCause::Invalid { .. } }))), "setup: the competing wait was not refused as Invalid: {competing:?}");
+            pending.push((wait, wakes));
+        }
+        let (peer_wait, peer_wakes) = pending.pop().unwrap();
+        let (mut held_wait, _) = pending.pop().unwrap();
+        let held_wakes = Arc::new(Wakes::default());
+        let repolled = poll_with(held_wait.as_mut(), &std::task::Waker::from(held_wakes.clone()));
+        assert!(repolled.is_pending(), "setup: the held wait completed before the insert: {repolled:?}");
+        let _ = tokio::time::timeout(std::time::Duration::ZERO, held_wakes.0.notified()).await;
+
+        let added_id = notes.database.create(notes.database.session_epoch(), "Note".into(), r#"{"text":"added"}"#.into(), "{}".into()).await.unwrap().optimistic_value.unwrap().id;
+        let mut inserted = vec![kept, (added_id.clone(), vec![Cell::Text { value: "added".into() }])];
+        inserted.sort_by(|left, right| left.0.cmp(&right.0));
+
+        let first = after_wakes(peer_wait, peer_wakes, std::task::Poll::Pending).await;
+        let Some((first_revision, first_rows)) = advance(&first, peer_revision, &peer_rows) else { panic!("setup: the peer got no update on base {peer_revision}: {first:?}") };
+        assert_eq!(contents(&first_rows), inserted, "setup: peer contents after the insert: {first:?}");
+        tokio::time::timeout(std::time::Duration::from_secs(1), held_wakes.0.notified()).await.expect("setup: the held wait got no wake of its own");
+
+        tokio::time::timeout(std::time::Duration::from_secs(1), cancelled.cancel()).await.expect("stream cancellation did not complete");
+        let polled = poll_with(held_wait.as_mut(), &std::task::Waker::from(held_wakes.clone()));
+        let held_answer = after_wakes(held_wait, held_wakes, polled).await;
+        let after_held = bounded("pull after the held answer", cancelled.pull(cancelled_reader)).await;
+
+        notes.database.update(notes.database.session_epoch(), "Note".into(), added_id.clone(), r#"{"text":"changed"}"#.into(), "{}".into()).await.unwrap();
+        for row in &mut inserted {
+            if row.0 == added_id { row.1 = vec![Cell::Text { value: "changed".into() }]; }
+        }
+        let next = bounded("peer wait after the cancellation", peer.pull(peer_reader)).await.map_err(|_| "timed out");
+        let survived = advance(&next, first_revision, &first_rows).map(|(_, rows)| contents(&rows));
+        notes.database.close_database().await.unwrap();
+
+        assert_eq!(
+            (held_answer, after_held, survived),
+            (Ok(Some(ReadValue::Ended { cause: EndCause::Cancelled })), Ok(None), Some(inserted)),
+            "outcomes [held wait polled after cancellation, pull after it, peer list after the update]; peer base {peer_revision} -> {first_revision}, peer answers {first:?} then {next:?}"
+        );
+    }).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn device_reader_keeps_delivering_local_rows_after_a_session_reset() {
     within(async {

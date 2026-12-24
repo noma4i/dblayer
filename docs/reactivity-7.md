@@ -132,3 +132,10 @@ Choose [read demand](design-7.md) separately. A local observation receives commi
 ### Local data during account reset
 
 A local model belongs to the device unless you declare another scope. Keep the same subscription across account reset, even when no account was signed in. For example, a list with one local note still contains that note after reset. Adding a second note updates the original list. Closing the database ends the subscription.
+
+### Cancelling a stream with a pending read
+
+A wake tells a Rust iterator to poll again. Only a poll that returns the item accepts it.
+If you cancel the live stream before that poll, the pending read returns Cancelled. The next read ends iteration.
+A second simultaneous read on that iterator returns Invalid and leaves the first read in place.
+Other subscriptions to the same selection continue receiving changes.

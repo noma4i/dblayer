@@ -16,3 +16,4 @@ V713	device-attachments	core	device_attachments_keep_their_owner_and_bytes_acros
 V714	device-read-reset	core	public_device_read_outlives_an_account_reset	red	Deliver and commit an anonymous device read in flight across a credential-free account reset	GraphQL
 V715	mutation-uncertain	core	lost_standard_mutation_answer_is_unconfirmed_without_a_second_dispatch	red	Report a possibly applied standard mutation as Unconfirmed without a second handoff	GraphQL
 V716	dropped-wait	core	state_iterator_keeps_delivering_after_one_pending_wait_is_dropped	red	Dropping one pending wait keeps the reader delivering later rows	Delivery
+V717	cancel-before-accept	core	state_iterator_withholds_an_unconsumed_update_after_its_stream_is_cancelled	red	Cancelling a stream withholds rows its pending pull has not yet returned	Delivery
