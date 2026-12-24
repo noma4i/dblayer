@@ -2,6 +2,8 @@
 
 This guide describes the 7.0 target. Use the 6.x guide for installed releases.
 
+Read the [acceptance checkpoint](../PLAN-7.md#acceptance-checkpoint) for verified behavior and open decisions. A design example does not establish package availability or upgrade safety.
+
 ## Choose the work a screen needs
 
 Use [reactive selections](reactivity-7.md) to observe a list, a single item or a related group of fields together.

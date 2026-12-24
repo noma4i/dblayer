@@ -2,6 +2,8 @@
 
 Use this 7.0 design alongside [database and observation lifetimes](design-7.md).
 
+**Upgrade checks remain open.** Keep the original installation intact. The [acceptance checkpoint](../PLAN-7.md#acceptance-checkpoint) records a local row loss during an additive schema change. Opening a file successfully does not prove that its data survived.
+
 ## Opening an existing file
 
 When migrating from 6.x, remove matches on `RecreateReason.UnreadableFile` and handle a storage failure at open. Regenerate both clients from the same revision.

@@ -4,6 +4,8 @@ This guide describes the 7.0 design. The declarations below target 7.0. For the 
 
 Choose where values live, who can see them and how updates arrive. A single database can store local history, a remote catalog and short-lived UI state together. Each operation has one source.
 
+Before changing fields or keys on an installed database, check the [upgrade evidence](../PLAN-7.md#acceptance-checkpoint). A valid declaration alone gives no guarantee about existing rows.
+
 | Need | Storage | Source | After restart |
 | --- | --- | --- | --- |
 | History and preferences | Local | None | Committed edits remain |

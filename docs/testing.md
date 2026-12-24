@@ -1,5 +1,7 @@
 # Testing
 
+For 7.0, see the [acceptance checkpoint](../PLAN-7.md#acceptance-checkpoint) and [Rust scenario list](../core/src/ffi/selftest/manifest.tsv). Each entry names one public behavior. A green entry covers only that observation. Native delivery, upgrades and device performance need separate evidence. The examples below use 6.x.
+
 ## In your app
 
 Open a database in memory or in a temporary directory and give it a mock transport. `DB.close()` and `DBlayer.close()` are async. Calling it before the first `open` fails with `NotOpen`, and calling it on a closed database is a success. An awaited close releases the SQLite file handles of the writer and the readers without a second open. To test this, check the handles right after the close. A check made only after a reopen misses retained handles. Never remove the WAL or SHM file separately. The mock replies by operation name, can delay or fail replies, and can break a subscription. A mock transport alone opens a database without a session, which serves local models. For server models, sign in with `openSigned` (see below).

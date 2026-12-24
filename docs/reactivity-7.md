@@ -2,6 +2,16 @@
 
 This guide describes the 7.0 design. A selection describes the values a screen needs. Rust follows changes to those values. Swift and Kotlin subscribe, display the result and release the subscription.
 
+See the [acceptance checkpoint](../PLAN-7.md#acceptance-checkpoint) before relying on ordered subscriptions, cancellation or overflow handling.
+
+## When a reader falls behind
+
+A change stream starts at registration. A later reader receives no earlier changes. Each nonempty batch gets one position, even when it contains several rows.
+
+A reader can retain 256 event deliveries. With 257 unread batches and no reserved item, the first delivery reports loss of positions 1 and 2. Batches 3 through 257 follow in order. A reader that consumed each batch loses nothing. A reserved head keeps its place until acceptance. Dropping a pending wait cannot consume that item.
+
+Ending the stream discards unaccepted data. The first terminal cause remains available once. Later pulls by the same reader return no item. A foreign reader number always fails without consuming that cause.
+
 ## How Rust tracks changes
 
 DBLayer 7 uses its own dependency graph in Rust. The model generator identifies fields that affect each selection. Rust adds the specific keys a screen currently follows. Two screens can share a calculation while each keeps its own subscription.
