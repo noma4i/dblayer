@@ -363,10 +363,6 @@ impl StoreState {
     fn boot(&mut self, found: BootFound, fx: &mut Vec<StoreEffect>) {
         let open = |saved_epoch, saved_generation, saved_identity, saved_pending_authentication, saved_unowned_pending| StoreEffect::OpenLifecycle(OpenMessage { saved_epoch, saved_generation, saved_identity, saved_pending_authentication, saved_unowned_pending });
         match found {
-            BootFound::Fresh => {
-                fx.push(StoreEffect::Prepare { format_change: false });
-                fx.push(open(0, 0, None, false, false));
-            }
             BootFound::Same { saved_epoch, saved_generation, saved_identity, saved_pending_authentication, saved_unowned_pending, revision } | BootFound::LocalModelChanged { saved_epoch, saved_generation, saved_identity, saved_pending_authentication, saved_unowned_pending, revision } => {
                 if matches!(found, BootFound::LocalModelChanged { .. }) {
                     fx.push(StoreEffect::Prepare { format_change: false });

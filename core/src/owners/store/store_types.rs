@@ -287,7 +287,6 @@ pub struct StoreBatch {
 /// What `Boot` found in the database.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BootFound {
-    Fresh,
     Same { saved_epoch: Epoch, saved_generation: u64, saved_identity: Option<Identity>, saved_pending_authentication: bool, saved_unowned_pending: bool, revision: u64 },
     /// The fingerprint of a server model changed: the cache is erased in the `Boot` transaction and the generation grows.
     ChangedModels { saved_epoch: Epoch, saved_generation: u64, saved_identity: Option<Identity>, saved_pending_authentication: bool, saved_unowned_pending: bool, revision: u64 },
