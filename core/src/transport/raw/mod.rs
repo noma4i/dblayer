@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use super::{GraphQLRequest, NetworkPurpose, SecurityCode, TransportError};
+use super::{ConfigCode, GraphQLRequest, NetworkPurpose, SecurityCode, TransportError};
 
 pub const CONNECT_TIMEOUT_MS: u64 = 10_000;
 pub const REQUEST_TIMEOUT_MS: u64 = 30_000;
@@ -186,10 +186,12 @@ pub fn graphql_text(outcome: RawOutcome, kind: ExchangeKind) -> Result<String, T
 }
 
 pub fn graphql_endpoint(endpoint: &str) -> Result<String, TransportError> {
-    let rest = endpoint.strip_prefix("https://").or_else(|| endpoint.strip_prefix("http://"));
-    let authority = rest.and_then(|rest| rest.split(['/', '?', '#']).next()).unwrap_or_default();
+    if endpoint.get(..7).is_some_and(|scheme| scheme.eq_ignore_ascii_case("http://")) {
+        return Err(TransportError::Config { code: ConfigCode::InvalidRequest, detail: "cleartext HTTP is not allowed: the endpoint must use https".into() });
+    }
+    let authority = endpoint.strip_prefix("https://").and_then(|rest| rest.split(['/', '?', '#']).next()).unwrap_or_default();
     if authority.is_empty() || authority.starts_with(':') || endpoint.contains(char::is_whitespace) {
-        return Err(TransportError::Decode(format!("the endpoint must be an http or https address with a host: {endpoint}")));
+        return Err(TransportError::Decode(format!("the endpoint must be an https address with a host: {endpoint}")));
     }
     Ok(endpoint.to_string())
 }
