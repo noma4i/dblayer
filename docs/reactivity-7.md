@@ -136,6 +136,8 @@ A local model belongs to the device unless you declare another scope. Keep the s
 ### Cancelling a stream with a pending read
 
 A wake tells a Rust iterator to poll again. Only a poll that returns the item accepts it.
-If you cancel the live stream before that poll, the pending read returns Cancelled. The next read ends iteration.
+If you cancel the live stream before that poll, the iterator owes you one Cancelled result.
+If you keep the pending read, it returns that result. If you drop the read after the wake, request another item on the same iterator.
+That request returns Cancelled. Once you receive Cancelled, further reads return no item.
 A second simultaneous read on that iterator returns Invalid and leaves the first read in place.
 Other subscriptions to the same selection continue receiving changes.
