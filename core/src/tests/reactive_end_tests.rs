@@ -474,6 +474,61 @@ async fn state_iterator_redelivers_current_rows_after_its_woken_data_wait_is_dro
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn change_stream_keeps_its_event_after_the_woken_wait_is_dropped() {
+    within(async {
+        let notes = open_notes().await;
+        let mut readers = Vec::new();
+        for _ in 0..2 {
+            let stream = notes.database.subscribe_values(notes.database.session_epoch(), ReadRequest::Changes);
+            let ReadClaim::Claimed { reader } = stream.claim_reader().await else { panic!("the only reader was refused") };
+            let ready = bounded("setup: initial wait", stream.pull(reader)).await;
+            assert_eq!(ready, Ok(Some(ReadValue::Ready)), "setup: the stream did not report its subscription");
+            readers.push((stream, reader));
+        }
+        let (peer, peer_reader) = readers.pop().unwrap();
+        let (stream, reader) = readers.pop().unwrap();
+
+        let mut outstanding = Box::pin(stream.pull(reader));
+        let wakes = Arc::new(Wakes::default());
+        let first_poll = poll_with(outstanding.as_mut(), &std::task::Waker::from(wakes.clone()));
+        assert!(first_poll.is_pending(), "setup: a wait with no change available completed: {first_poll:?}");
+        let competing = bounded("setup: competing wait", stream.pull(reader)).await;
+        assert!(matches!(competing, Ok(Some(ReadValue::Ended { cause: EndCause::Invalid { .. } }))), "setup: the first wait was not outstanding: {competing:?}");
+
+        let mut ids = Vec::new();
+        for text in ["first", "second"] {
+            let id = notes.database.create(notes.database.session_epoch(), "Note".into(), serde_json::json!({"text": text}).to_string(), "{}".into()).await.unwrap().optimistic_value.unwrap().id;
+            if ids.is_empty() {
+                tokio::time::timeout(std::time::Duration::from_secs(1), wakes.0.notified()).await.expect("setup: the write did not wake the outstanding wait");
+            }
+            let seen = bounded("setup: peer wait", peer.pull(peer_reader)).await;
+            assert!(matches!(&seen, Ok(Some(ReadValue::Changes { rows, .. })) if rows.iter().any(|row| row.id == id)), "setup: the peer did not observe the {text} row {id}: {seen:?}");
+            ids.push(id);
+        }
+        drop(outstanding);
+
+        let mut delivered = Vec::new();
+        delivered.push(bounded("first pull after the dropped wait", stream.pull(reader)).await);
+        delivered.push(bounded("second pull after the dropped wait", stream.pull(reader)).await);
+
+        // A later event must come next: a repeat of either earlier one would arrive in its place.
+        let last = notes.database.create(notes.database.session_epoch(), "Note".into(), r#"{"text":"third"}"#.into(), "{}".into()).await.unwrap().optimistic_value.unwrap().id;
+        let seen = bounded("setup: peer wait", peer.pull(peer_reader)).await;
+        assert!(matches!(&seen, Ok(Some(ReadValue::Changes { rows, .. })) if rows.iter().any(|row| row.id == last)), "setup: the peer did not observe the third row {last}: {seen:?}");
+        ids.push(last);
+        delivered.push(bounded("pull after the third write", stream.pull(reader)).await);
+        notes.database.close_database().await.unwrap();
+
+        let named: Vec<Option<Vec<(&str, &str)>>> = delivered.iter().map(|answer| match answer {
+            Ok(Some(ReadValue::Changes { rows, .. })) => Some(rows.iter().map(|row| (row.model.as_str(), row.id.as_str())).collect()),
+            _ => None,
+        }).collect();
+        let expected: Vec<_> = ids.iter().map(|id| Some(vec![("Note", id.as_str())])).collect();
+        assert_eq!(named, expected, "each change must arrive once and in order after a woken wait was dropped: [first, second, third]; answers {delivered:?}");
+    }).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn device_reader_keeps_delivering_local_rows_after_a_session_reset() {
     within(async {
         let notes = open_notes().await;
