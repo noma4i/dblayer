@@ -6,7 +6,7 @@ V703	public-query	core	public_graphql_needs_no_custom_session	green	Public query
 V704	cleartext	core	disabling_message_protection_never_permits_cleartext_http	green	Refuse insecure origins before dispatch	GraphQL
 V705	migration-refusal	core	unmapped_local_type_change_refuses_open_and_preserves_original_row	red	Refuse unmapped scalar changes and preserve the original row	Schema evolution
 V706	graphql-origin	core	persisted_remote_rows_belong_to_the_graphql_origin	red	Isolate persisted remote rows by GraphQL origin	GraphQL
-V707	pathless-durability	core	pathless_open_refuses_a_durable_local_model	red	Refuse durable local and replica models without a disk path and local or memory-only models at an absolute file URI, keep literal disk files with reserved-looking names and the pathless memory-only control	Database lifetime
+V707	pathless-durability	core	pathless_open_refuses_a_durable_local_model	green	Refuse durable local and replica models without a disk path and local or memory-only models at an absolute file URI, keep literal disk files with reserved-looking names and the pathless memory-only control	Database lifetime
 V708	nodes-reopen	core	anonymous_public_nodes_survive_offline_reopen	red	Serve anonymously fetched nodes offline after reopening	GraphQL
 V709	reader-exhaustion	core	state_iterator_stays_exhausted_after_releasing_its_cancelled_reader	red	A consumed state iterator stays exhausted after reader release	Delivery
 V710	terminal-cause	core	state_iterator_delivers_the_first_terminal_cause_after_both_cancel_and_release	red	Each reader receives its first terminal cause exactly once	Delivery
