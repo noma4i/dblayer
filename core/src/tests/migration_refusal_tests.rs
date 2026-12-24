@@ -367,3 +367,70 @@ async fn missing_or_empty_file_beside_attachments_refuses_a_fresh_database() {
         assert_eq!(problems, Vec::<String>::new());
     }).await;
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn missing_or_empty_file_beside_recovery_material_refuses_a_fresh_database() {
+    use rusqlite::Connection;
+    use std::os::unix::fs::MetadataExt;
+    use std::path::Path;
+    within(async {
+        let directory = tempfile::tempdir().unwrap();
+        let mut model = ModelSpec::new("Note", vec![FieldSpec::scalar("id", ScalarKind::Id)]);
+        model.storage = Storage::Local;
+        let models = serde_json::json!({"models": [model]}).to_string();
+        let owner = OpenDatabase::new();
+        let open = |path: &Path| {
+            let config = Config { path: Some(path.to_str().unwrap().to_owned()) };
+            owner.open(config, models.clone(), OpenOptions::default(), OpenPorts::default(), None)
+        };
+        let rows = |database: &Connection| -> Vec<String> {
+            let mut query = database.prepare("SELECT title FROM recipe ORDER BY id").unwrap();
+            query.query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect()
+        };
+        let tree = |folder: &Path| std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path())
+            .map(|path| (path.clone(), (std::fs::metadata(&path).unwrap().ino(), std::fs::read(&path).unwrap())))
+            .collect::<std::collections::BTreeMap<_, _>>();
+
+        let mut problems = Vec::new();
+        for (mode, suffix, change) in [("WAL", "-wal", "INSERT INTO recipe VALUES (101, 'bread')"), ("DELETE", "-journal", "BEGIN; UPDATE recipe SET title = 'torn' || title")] {
+            let source = directory.path().join(format!("source{suffix}"));
+            let live = Connection::open(&source).unwrap();
+            live.execute_batch(&format!("PRAGMA page_size = 512; PRAGMA journal_mode = {mode}; PRAGMA wal_autocheckpoint = 0; PRAGMA cache_size = 1;
+                CREATE TABLE recipe (id INTEGER PRIMARY KEY, title TEXT);
+                WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100) INSERT INTO recipe SELECT i, printf('%0400d', i) FROM n;
+                PRAGMA wal_checkpoint(TRUNCATE);")).unwrap();
+            let (original, mut expected) = (std::fs::read(&source).unwrap(), rows(&live));
+            live.execute_batch(change).unwrap();
+            let main = std::fs::read(&source).unwrap();
+            let material = std::fs::read(directory.path().join(format!("source{suffix}{suffix}"))).unwrap();
+            assert!(!material.is_empty());
+            assert_eq!(main == original, mode == "WAL", "{mode}: WAL holds the commit; the journal undoes a spilled write");
+            if mode == "WAL" { expected.push("bread".into()) }
+            let control = directory.path().join(format!("control{suffix}"));
+            std::fs::write(&control, &main).unwrap();
+            std::fs::write(directory.path().join(format!("control{suffix}{suffix}")), &material).unwrap();
+            assert_eq!(rows(&Connection::open(&control).unwrap()), expected, "{mode}: matching original restores");
+
+            for (name, incomplete) in [("missing", None), ("emptied", Some(b""))] {
+                let folder = tempfile::tempdir().unwrap();
+                let path = folder.path().join("library.sqlite");
+                let companion = folder.path().join(format!("library.sqlite{suffix}"));
+                if let Some(bytes) = incomplete { std::fs::write(&path, bytes).unwrap() }
+                std::fs::write(&companion, &material).unwrap();
+                let before = tree(folder.path());
+                let outcome = match open(&path).await {
+                    Err(DbError::Storage { .. }) => "Storage".to_owned(),
+                    Err(error) => format!("refused as {error:?}"),
+                    Ok(database) => format!("opened, close: {:?}", database.close_database().await),
+                };
+                let kept = tree(folder.path()) == before;
+                eprintln!("{mode} {name}: {outcome}, entries kept: {kept}");
+                if outcome != "Storage" || !kept { problems.push(format!("{mode} {name}: {outcome}, entries kept: {kept}")) }
+                std::fs::rename(&companion, directory.path().join(format!("{name}{suffix}-aside"))).ok();
+                open(&path).await.unwrap().close_database().await.unwrap();
+            }
+        }
+        assert_eq!(problems, Vec::<String>::new());
+    }).await;
+}
