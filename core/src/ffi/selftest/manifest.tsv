@@ -27,3 +27,4 @@ V724	nodes-length	core	short_ordered_nodes_vector_is_refused_without_landing	gre
 V725	nodes-unexplained-null	core	unexplained_null_keeps_that_member_and_commits_its_neighbors	green	Retain a member answered null without error or declared absence and commit its neighbors	GraphQL
 V726	foreign-file-refusal	core	foreign_file_refuses_open_and_preserves_bytes_and_attachments	green	Refuse a file that is not a database and keep it and nearby files unchanged	Direct upgrade
 V727	node-undeclared-absence	core	forced_single_node_read_keeps_the_stored_row_on_bare_null_and_undeclared_not_found	red	Retain the stored row of a forced single node read answered null, bare or with exact NOT_FOUND, without declared absence	GraphQL
+V728	foreign-database-refusal	core	foreign_database_refuses_open_and_preserves_schema_rows_and_neighbors	red	Refuse another application database and keep its schema, rows, version, journal mode and nearby files	Direct upgrade

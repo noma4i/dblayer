@@ -157,3 +157,101 @@ async fn foreign_file_refuses_open_and_preserves_bytes_and_attachments() {
         assert_eq!(problems, Vec::<String>::new());
     }).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn foreign_database_refuses_open_and_preserves_schema_rows_and_neighbors() {
+    use rusqlite::{Connection, OpenFlags};
+    use std::path::{Path, PathBuf};
+    within(async {
+        let directory = tempfile::tempdir().unwrap();
+        let fields = vec![FieldSpec::scalar("id", ScalarKind::Id), FieldSpec::scalar("text", ScalarKind::Str)];
+        let mut model = ModelSpec::new("Note", fields);
+        model.storage = Storage::Local;
+        let models = serde_json::json!({"models": [model]}).to_string();
+        let owner = OpenDatabase::new();
+        let open = |path: &Path| {
+            let config = Config { path: Some(path.to_str().unwrap().to_owned()) };
+            owner.open(config, models.clone(), OpenOptions::default(), OpenPorts::default(), None)
+        };
+        let inspect = |path: &Path| {
+            let found = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+            let list = |sql: &str| -> rusqlite::Result<Vec<String>> {
+                found.prepare(sql)?.query_map([], |row| row.get(0))?.collect()
+            };
+            let schema = list("SELECT type || ' ' || name || ': ' || coalesce(sql, '') FROM sqlite_schema ORDER BY 1").unwrap();
+            let rows = list("SELECT id || ' ' || title FROM recipe ORDER BY id").map_err(|error| error.to_string());
+            let version: i64 = found.query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap();
+            let journal: String = found.query_row("PRAGMA journal_mode", [], |row| row.get(0)).unwrap();
+            (schema, rows, version, journal)
+        };
+        type Tree = std::collections::BTreeMap<PathBuf, Option<Vec<u8>>>;
+        let neighbors = |folder: &Path| {
+            let mut found = Tree::new(); let mut pending = vec![folder.to_owned()];
+            while let Some(parent) = pending.pop() {
+                for path in std::fs::read_dir(parent).unwrap().map(|entry| entry.unwrap().path()) {
+                    if path.is_dir() { pending.push(path.clone()) }
+                    let name = path.strip_prefix(folder).unwrap().to_owned();
+                    if name != Path::new("library.sqlite") { found.insert(name, std::fs::read(&path).ok()); }
+                }
+            }
+            found
+        };
+        let changed = |before: &Tree, after: &Tree| -> Vec<PathBuf> {
+            let names: std::collections::BTreeSet<&PathBuf> = before.keys().chain(after.keys()).collect();
+            names.into_iter().filter(|name| before.get(*name) != after.get(*name)).cloned().collect()
+        };
+        let control = directory.path().join("control.sqlite");
+        open(&control).await.unwrap().close_database().await.unwrap(); let stamped = inspect(&control).2;
+
+        let mut problems = Vec::new();
+        for (name, version, attached) in [("unversioned", 0, true), ("numbered", 4711, true), ("matching", stamped, true), ("standalone", 0, false)] {
+            let folder = directory.path().join(name);
+            std::fs::create_dir(&folder).unwrap();
+            if attached {
+                std::fs::create_dir(folder.join("library.sqlite.files")).unwrap();
+                std::fs::write(folder.join("library.sqlite.files/keepsake"), "planted content").unwrap();
+                std::fs::write(folder.join("photo.jpg"), "neighbor photo").unwrap();
+            }
+            let path = folder.join("library.sqlite");
+            let other = Connection::open(&path).unwrap();
+            other.execute_batch(&format!("CREATE TABLE recipe (id INTEGER PRIMARY KEY, title TEXT NOT NULL);
+                INSERT INTO recipe VALUES (1, 'soup'), (2, 'bread'); PRAGMA user_version = {version};")).unwrap();
+            other.close().unwrap();
+            let (before, beside) = (inspect(&path), neighbors(&folder));
+            let mut report = |problem: String| {
+                eprintln!("{name}: {problem}");
+                problems.push(format!("{name}: {problem}"));
+            };
+            match open(&path).await {
+                Err(DbError::Config { code: ConfigCode::InvalidFormat, .. }) => {}
+                Err(error) => report(format!("refused as {error:?}")),
+                Ok(database) => report(format!("opened, close: {:?}", database.close_database().await)),
+            }
+            let touched = changed(&beside, &neighbors(&folder));
+            if !touched.is_empty() { report(format!("adjacent content changed: {touched:?}")) }
+            let after = inspect(&path);
+            let erased = before.0.iter().filter(|entry| !after.0.contains(entry)).count();
+            let created = after.0.iter().filter(|entry| !before.0.contains(entry)).count();
+            if erased > 0 { report(format!("erased or altered {erased} original schema entries")) }
+            if created > 0 { report(format!("created {created} schema entries")) }
+            if after.1 != before.1 { report(format!("rows {:?} -> {:?}", before.1, after.1)) }
+            if after.2 != before.2 { report(format!("version {} -> {}", before.2, after.2)) }
+            if after.3 != before.3 { report(format!("journal {} -> {}", before.3, after.3)) }
+
+            let aside = directory.path().join(format!("{name}-set-aside"));
+            std::fs::rename(&folder, &aside).unwrap(); std::fs::create_dir(&folder).unwrap();
+            let database = open(&path).await.unwrap();
+            let created = database.create(
+                database.session_epoch(), "Note".into(), r#"{"text":"kept"}"#.into(), "{}".into(),
+            ).await.unwrap();
+            let id = created.optimistic_value.unwrap().id;
+            database.close_database().await.unwrap(); let database = open(&path).await.unwrap();
+            let row = database.read_row(database.session_epoch(), "Note".into(), id).await.unwrap().unwrap();
+            assert_eq!(row.cells, [Cell::Text { value: "kept".into() }]);
+            database.close_database().await.unwrap();
+            let lost = changed(&beside, &neighbors(&aside));
+            if !lost.is_empty() { report(format!("set-aside content differs after recovery: {lost:?}")) }
+        }
+        assert_eq!(problems, Vec::<String>::new());
+    }).await;
+}
