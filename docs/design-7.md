@@ -34,6 +34,10 @@ A newer edit survives a delayed page. Events with sufficient evidence update loc
 
 Ending an account ends its streams. Create new observations for the next account. Close captures the current database generation. Concurrent closes share cleanup. A late callback cannot publish into a new database. Wait for release before reopening.
 
+Keep the database open while reading a subscription. You can release the temporary handle used to order the subscription call. The reader still receives the initial rows and later edits.
+
+Only one reader can claim a stream. Dropping an unfinished claim frees its place. Dropping one pending read keeps the subscription active. Cancelling the stream ends it. The first reason for termination remains available once, even if the database closes before the first read. Later reads return no item.
+
 ## Verify what happened
 
 Subscribe to scheduling decisions before changing connectivity. Match the observation token, database generation and event ordinal. Wait for scheduling completion across reads and sockets. Follow linked decisions through withdrawal and permit return. Check which keys stayed local, joined work or acquired pending or dispatched work. Compare against actual transport requests and subsequent local delivery. A missing ordinal makes the observation inconclusive. An empty request log alone proves nothing.

@@ -159,6 +159,10 @@ This compiler checkpoint does not enforce uniqueness in SQLite. Keep keyed decla
 
 In the 7.0 design, declare both identifiers in one unique key. A collection and an item together identify a progress row. Two collections can contain the same item. An ordinary index speeds up a search but does not make a pair unique.
 
+Use required, stored scalar fields on a local model. Each field appears once. Keep the row ID outside the key. A malformed declaration returns `Invalid` before opening the file.
+
+Before adding or replacing a key, check every complete tuple within its partition. For example, (A, 1), (A, 2) and (B, 1) can coexist. A second (A, 1) requires a conversion that preserves both row identities. An unresolved collision returns `Config(InvalidFormat)`. Reopen with the previous declaration after refusal. After success use the accepted key on every open.
+
 For a new entry, supply the title and progress as insert values. Supply progress alone in the update patch. A later save retains the original title. To edit only existing entries, use update by key. A missing entry stays absent. If you require a specific revision, a missing or changed entry returns a conflict.
 
 Use the returned row and revision for that edit. An ordered history subscription shows the latest committed order and can skip intermediate orders. When upgrading, map conflicting keys explicitly before activating the new database.
