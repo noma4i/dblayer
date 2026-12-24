@@ -12,9 +12,9 @@ use crate::ffi::{ByteProgress, CableEvents, CableOutcome, CredentialStore, DbErr
 use crate::server_contract::refusal;
 use crate::transport::TransferIdentity;
 
-/// One `nodes` request the contract admitted, with the verified document its hash stands for. `moved` holds the positions whose answered ID differs from the sent one.
+/// One `nodes` request the contract admitted, with the verified document its hash stands for. `answered` is the length of the answered vector, absent when the answer has no data. `moved` holds the answered positions whose ID differs from the sent one or that were never sent.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct Exchange { pub line: String, pub signed: bool, pub operation: Value, pub document: Value, pub variables: Value, pub generation: i64, pub moved: Vec<usize> }
+pub(super) struct Exchange { pub line: String, pub signed: bool, pub operation: Value, pub document: Value, pub variables: Value, pub generation: i64, pub answered: Option<usize>, pub moved: Vec<usize> }
 
 /// Signals of one held reply: the admission to report and the release to await.
 type Hold = (oneshot::Sender<()>, oneshot::Receiver<()>);
@@ -103,9 +103,15 @@ impl SignedPeer {
             // Generation 4: the resolver of the non-null `text` of note 2 fails, which nulls that nullable list member.
             let failed = ids.iter().position(|id| generation == 4 && *id == "2");
             if let Some(at) = failed { nodes[at] = Value::Null; }
-            let moved = (0..ids.len()).filter(|at| nodes[*at]["id"] != ids[*at]).collect();
+            // Generation 9 is one position short: a valid prefix, and no entry at all for the last sent ID.
+            if generation == 9 { nodes.pop(); }
+            // Generation 11 is one position long: every sent ID in place, then note 4, which this vector did not ask for.
+            if generation == 11 { nodes.push(json!({"__typename":"Note","id":"4","text":"4-11","rank":generation})); }
+            // The generation 6 refusal below carries no data, so it answers no vector.
+            let answered = (generation != 6).then_some(nodes.len());
+            let moved = (0..nodes.len()).filter(|at| ids.get(*at) != Some(&nodes[*at]["id"])).collect();
             let signed = plain["credential"].is_string() && plain["credential"] == *self.credential.lock().unwrap();
-            self.exchanges.lock().unwrap().push(Exchange { line: format!("{} {}", request.method, request.url), signed, operation: body["operationName"].clone(), document: json!(document), variables: body["variables"].clone(), generation, moved });
+            self.exchanges.lock().unwrap().push(Exchange { line: format!("{} {}", request.method, request.url), signed, operation: body["operationName"].clone(), document: json!(document), variables: body["variables"].clone(), generation, answered, moved });
             *hold = self.held.lock().unwrap().take();
             match failed {
                 // Generation 6 refuses the whole exchange: one pathless error without extensions and no data.

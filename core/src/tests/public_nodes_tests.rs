@@ -120,7 +120,7 @@ async fn signed_database((peer, server_key, pin): (Peer, String, String)) -> (Ar
 }
 
 /// A signed `NoteNodes` exchange with the selected document, as the peer records it.
-fn exchange(ids: &[&str], generation: i64, moved: &[usize]) -> Exchange { Exchange { line: "POST https://peer.test/graphql".into(), signed: true, operation: json!("NoteNodes"), document: json!(DOCUMENT), variables: json!({ "ids": ids }), generation, moved: moved.to_vec() } }
+fn exchange(ids: &[&str], generation: i64, moved: &[usize]) -> Exchange { Exchange { line: "POST https://peer.test/graphql".into(), signed: true, operation: json!("NoteNodes"), document: json!(DOCUMENT), variables: json!({ "ids": ids }), generation, answered: (generation != 6).then_some(ids.len()), moved: moved.to_vec() } }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn indexed_field_error_keeps_that_member_and_commits_its_neighbors() {
@@ -187,9 +187,53 @@ async fn swapped_ordered_nodes_are_refused_without_landing() {
         let mut sent = http.exchanges.lock().unwrap().clone();
         sent.iter_mut().for_each(|exchange| exchange.variables["ids"].as_array_mut().unwrap().sort_by(|left, right| left.as_str().cmp(&right.as_str())));
         assert_eq!(sent, [exchange(&["1", "2", "3"], 1, &[]), exchange(&["1", "2", "3", "4"], 2, &[1, 2]), exchange(&["1", "2", "3", "4"], 3, &[])]);
+        assert_eq!(counts(&http), (3, vec!["hash", "document", "hash", "hash"]), "one send for each read after the document miss: the refused answer is not retried");
 
         let expected = (true, before, Ok(asked.map(|id| note(id, 3)).to_vec()), ["1", "2", "3", "4"].map(|id| Some(note(id, 3))).to_vec());
         assert_eq!((matches!(swapped, Err(DbError::Invalid { .. })), after, recovered, updated), expected, "(refused, rows after the swap, later read, rows after it); the swapped read answered {swapped:?}");
+    }).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn short_ordered_nodes_vector_is_refused_without_landing() {
+    let keys = Peer::new();
+    within(async {
+        let (http, database, clock, _directory) = signed_database(keys).await;
+        let ask = || database.nodes(database.session_epoch(), "Note".into(), "byIds".into(), ["1", "2", "3"].map(String::from).to_vec());
+        let all = |generation| ["1", "2", "3"].map(|id| note(id, generation)).to_vec();
+
+        assert_eq!(notes(ask().await.expect("reference read refused")), all(1));
+        let before = stored_notes(&database).await;
+        assert_eq!(contents(&before), [Some(note("1", 1)), Some(note("2", 1)), Some(note("3", 1)), None]);
+        clock.advance(1_001);
+        http.generation.store(9, Ordering::SeqCst);
+        let short = ask().await.map(notes);
+        let after_short = stored_notes(&database).await;
+        clock.advance(1_001);
+        http.generation.store(11, Ordering::SeqCst);
+        let long = ask().await.map(notes);
+        let after_long = stored_notes(&database).await;
+        clock.advance(1_001);
+        http.generation.store(10, Ordering::SeqCst);
+        let recovered = ask().await.map(notes).map_err(|error| error.to_string());
+        let updated = contents(&stored_notes(&database).await);
+        database.close_database().await.unwrap();
+
+        assert_eq!(*http.faults.lock().unwrap(), Vec::<Value>::new(), "setup: the peer received an unexpected vector");
+        assert_eq!(counts(&http), (4, vec!["hash", "document", "hash", "hash", "hash"]), "one send for each read after the document miss: neither wrong length is retried");
+        let mut sent = http.exchanges.lock().unwrap().clone();
+        sent.iter_mut().for_each(|sent| sent.variables["ids"].as_array_mut().unwrap().sort_by(|left, right| left.as_str().cmp(&right.as_str())));
+        assert_eq!(sent.remove(1), Exchange { answered: Some(2), ..exchange(&["1", "2", "3"], 9, &[]) }, "setup: two matching positions and no third");
+        assert_eq!(sent.remove(1), Exchange { answered: Some(4), ..exchange(&["1", "2", "3"], 11, &[3]) }, "setup: three matching positions and an unsent fourth");
+        assert_eq!(sent, [1, 10].map(|generation| exchange(&["1", "2", "3"], generation, &[])));
+
+        let refused = |result: &Result<Vec<Note>, DbError>| matches!(result, Err(DbError::Invalid { .. }));
+        let expected = (true, before.clone(), true, before, Ok(all(10)), vec![Some(note("1", 10)), Some(note("2", 10)), Some(note("3", 10)), None]);
+        assert_eq!(
+            (refused(&short), after_short, refused(&long), after_long, recovered, updated),
+            expected,
+            "(short refused, rows after it, long refused, rows after it, later read, rows after it); short answered {short:?}; long answered {long:?}"
+        );
     }).await;
 }
 
