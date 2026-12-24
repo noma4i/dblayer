@@ -33,7 +33,7 @@ model Activity, storage: :memory, expires_in: 30.seconds do
 end
 ```
 
-Use a disk path for bookmarks. A memory-only database rejects a durability requirement. Keep persistent files and pending uploads outside volatile models.
+Supply a database file path if any model stores local data permanently or keeps a persistent replica. Omitting it returns Config(InvalidRequest), even if all other models use memory. Retry on the same opener with a file path. Memory-only models and direct operations without stored models can omit the path. Keep persistent files and pending uploads outside volatile models.
 
 ### Device attachments
 

@@ -191,6 +191,10 @@ impl Database {
         wire: impl FnOnce(&Arc<Store>, &Arc<dyn Clock>) -> Result<Wiring, DbError>,
     ) -> Result<Arc<Self>, DbError> {
         let Specs { models, operations } = Specs::parse(&models_json)?;
+        // A durable model needs a file: refused before a file or any work exists.
+        if let (None, Some(durable)) = (&config.path, models.iter().find(|model| !model.is_memory())) {
+            return Err(DbError::Config { code: super::ConfigCode::InvalidRequest, detail: format!("durable model {} needs a database path", durable.key) });
+        }
         let returns: Arc<HashMap<String, crate::schema::OperationSpec>> = Arc::new(operations.into_iter().map(|operation| (operation.name.clone(), operation)).collect());
         let uploads = upload_steps_of(&models)?;
         let keys: Vec<String> = models.iter().map(|model| model.key.to_string()).collect();
