@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use crate::ffi::{ByteProgress, CableEvents, CableOutcome, Cell, Config, ConfigCode, DbError, HttpRequest, OpenDatabase, OpenOptions, OpenPorts, OperationDefinition, PutFile, PutTarget, RawFailure, RawOutcome, SessionStanding, Transport};
 use crate::schema::{FieldSpec, ModelSpec, Storage};
@@ -8,6 +9,7 @@ use crate::test_wait::within;
 use crate::transport::TransferIdentity;
 use crate::value::ScalarKind;
 use serde_json::{json, Value};
+use tokio::sync::oneshot;
 
 const DOCUMENT: &str = "query Lookup($id: ID!) { note(id: $id) { id text } }";
 const PRIMARY: &str = "https://a.test/graphql";
@@ -15,7 +17,7 @@ const OTHER_PORT: &str = "https://a.test:8443/graphql";
 const OTHER_HOST: &str = "https://b.test/graphql";
 
 #[derive(Default)]
-struct Endpoint { requests: Mutex<Vec<HttpRequest>>, unexpected: AtomicUsize }
+struct Endpoint { requests: Mutex<Vec<HttpRequest>>, unexpected: AtomicUsize, held: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<String>)>> }
 
 #[async_trait::async_trait]
 impl Transport for Endpoint {
@@ -24,6 +26,12 @@ impl Transport for Endpoint {
 
     async fn send(&self, request: HttpRequest) -> RawOutcome {
         self.requests.lock().unwrap().push(request.clone());
+        let held = self.held.lock().unwrap().take();
+        if let Some((entered, release)) = held {
+            entered.send(()).expect("handoff observer left");
+            let text = tokio::time::timeout(Duration::from_secs(5), release).await.expect("response not released").expect("response gate dropped");
+            return RawOutcome::response(200, json!({"data":{"note":{"id":"7","text":text}}}).to_string());
+        }
         let text = match request.url.as_str() {
             PRIMARY => "alpha",
             OTHER_PORT => "beta",
@@ -135,6 +143,64 @@ async fn persisted_remote_rows_belong_to_the_graphql_origin() {
         }
         let requests = http.requests.lock().unwrap();
         assert_eq!(requests.iter().map(|r| r.url.as_str()).collect::<Vec<_>>(), [PRIMARY, OTHER_PORT, OTHER_HOST]);
+        assert_eq!(http.unexpected.load(Ordering::SeqCst), 0);
+    }).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn public_device_read_outlives_an_account_reset() {
+    within(async {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("notes.sqlite");
+        let (entered_tx, entered_rx) = oneshot::channel();
+        let (release_tx, release_rx) = oneshot::channel();
+        let http = Arc::new(Endpoint { held: Mutex::new(Some((entered_tx, release_rx))), ..Default::default() });
+        let mut model = ModelSpec::new("Note", vec![
+            FieldSpec::scalar("id", ScalarKind::Id),
+            FieldSpec::scalar("text", ScalarKind::Str),
+        ]);
+        model.storage = Storage::Disk;
+        let schema = json!({"models":[model],"operations":[{
+            "name":"Lookup","returns":FieldSpec::raw("Lookup"),
+            "lands":[{"model":"Note","root":"note"}]
+        }]}).to_string();
+        let options = OpenOptions { operations: vec![OperationDefinition { name: "Lookup".into(), document: DOCUMENT.into() }] };
+        let ports = OpenPorts { endpoint: Some("https://graphql.test/graphql".into()), transport: Some(http.clone()), ..Default::default() };
+        let config = Config { path: Some(path.to_str().unwrap().to_owned()) };
+        let database = OpenDatabase::new().open(config, schema, options, ports, None).await.unwrap();
+        database.set_online(true).await.unwrap();
+        assert_eq!(database.session_status().unwrap().phase, SessionStanding::None);
+        let mut pending = tokio::spawn({
+            let database = database.clone();
+            async move { database.call(database.session_epoch(), "Lookup".into(), r#"{"id":"7"}"#.into()).await }
+        });
+        tokio::select! {
+            early = &mut pending => panic!("read ended before the transport handoff: {early:?}"),
+            entered = entered_rx => entered.unwrap(),
+        }
+        let handoff: Vec<_> = http.requests.lock().unwrap().iter().map(|sent| (sent.url.clone(), sent.method.clone(), serde_json::from_str::<Value>(&sent.body).unwrap())).collect();
+        assert_eq!(handoff, [("https://graphql.test/graphql".to_string(), "POST".to_string(), json!({"operationName":"Lookup","variables":{"id":"7"},"query":DOCUMENT}))]);
+        let names: Vec<String> = http.requests.lock().unwrap()[0].headers.keys().cloned().collect();
+        assert!(names.iter().all(|name| matches!(name.to_ascii_lowercase().as_str(), "content-type" | "accept" | "user-agent")), "unexpected header names: {names:?}");
+        database.session_reset().await.unwrap();
+        let before = database.read_row(database.session_epoch(), "Note".into(), "7".into()).await;
+        let marker = uuid::Uuid::new_v4().to_string();
+        let delivered = release_tx.send(marker.clone()).is_ok();
+        let result = pending.await.expect("read task failed");
+        let row = database.read_row(database.session_epoch(), "Note".into(), "7".into()).await;
+        database.close_database().await.unwrap();
+        let requests = http.requests.lock().unwrap().len();
+
+        assert!(matches!(before, Ok(None)), "record before the response: {before:?}");
+        let result = result.map(|text| serde_json::from_str::<Value>(&text).unwrap());
+        let row = row.map(|row| row.map(|row| (row.id, row.cells)));
+        assert!(
+            delivered
+                && matches!(&result, Ok(value) if *value == json!({"id":"7","text":marker}))
+                && matches!(&row, Ok(Some((id, cells))) if id == "7" && *cells == [Cell::Text { value: marker.clone() }])
+                && requests == 1,
+            "original response delivered: {delivered}; marker: {marker}; caller: {result:?}; committed: {row:?}; dispatches: {requests}"
+        );
         assert_eq!(http.unexpected.load(Ordering::SeqCst), 0);
     }).await;
 }
