@@ -124,6 +124,17 @@ fn exchange(ids: &[&str], generation: i64, moved: &[usize]) -> Exchange { Exchan
 
 #[tokio::test(flavor = "multi_thread")]
 async fn indexed_field_error_keeps_that_member_and_commits_its_neighbors() {
+    nulled_member_keeps_its_row(4, Some("text")).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unexplained_null_keeps_that_member_and_commits_its_neighbors() {
+    nulled_member_keeps_its_row(12, None).await;
+}
+
+/// One member of a fresh answer of `generation` is null. Its row stays, both neighbors commit and a later answer repairs it.
+/// `failed_field` names the field of the one indexed error of that answer; without it the answer has no `errors` member.
+async fn nulled_member_keeps_its_row(generation: i64, failed_field: Option<&str>) {
     let keys = Peer::new();
     within(async {
         let (http, database, clock, _directory) = signed_database(keys).await;
@@ -133,7 +144,7 @@ async fn indexed_field_error_keeps_that_member_and_commits_its_neighbors() {
         let before = stored_notes(&database).await;
         assert_eq!(contents(&before), [Some(note("1", 1)), Some(note("2", 1)), Some(note("3", 1)), None]);
         clock.advance(1_001);
-        http.generation.store(4, Ordering::SeqCst);
+        http.generation.store(generation, Ordering::SeqCst);
         let partial = ask().await.map(notes);
         let held = stored_notes(&database).await;
         clock.advance(1_001);
@@ -143,19 +154,25 @@ async fn indexed_field_error_keeps_that_member_and_commits_its_neighbors() {
         database.close_database().await.unwrap();
 
         assert_eq!(*http.faults.lock().unwrap(), Vec::<Value>::new(), "setup: the peer received an unexpected vector");
+        assert_eq!(counts(&http), (3, vec!["hash", "document", "hash", "hash"]), "one send for each read after the document miss: the null member is not retried");
         let mut sent = http.exchanges.lock().unwrap().clone();
+        let reply = http.answers.lock().unwrap()[1].clone();
+        let at = sent[1].variables["ids"].as_array().unwrap().iter().position(|id| id == "2").expect("setup: ID 2 was not sent");
+        let nulls = reply["data"]["nodes"].as_array().unwrap().iter().enumerate().filter_map(|(at, node)| node.is_null().then_some(at)).collect::<Vec<_>>();
+        let error_paths = reply.get("errors").map(|errors| errors.as_array().unwrap().iter().map(|error| error["path"].clone()).collect::<Vec<_>>());
+        assert_eq!((nulls, error_paths), (vec![at], failed_field.map(|field| vec![json!(["nodes", at, field])])), "setup: (null positions, error paths) of the answered body {reply}");
         let nulled = sent.iter().map(|sent| sent.moved.iter().map(|at| sent.variables["ids"][*at].clone()).collect::<Vec<_>>()).collect::<Vec<_>>();
         assert_eq!(nulled, [vec![], vec![json!("2")], vec![]]);
         sent.iter_mut().for_each(|sent| { sent.moved.clear(); sent.variables["ids"].as_array_mut().unwrap().sort_by(|left, right| left.as_str().cmp(&right.as_str())) });
-        assert_eq!(sent, [1, 4, 5].map(|generation| exchange(&["1", "2", "3"], generation, &[])));
+        assert_eq!(sent, [1, generation, 5].map(|generation| exchange(&["1", "2", "3"], generation, &[])));
 
-        let newer = |rows: &[Option<(i64, Note)>], at: usize| rows[at].as_ref().map(|row| row.0) > before[at].as_ref().map(|row| row.0);
+        let newer = |rows: &[Option<(i64, Note)>], base: &[Option<(i64, Note)>], at: usize| rows[at].as_ref().map(|row| row.0) > base[at].as_ref().map(|row| row.0);
         assert_eq!(
-            (contents(&held), newer(&held, 0), held[1] == before[1], newer(&held, 2)),
-            (vec![Some(note("1", 4)), Some(note("2", 1)), Some(note("3", 4)), None], true, true, true),
+            (contents(&held), newer(&held, &before, 0), held[1] == before[1], newer(&held, &before, 2)),
+            (vec![Some(note("1", generation)), Some(note("2", 1)), Some(note("3", generation)), None], true, true, true),
             "(rows, first newer, middle retained, last newer) from reads after return; the partial read answered {partial:?}"
         );
-        assert_eq!((recovered, newer(&updated, 1)), (Ok(all(5)), true));
+        assert_eq!((recovered, [0, 1, 2].map(|at| newer(&updated, &held, at))), (Ok(all(5)), [true; 3]), "(later read, each restored row newer than before it)");
         assert_eq!(contents(&updated), [Some(note("1", 5)), Some(note("2", 5)), Some(note("3", 5)), None]);
     }).await;
 }
