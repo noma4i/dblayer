@@ -27,6 +27,8 @@ Keep test, implementation and documentation steps reviewable. Do not publish fai
 - [ ] Prove shutdown under saturation, concurrent waits, late callbacks, dropped callers and repeated reopen. Fence every generation.
 - [ ] Implement single-writer commits, consistent parallel reads, storage failures, local fields, derived values and durable versus temporary storage.
 - [ ] Preserve compatible data and refuse unsafe migrations without touching originals. Include V702, V705 and V707.
+- [x] Reject missing disk paths for durable local, mixed and replica configurations. Preserve memory-only use (V707, c3bc95f36).
+- [ ] Reject special SQLite path forms and preserve ordinary literal paths. Prove refusal leaves existing files intact.
 
 ## 2. Establish independent data paths
 
@@ -40,6 +42,8 @@ Keep test, implementation and documentation steps reviewable. Do not publish fai
 - [ ] Extend V724 with an extra null and immediate recovery after each shape. Check passive freshness independently.
 - [ ] Protect stored rows from unexplained nulls. Distinguish a missing selected ID from a valid alternate type using declared schema metadata.
 - [ ] Replace row-only bulk results in Rust and generated APIs. Migrate V718 and V724 in place to shared Invalid per affected position.
+- [x] Preserve a stored row at an unexplained null and commit its neighbors (V725, a52b653ad).
+- [ ] Verify single lookups, positional missing values, declared deletion authority and passive freshness separately.
 - [ ] Correlate member errors, alternate types, absence and partial successes. Preserve unaffected fields and recover independently (V720).
 - [ ] Share only compatible reads. Verify per-ID reuse, settlement timing and terminal refusals (V721-V723).
 - [ ] Prove access checks before reuse, invalidation during flight, one pending repair, retry budgets and positional error histories.
