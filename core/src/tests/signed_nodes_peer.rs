@@ -19,11 +19,11 @@ pub(super) struct Exchange { pub line: String, pub signed: bool, pub operation: 
 /// Signals of one held reply: the admission to report and the release to await.
 type Hold = (oneshot::Sender<()>, oneshot::Receiver<()>);
 
-pub(super) struct SignedPeer { pub peer: Mutex<Peer>, pub generation: AtomicI64, pub exchanges: Mutex<Vec<Exchange>>, pub faults: Mutex<Vec<Value>>, credential: Mutex<Value>, held: Mutex<Option<Hold>>, pub handoffs: Mutex<Vec<&'static str>> }
+pub(super) struct SignedPeer { pub peer: Mutex<Peer>, pub generation: AtomicI64, pub exchanges: Mutex<Vec<Exchange>>, pub faults: Mutex<Vec<Value>>, credential: Mutex<Value>, held: Mutex<Option<Hold>>, pub handoffs: Mutex<Vec<&'static str>>, pub answers: Mutex<Vec<Value>> }
 
 impl SignedPeer {
     pub(super) fn new(peer: Peer) -> Self {
-        Self { peer: Mutex::new(peer), generation: AtomicI64::new(1), exchanges: Default::default(), faults: Default::default(), credential: Default::default(), held: Default::default(), handoffs: Default::default() }
+        Self { peer: Mutex::new(peer), generation: AtomicI64::new(1), exchanges: Default::default(), faults: Default::default(), credential: Default::default(), held: Default::default(), handoffs: Default::default(), answers: Default::default() }
     }
 
     /// Holds the reply of the next admitted `nodes` exchange. The first signal follows its admission; the reply leaves on the second.
@@ -101,7 +101,8 @@ impl SignedPeer {
             // Generation 2 is the malformed one: two whole objects trade places inside a valid prefix and suffix.
             if generation == 2 { nodes.swap(1, 2); }
             // Generation 4: the resolver of the non-null `text` of note 2 fails, which nulls that nullable list member.
-            let failed = ids.iter().position(|id| generation == 4 && *id == "2");
+            // Generation 12 nulls the same member and reports no error and declares no absence.
+            let failed = ids.iter().position(|id| matches!(generation, 4 | 12) && *id == "2");
             if let Some(at) = failed { nodes[at] = Value::Null; }
             // Generation 9 is one position short: a valid prefix, and no entry at all for the last sent ID.
             if generation == 9 { nodes.pop(); }
@@ -113,12 +114,15 @@ impl SignedPeer {
             let signed = plain["credential"].is_string() && plain["credential"] == *self.credential.lock().unwrap();
             self.exchanges.lock().unwrap().push(Exchange { line: format!("{} {}", request.method, request.url), signed, operation: body["operationName"].clone(), document: json!(document), variables: body["variables"].clone(), generation, answered, moved });
             *hold = self.held.lock().unwrap().take();
-            match failed {
+            let reply = match failed {
                 // Generation 6 refuses the whole exchange: one pathless error without extensions and no data.
                 _ if generation == 6 => json!({"errors":[{"message":"node lookup refused"}]}),
-                Some(at) => json!({"data":{"nodes":nodes},"errors":[{"message":"text resolver failed","path":["nodes",at,"text"]}]}),
-                None => json!({"data":{"nodes":nodes}}),
-            }
+                Some(at) if generation == 4 => json!({"data":{"nodes":nodes},"errors":[{"message":"text resolver failed","path":["nodes",at,"text"]}]}),
+                _ => json!({"data":{"nodes":nodes}}),
+            };
+            // The body as handed to the seal, so a test reads what was answered.
+            self.answers.lock().unwrap().push(reply.clone());
+            reply
         });
         answer.map_or_else(|| self.fault(&plain), |answer| RawOutcome::response(200, answer))
     }
