@@ -289,6 +289,7 @@ impl ModelSpec {
         self.check_ephemeral()?;
         self.check_storage()?;
         self.check_indexes()?;
+        self.check_unique_key()?;
         let indexed: HashSet<&str> = self.fields.iter().filter(|field| field.indexed).map(|field| field.name.as_str()).collect();
         let declared: HashSet<&str> = self.fields.iter().map(|field| field.name.as_str()).collect();
         for association in &self.associations {
@@ -364,6 +365,20 @@ impl ModelSpec {
             }
             if let Some(name) = columns.iter().find(|name| self.field(name).is_none_or(|field| column_type(&field.kind).is_none())) {
                 return Err(DeclarationError::InvalidIndexColumn(name.clone()));
+            }
+        }
+        Ok(())
+    }
+
+    fn check_unique_key(&self) -> Result<(), DeclarationError> {
+        let eligible = |field: &FieldSpec| {
+            let typed = matches!(field.kind, FieldKind::Enum { .. } | FieldKind::Scalar { kind: ScalarKind::Str | ScalarKind::Int | ScalarKind::Bool | ScalarKind::Date | ScalarKind::Id });
+            typed && !field.nullable && !field.optional && !field.derived
+        };
+        let mut listed = HashSet::new();
+        for name in &self.unique_key {
+            if self.storage != Storage::Local || name == "id" || !listed.insert(name) || !self.field(name).is_some_and(eligible) {
+                return Err(DeclarationError::InvalidUniqueKey(name.clone()));
             }
         }
         Ok(())

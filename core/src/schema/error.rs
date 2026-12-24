@@ -62,6 +62,8 @@ pub enum DeclarationError {
     UnknownFieldLink(String),
     #[error("field {0} links by an id attribute that is not declared beside it")]
     FieldLinkWithoutId(String),
+    #[error("unique_key component {0} must be a distinct required stored string, int, bool, date, id or enum attribute of a local model, not the row id")]
+    InvalidUniqueKey(String),
     #[error("action {0} correlates on a field that is not declared")]
     CorrelateUnknownField(String),
     #[error("field {0} has a merge rule that does not fit its type")]
