@@ -1978,6 +1978,111 @@ async fn signed_account_reset_hides_the_local_account_row_from_the_successor_and
     }).await;
 }
 
+/// V812: on the handle that completed an explicit reset, with the signed ports installed and no new login, a
+/// device-local create at the current epoch is accepted and a new device list shows exactly its row, there and after a
+/// reopen of the file. An account-scoped create asked with the current epoch gives `NoSession`. No login appears.
+/// No keyed read is used: V768 owns it.
+/// Not covered: commit timing, a create after the reopen, other device writes, a reader opened before the reset, and
+/// account rows left by the refused create.
+#[tokio::test(flavor = "multi_thread")]
+async fn signed_reset_without_a_new_login_commits_a_device_create_and_refuses_an_account_create() {
+    let (peer, server_key, pin) = Peer::new();
+    within(async {
+        let models: Vec<_> = [("DeviceNote", "device"), ("AccountNote", "account")].into_iter().map(|(name, scope)| {
+            let mut model = ModelSpec::new(name, vec![FieldSpec::scalar("id", ScalarKind::Id), FieldSpec::scalar("text", ScalarKind::Str)]);
+            model.storage = Storage::Local;
+            let mut declared = serde_json::to_value(model).unwrap();
+            declared["partition"] = scope.into();
+            declared
+        }).collect();
+        let schema = json!({ "models": models }).to_string();
+        let directory = tempfile::tempdir().unwrap();
+        let config = || Config { path: Some(directory.path().join("sessionless.sqlite").to_str().unwrap().to_owned()) };
+        let http = Arc::new(SignedPeer::new(peer));
+        let vault = Arc::new(Vault::default());
+        let ports = || signed_ports(http.clone(), server_key.clone(), pin.clone(), vault.clone());
+        let clock = TestClock::new(1_000);
+        let open = || async { OpenDatabase::new().open_with_clock(config(), schema.clone(), ports(), clock.clone(), OpenOptions::default(), None).await };
+        // The first value of a new device list in the current epoch. It never panics, so earlier observations survive.
+        let listed = |database: Arc<Database>| async move {
+            let query = QuerySpec { model: "DeviceNote".into(), relation: None, params_json: "{}".into(), conditions: Vec::new(), order: vec![QueryOrder { field: "id".into(), direction: SortDirection::Asc }], limit: None, offset: None, refresh_on_connect: false };
+            let stream = database.subscribe_values(database.session_epoch(), ReadRequest::List { query });
+            let claim = tokio::time::timeout(Duration::from_secs(1), stream.claim_reader()).await;
+            let Ok(ReadClaim::Claimed { reader }) = claim else { return Err(format!("claim: {claim:?}")) };
+            match bounded("device list", stream.pull(reader)).await {
+                Ok(Some(ReadValue::Snapshot { rows, state, .. })) if state.error.is_none() => Ok(rows.into_iter().map(|row| (row.id, row.cells)).collect::<Vec<_>>()),
+                other => Err(format!("{other:?}")),
+            }
+        };
+        // (no account or identity, empty store, replaced logins, login cursor, unexpected requests)
+        let login_state = |database: &Database| (
+            matches!(database.session_status(), Ok(status) if status.phase != SessionStanding::Active && status.identity.is_none()),
+            matches!(vault.get(), Ok(None)),
+            http.retired.lock().unwrap().len(), http.peer.lock().unwrap().contract.last(), http.faults.lock().unwrap().len(),
+        );
+        let signed_out = (true, true, 0, 1, 0);
+        // Printed at once and kept in order, so a later step cannot hide the first divergence.
+        let diverged = |failures: &mut Vec<String>, what: String| { eprintln!("{what}"); failures.push(what); };
+
+        let database = open().await.expect("setup: signed open refused");
+        database.set_online(true).await.expect("setup: online switch refused");
+        database.session_call("signIn".into(), json!({"value":"account"}).to_string()).await.expect("setup: login refused");
+        let status = database.session_status().expect("setup: status refused");
+        assert!(status.phase == SessionStanding::Active && status.identity.is_some(), "setup: the login gave no verified access");
+        assert_eq!(listed(database.clone()).await, Ok(Vec::new()), "setup: a device row exists before the reset");
+        database.session_reset().await.expect("setup: reset refused");
+        assert_eq!(login_state(&database), signed_out, "setup: the reset did not leave the database signed out");
+        // Every call that entered the transport, so also every authentication attempt, and every store write.
+        let port_use = || (http.attempts.load(Ordering::SeqCst), vault.1.load(Ordering::SeqCst));
+        let after_reset = port_use();
+
+        let mut failures = Vec::new();
+        let epoch = database.session_epoch();
+        let device = database.create(epoch, "DeviceNote".into(), json!({"text":"device fresh"}).to_string(), "{}".into()).await;
+        let current = database.session_epoch();
+        if epoch != current { diverged(&mut failures, format!("device create: asked with epoch {epoch}, current {current}")); }
+        let here = listed(database.clone()).await;
+        // Without a receipt row there is no ID to expect: the create is the divergence, the lists are only shown.
+        let expected = match device.map(|receipt| receipt.optimistic_value) {
+            Ok(Some(row)) => {
+                let expected = Ok(vec![(row.id, vec![Cell::Text { value: "device fresh".into() }])]);
+                if here != expected { diverged(&mut failures, format!("device list on the same handle: expected {expected:?}, got {here:?}")); }
+                Some(expected)
+            }
+            Ok(None) => { diverged(&mut failures, format!("device create: a receipt without a row; device list {here:?}")); None }
+            Err(error) => { diverged(&mut failures, format!("device create refused: {error:?}; device list {here:?}")); None }
+        };
+        let asked = database.session_epoch();
+        let account = database.create(asked, "AccountNote".into(), json!({"text":"account refused"}).to_string(), "{}".into()).await;
+        let current = database.session_epoch();
+        if asked != current { diverged(&mut failures, format!("account create: asked with epoch {asked}, current {current}")); }
+        if !matches!(account, Err(DbError::NoSession { .. })) { diverged(&mut failures, format!("account create: expected NoSession, got {:?}", account.map(|_| "a receipt"))); }
+        let seen = login_state(&database);
+        if seen != signed_out { diverged(&mut failures, format!("login state after the creates: {seen:?}")); }
+        if let Err(error) = database.close_database().await { diverged(&mut failures, format!("close after the creates: {error:?}")); }
+        drop(database);
+        match open().await {
+            Ok(database) => {
+                let at_open = login_state(&database);
+                let reopened = listed(database.clone()).await;
+                match &expected {
+                    Some(expected) if reopened != *expected => diverged(&mut failures, format!("device list after reopen: expected {expected:?}, got {reopened:?}")),
+                    Some(_) => {}
+                    None => eprintln!("device list after reopen, not judged: {reopened:?}"),
+                }
+                for (stage, seen) in [("at reopen", at_open), ("after the reopened list", login_state(&database))] {
+                    if seen != signed_out { diverged(&mut failures, format!("login state {stage}: {seen:?}")); }
+                }
+                if let Err(error) = database.close_database().await { diverged(&mut failures, format!("last close: {error:?}")); }
+            }
+            Err(error) => diverged(&mut failures, format!("reopen refused: {error:?}")),
+        }
+        let used = port_use();
+        if used != after_reset { diverged(&mut failures, format!("(transport attempts, store writes) from the reset through the last close: {after_reset:?} became {used:?}")); }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }).await;
+}
+
 const NOTE_EVENTS: &str = "subscription NoteEvents { noteChanged { __typename id text rank } }";
 const TAG_EVENTS: &str = "subscription TagEvents { tagChanged { __typename id } }";
 
