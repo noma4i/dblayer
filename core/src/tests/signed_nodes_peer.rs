@@ -9,7 +9,7 @@ use tokio::sync::oneshot;
 
 use super::numbered_peer::{seal, Peer};
 use crate::ffi::{ByteProgress, CableEvents, CableOutcome, CredentialStore, DbError, HttpRequest, PutFile, PutTarget, RawFailure, RawOutcome, Transport};
-use crate::server_contract::refusal;
+use crate::server_contract::{refusal, Contract};
 use crate::transport::TransferIdentity;
 
 /// One `nodes` request the contract admitted, with the verified document its hash stands for. `answered` is the length of the answered vector, absent when the answer has no data. `moved` holds the answered positions whose ID differs from the sent one or that were never sent.
@@ -19,11 +19,11 @@ pub(super) struct Exchange { pub line: String, pub signed: bool, pub operation: 
 /// Signals of one held reply: the admission to report and the release to await.
 type Hold = (oneshot::Sender<()>, oneshot::Receiver<()>);
 
-pub(super) struct SignedPeer { pub peer: Mutex<Peer>, pub generation: AtomicI64, pub exchanges: Mutex<Vec<Exchange>>, pub faults: Mutex<Vec<Value>>, credential: Mutex<Value>, held: Mutex<Option<Hold>>, pub handoffs: Mutex<Vec<&'static str>>, pub answers: Mutex<Vec<Value>> }
+pub(super) struct SignedPeer { pub peer: Mutex<Peer>, pub generation: AtomicI64, pub exchanges: Mutex<Vec<Exchange>>, pub faults: Mutex<Vec<Value>>, credential: Mutex<Value>, pub retired: Mutex<Vec<(Value, Contract<String>)>>, issued: Mutex<HashMap<String, Value>>, held: Mutex<Option<Hold>>, pub handoffs: Mutex<Vec<&'static str>>, pub answers: Mutex<Vec<Value>> }
 
 impl SignedPeer {
     pub(super) fn new(peer: Peer) -> Self {
-        Self { peer: Mutex::new(peer), generation: AtomicI64::new(1), exchanges: Default::default(), faults: Default::default(), credential: Default::default(), held: Default::default(), handoffs: Default::default(), answers: Default::default() }
+        Self { peer: Mutex::new(peer), generation: AtomicI64::new(1), exchanges: Default::default(), faults: Default::default(), credential: Default::default(), retired: Default::default(), issued: Default::default(), held: Default::default(), handoffs: Default::default(), answers: Default::default() }
     }
 
     /// Holds the reply of the next admitted `nodes` exchange. The first signal follows its admission; the reply leaves on the second.
@@ -39,6 +39,42 @@ impl SignedPeer {
     fn refuse(&self, plain: &Value) -> Value {
         self.faults.lock().unwrap().push(plain["body"]["variables"].clone());
         refusal("setup: unexpected request")
+    }
+
+    /// Whether a sign-in or a read has the shape of the wire and may reach a history. Both carry a credential, a request id of
+    /// that credential alone and a `sequence` member: 1 for a sign-in with a credential not yet replaced, null for a read of the active one.
+    fn may_enter(&self, plain: &Value) -> bool {
+        let credential = &plain["credential"];
+        let filled = |value: &Value| value.as_str().is_some_and(|text| !text.is_empty());
+        if !filled(credential) || !filled(&plain["requestId"]) { return false; }
+        if self.issued.lock().unwrap().get(plain["requestId"].as_str().unwrap_or_default()).is_some_and(|owner| owner != credential) { return false; }
+        if plain["path"] == "/sign-in" {
+            plain["sequence"].as_u64() == Some(1) && !self.retired.lock().unwrap().iter().any(|(old, _)| old == credential)
+        } else {
+            plain.get("sequence") == Some(&Value::Null) && *self.credential.lock().unwrap() == *credential
+        }
+    }
+
+    fn issue(&self, plain: &Value) { self.issued.lock().unwrap().insert(plain["requestId"].as_str().unwrap_or_default().to_string(), plain["credential"].clone()); }
+
+    /// Each staged credential is one login with its own cursor and replay history. Another credential is admitted against a fresh
+    /// history, which replaces the active login only when that admission succeeds.
+    fn sign_in(&self, peer: &mut Peer, plain: &Value) -> RawOutcome {
+        let active = self.credential.lock().unwrap().clone();
+        let kept = (!active.is_null() && active != plain["credential"]).then(|| std::mem::replace(&mut peer.contract, Contract::new()));
+        let mut admitted = false;
+        let answer = peer.exchange(plain, |_| {
+            admitted = true;
+            *self.credential.lock().unwrap() = plain["credential"].clone();
+            self.issue(plain);
+            json!({"data":{"effect":1}})
+        });
+        match kept {
+            Some(replaced) if admitted => self.retired.lock().unwrap().push((active, replaced)),
+            Some(unchanged) => peer.contract = unchanged,
+            None => {}
+        }
+        answer.map_or_else(|| self.fault(plain), |answer| RawOutcome::response(200, answer))
     }
 }
 
@@ -66,14 +102,10 @@ impl SignedPeer {
     fn answer(&self, request: HttpRequest, hold: &mut Option<Hold>) -> RawOutcome {
         let mut peer = self.peer.lock().unwrap();
         let plain = peer.open(&request.body);
-        if plain["path"] == "/sign-in" {
-            let answer = peer.exchange(&plain, |_| {
-                *self.credential.lock().unwrap() = plain["credential"].clone();
-                json!({"data":{"effect":1}})
-            });
-            return answer.map_or_else(|| self.fault(&plain), |answer| RawOutcome::response(200, answer));
-        }
-        if plain["path"] != "/graphql" { return RawOutcome::Failed { failure: RawFailure::deadline() }; }
+        if plain["path"] != "/sign-in" && plain["path"] != "/graphql" { return RawOutcome::Failed { failure: RawFailure::deadline() }; }
+        if !self.may_enter(&plain) { return self.fault(&plain); }
+        if plain["path"] == "/sign-in" { return self.sign_in(&mut peer, &plain); }
+        self.issue(&plain);
         let body = &plain["body"];
         // Every GraphQL attempt the transport hands over, also one the contract answers without admitting it.
         self.handoffs.lock().unwrap().push(if body["query"].is_null() { "hash" } else { "document" });
