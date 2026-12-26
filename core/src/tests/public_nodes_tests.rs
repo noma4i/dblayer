@@ -2003,3 +2003,115 @@ async fn passive_entity_reader_does_not_hold_the_channel_of_a_cancelled_active_r
         assert!(at[1] >= before_active && at[2] >= before_cancel, "a frame was sent before the action it answers: frames at {at:?}, active reader at {before_active}, cancel at {before_cancel}");
     }).await;
 }
+
+const CHANGE_FEED: &str = "subscription ChangeFeed { changes { area id kind } }";
+
+/// The stored Notes 1 and 2 before any later lookup, their later node reads, and every exchange of the run.
+type Routed = ([Option<Note>; 2], [Option<Note>; 2], Vec<Exchange>);
+
+/// Stores Notes 1 and 2, then delivers the change frames, each a list of (area, id), on the feed that only the events
+/// reader of `holder` keeps. The first record of the holder is observed before anything else is read. With the holder
+/// `Tag`, Note has no reader of any kind and does not declare the feed.
+async fn routed_over_the_held_channel((peer, server_key, pin): (Peer, String, String), holder: &str, frames: &[&[(&str, &str)]]) -> Routed {
+    let mut model = shared_note_model();
+    model.changes = vec![serde_json::from_value(json!({"area":"notes","relation":"byId","parameter":null})).unwrap()];
+    // Tag shares no association and no area with Note. Its declared change names a remote read that nothing opens.
+    let mut tag = ModelSpec::new("Tag", vec![FieldSpec::scalar("id", ScalarKind::Id)]);
+    let mut all = RelationSpec::global("all");
+    all.remote = Some(serde_json::from_value(json!({"operation":"Tags","shape":{"type":"list","coverage":"complete"},"stale_time":"1.hour","empty_stale_time":null,"selects_page_info":false,"page_size":null,"root":null,"variables":{}})).unwrap());
+    tag.relations.push(all);
+    tag.changes = vec![serde_json::from_value(json!({"area":"tags","relation":"all","parameter":null})).unwrap()];
+    tag.change_feed = Some(crate::schema::ChangeFeed { subscription: "ChangeFeed".into(), root: "changes".into(), area: "area".into(), kind: "kind".into(), id: "id".into() });
+    let http = Arc::new(SignedPeer::new(peer));
+    http.generation.store(7, Ordering::SeqCst);
+    let cable = CableTransport::new(http.clone(), pin.clone());
+    let mut ports = signed_ports(http.clone(), server_key, pin, Arc::new(Vault::default()));
+    ports.executor = Some(Arc::new(cable.clone()));
+    let mut options = operations();
+    options.operations.push(OperationDefinition { name: "ChangeFeed".into(), document: CHANGE_FEED.into() });
+    options.operations.push(OperationDefinition { name: "Tags".into(), document: "query Tags { tags { __typename id } }".into() });
+    let directory = tempfile::tempdir().unwrap();
+    let clock = TestClock::new(1_000);
+    let database = OpenDatabase::new().open_with_clock(Config { path: Some(directory.path().join("routed.sqlite").to_str().unwrap().to_owned()) }, json!({"models":[model, tag],"operations":[]}).to_string(), ports, clock.clone(), options, None).await.expect("database open refused");
+    database.set_online(true).await.unwrap();
+    database.session_call("signIn".into(), json!({"value":"account"}).to_string()).await.expect("setup: login refused");
+
+    let events = database.subscribe_values(database.session_epoch(), ReadRequest::Events { model: holder.into() });
+    let ReadClaim::Claimed { reader: events_reader } = events.claim_reader().await else { panic!("setup: the {holder} claim was refused") };
+    let ready = bounded("holder registration", events.pull(events_reader)).await;
+    assert!(matches!(ready, Ok(Some(ReadValue::Ready))), "setup: the {holder} reader is not ready: {ready:?}");
+    let (socket, feed) = cable.sent(|frame| subscribes(frame, CHANGE_FEED)).await.expect("setup: no change feed subscribe");
+    let lookup = |id: &'static str| { let database = database.clone(); async move {
+        database.node(database.session_epoch(), "Note".into(), "byId".into(), id.into(), false).await.expect("node read refused").map(|row| (row.id, row.cells))
+    } };
+    let stored = |id: &'static str| { let database = database.clone(); async move {
+        database.read_row(database.session_epoch(), "Note".into(), id.into()).await.expect("stored read refused").map(|row| (row.id, row.cells))
+    } };
+    assert_eq!((lookup("1").await, lookup("2").await), (Some(note("1", 7)), Some(note("2", 7))), "setup: the stored Notes");
+
+    // Request records are kept as evidence for the log. Their reasons do not tell when a request was scheduled.
+    let requests = database.requests();
+    let ReadClaim::Claimed { reader: requests_reader } = requests.claim_reader().await else { panic!("setup: the requests claim was refused") };
+    let ready = bounded("request watch", requests.pull(requests_reader)).await;
+    assert!(matches!(ready, Ok(Some(ReadValue::Ready))), "setup: the requests reader is not ready: {ready:?}");
+
+    // Past the one second reuse of a node read, far inside its stale time of one hour.
+    clock.advance(2_000);
+    http.generation.store(8, Ordering::SeqCst);
+    for records in frames {
+        let changes: Vec<Value> = records.iter().map(|(area, id)| json!({"area":area,"id":id,"kind":"updated"})).collect();
+        cable.push(socket, json!({"t":"next","id":feed["id"],"result":{"data":{"changes":changes}}}));
+    }
+    let held_area = if holder == "Tag" { "tags" } else { "notes" };
+    let (_, held_id) = *frames.iter().flat_map(|records| records.iter()).find(|record| record.0 == held_area).expect("setup: no record of the holder");
+    let witness = bounded("change of the holder", events.pull(events_reader)).await;
+    assert!(matches!(&witness, Ok(Some(ReadValue::Event { area, id, .. })) if area == held_area && id == held_id), "the first {holder} event is not its own change, from a misrouted or unprocessed record: {witness:?}");
+
+    let prior = [stored("1").await, stored("2").await];
+    let later = [lookup("1").await, lookup("2").await];
+    lookup("3").await; // An uncached Note closes the request list.
+    loop {
+        let next = bounded("request record", requests.pull(requests_reader)).await;
+        let Ok(Some(ReadValue::Request { operation, variables_json, reason })) = next else { panic!("setup: no request record: {next:?}") };
+        eprintln!("{holder} holds, frames {frames:?}: request {operation} {variables_json} {reason:?}");
+        if operation == "NoteNode" && serde_json::from_str::<Value>(&variables_json).unwrap() == json!({"id":"3"}) { break; }
+    }
+    let cut = cable.journal(); // Before the close, which withdraws on its own.
+    database.close_database().await.unwrap();
+
+    assert_eq!(*http.faults.lock().unwrap(), Vec::<Value>::new(), "setup: the peer received an unexpected request");
+    assert!(!cut.dropped, "the journal dropped evidence");
+    let lifecycle = cut.entries.iter().filter(|entry| !matches!(entry, Entry::Sent(..))).collect::<Vec<_>>();
+    assert_eq!(lifecycle, [&Entry::Opened(0)], "setup: one socket and no gap");
+    let sent = cut.entries.iter().filter_map(|entry| match entry { Entry::Sent(_, frame) => Some((frame["t"].clone(), frame["id"].clone())), _ => None }).collect::<Vec<_>>();
+    assert_eq!(sent, [(json!("subscribe"), feed["id"].clone())], "setup: one subscription for the whole run");
+    // Read after the close, so a later request cannot escape.
+    let exchanges = http.exchanges.lock().unwrap().clone();
+    (prior, later, exchanges)
+}
+
+/// V771: a change without values reaches the matching key of a model that nothing reads, and no other key. The channel
+/// is held for another model that declares the feed, and the Tag ids repeat Note ids. The frame with only the Tag change
+/// is the negative control, both record orders run, and a frame with only the change of Note 2 precedes its Tag witness.
+#[tokio::test(flavor = "multi_thread")]
+async fn shared_feed_change_invalidates_only_its_key_of_a_model_without_a_reader() {
+    let (control, note_first, tag_first, note_alone, own_reader) = (Peer::new(), Peer::new(), Peer::new(), Peer::new(), Peer::new()); // Key generation stays outside the work bound.
+    within(async {
+        let read = |id: &str, generation: i64| Exchange { line: "POST https://peer.test/graphql".into(), signed: true, operation: json!("NoteNode"), document: json!(SINGLE_DOCUMENT), variables: json!({ "id": id }), generation, answered: None, moved: Vec::new() };
+        let seeded = [Some(note("1", 7)), Some(note("2", 7))];
+        // The read of the uncached Note 3 comes last in every run.
+        let kept: Routed = (seeded.clone(), seeded.clone(), vec![read("1", 7), read("2", 7), read("3", 8)]);
+        let first: Routed = (seeded.clone(), [Some(note("1", 8)), Some(note("2", 7))], vec![read("1", 7), read("2", 7), read("1", 8), read("3", 8)]);
+        let second: Routed = (seeded.clone(), [Some(note("1", 7)), Some(note("2", 8))], vec![read("1", 7), read("2", 7), read("2", 8), read("3", 8)]);
+        let seen = (
+            routed_over_the_held_channel(control, "Tag", &[&[("tags", "2")]]).await,
+            routed_over_the_held_channel(note_first, "Tag", &[&[("notes", "1"), ("tags", "2")]]).await,
+            routed_over_the_held_channel(tag_first, "Tag", &[&[("tags", "2"), ("notes", "1")]]).await,
+            routed_over_the_held_channel(note_alone, "Tag", &[&[("notes", "2")], &[("tags", "1")]]).await,
+        );
+        // Diagnostic only, never part of the oracle: shows whether the same change leads to a new read when Note itself holds the channel.
+        let diagnostic = routed_over_the_held_channel(own_reader, "Note", &[&[("notes", "1")]]).await;
+        eprintln!("diagnostic, Note Events holds: {diagnostic:?}");
+        assert_eq!(seen, (kept, first.clone(), first, second), "(Tag change only; Note 1 then Tag in one frame; Tag then Note 1 in one frame; Note 2 frame then Tag frame), each (stored Notes 1 and 2, their later reads, every exchange)");
+    }).await;
+}
