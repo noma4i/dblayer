@@ -1,0 +1,201 @@
+//! Server side of the protected cable for the signed peer. It acknowledges each subscription and journals what each socket did.
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use aes_gcm::{aead::{Aead, KeyInit, Payload}, Aes256Gcm, Nonce};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use hkdf::Hkdf;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use tokio::sync::{mpsc, watch};
+use x25519_dalek::{PublicKey, StaticSecret};
+
+use super::signed_nodes_peer::SignedPeer;
+use crate::ffi::{ByteProgress, CableEvents, CableOutcome, HttpRequest, PlatformSocket, PutFile, PutTarget, RawFailure, RawOutcome, Transport};
+use crate::transport::TransferIdentity;
+
+const CHALLENGE: [u8; 32] = [9; 32];
+const PRIVATE_KEY: [u8; 32] = [7; 32];
+/// The bound of the journal, of the sockets and of the server frames queued for one socket.
+const JOURNAL_LIMIT: usize = 32;
+const SOCKET_LIMIT: usize = 4;
+const WIRE_LIMIT: usize = 16;
+/// The whole life of one delivery. Not shorter than the test work bound, and below the process deadline.
+const DELIVERY_LIFETIME: Duration = Duration::from_secs(8);
+
+fn decoded(text: &str) -> Vec<u8> { URL_SAFE_NO_PAD.decode(text).unwrap() }
+
+/// One act of a socket, named by the order of its open. `Sent` holds the decrypted client frame.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Entry { Opened(usize), Sent(usize, Value), Closed(usize), Cancelled(usize) }
+
+/// The acts in their order. `dropped`: a bound was reached, so the journal is no full evidence.
+#[derive(Clone, Default)]
+pub(super) struct Journal { pub entries: Vec<Entry>, pub dropped: bool }
+
+fn record(journal: &watch::Sender<Journal>, entry: Entry) {
+    journal.send_modify(|journal| if journal.entries.len() < JOURNAL_LIMIT { journal.entries.push(entry) } else { journal.dropped = true });
+}
+
+/// What the server side of one socket hands to the client, in order.
+enum Wire { Challenge(Value), Confirm(Value), Key([u8; 32]), Frame(Value), Ended(u16), Cancel }
+
+fn queue(journal: &watch::Sender<Journal>, wire: &mpsc::Sender<Wire>, item: Wire) {
+    // A closed queue is an ended socket, a full one lost evidence.
+    if matches!(wire.try_send(item), Err(mpsc::error::TrySendError::Full(_))) { journal.send_modify(|journal| journal.dropped = true); }
+}
+
+/// The one caller of the client events of a socket. It numbers and seals the frames, so no lock is held over a callback.
+async fn deliver(mut wire: mpsc::Receiver<Wire>, events: Arc<dyn CableEvents>, journal: Arc<watch::Sender<Journal>>) {
+    let (mut identifier, mut key, mut next) = (Value::Null, [0_u8; 32], 0_u64);
+    let deadline = tokio::time::Instant::now() + DELIVERY_LIFETIME;
+    loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let item = match tokio::time::timeout(left, wire.recv()).await {
+            Ok(Some(item)) if !left.is_zero() => item,
+            Ok(None) => break,
+            // Expiry leaves no full evidence and reports no terminal to the client.
+            _ => { journal.send_modify(|journal| journal.dropped = true); break; }
+        };
+        match item {
+            Wire::Challenge(challenge) => events.frame(challenge.to_string()),
+            Wire::Confirm(confirmed) => {
+                identifier = confirmed;
+                events.frame(json!({"identifier":identifier,"type":"confirm_subscription"}).to_string());
+            }
+            Wire::Key(derived) => key = derived,
+            Wire::Frame(mut body) => {
+                body["n"] = json!(next);
+                let mut iv = [0_u8; 12]; // One IV for each number of the direction.
+                iv[..8].copy_from_slice(&next.to_le_bytes());
+                next += 1;
+                let header = URL_SAFE_NO_PAD.encode(r#"{"alg":"dir","enc":"A256GCM"}"#);
+                let cipher = Aes256Gcm::new_from_slice(&key).unwrap();
+                let sealed = cipher.encrypt(Nonce::from_slice(&iv), Payload { msg: body.to_string().as_bytes(), aad: header.as_bytes() }).unwrap();
+                let (text, tag) = sealed.split_at(sealed.len() - 16);
+                let token = [header, String::new(), URL_SAFE_NO_PAD.encode(iv), URL_SAFE_NO_PAD.encode(text), URL_SAFE_NO_PAD.encode(tag)].join(".");
+                events.frame(json!({"identifier":identifier,"message":{"frame":token}}).to_string());
+            }
+            // The end of the socket ends this task and lets the client events go.
+            Wire::Ended(code) => { events.ended(Some(code), None, None); break; }
+            Wire::Cancel => break,
+        }
+    }
+}
+
+/// The signed peer with a cable that reaches the established state.
+#[derive(Clone)]
+pub(super) struct CableTransport { http: Arc<SignedPeer>, pin: String, journal: Arc<watch::Sender<Journal>>, wires: Arc<Mutex<Vec<mpsc::Sender<Wire>>>>, runtime: tokio::runtime::Handle }
+
+impl CableTransport {
+    pub(super) fn new(http: Arc<SignedPeer>, pin: String) -> Self {
+        Self { http, pin, journal: Arc::new(watch::Sender::new(Journal::default())), wires: Default::default(), runtime: tokio::runtime::Handle::current() }
+    }
+
+    pub(super) fn journal(&self) -> Journal { self.journal.borrow().clone() }
+
+    /// The first client frame that `wanted` accepts, with its socket. None: none arrived within the bound.
+    pub(super) async fn sent(&self, wanted: impl Fn(&Value) -> bool) -> Option<(usize, Value)> {
+        let found = |journal: &Journal| journal.entries.iter().find_map(|entry| match entry { Entry::Sent(socket, frame) if wanted(frame) => Some((*socket, frame.clone())), _ => None });
+        let mut changes = self.journal.subscribe();
+        let _ = tokio::time::timeout(Duration::from_secs(2), changes.wait_for(|journal| found(journal).is_some())).await;
+        found(&self.journal.borrow())
+    }
+
+    /// Sends one server frame on an established socket, after every frame queued on it before.
+    pub(super) fn push(&self, socket: usize, body: Value) {
+        let wire = self.wires.lock().unwrap()[socket].clone();
+        queue(&self.journal, &wire, Wire::Frame(body));
+    }
+}
+
+struct CableSocket { http: Arc<SignedPeer>, journal: Arc<watch::Sender<Journal>>, ordinal: usize, wire: mpsc::Sender<Wire>, c2s: Mutex<[u8; 32]> }
+
+impl CableSocket {
+    fn queue(&self, item: Wire) { queue(&self.journal, &self.wire, item); }
+
+    /// Opens the sealed hello, derives both directions and answers the ready frame.
+    fn ready(&self, hello: &str) {
+        let hello = self.http.peer.lock().unwrap().open(hello);
+        let field = |name: &str| hello[name].as_str().unwrap().to_owned();
+        let client = <[u8; 32]>::try_from(decoded(&field("clientKey"))).unwrap();
+        let shared = StaticSecret::from(PRIVATE_KEY).diffie_hellman(&PublicKey::from(client));
+        let material = [shared.as_bytes().to_vec(), decoded(&field("responseKey"))].concat();
+        let hkdf = Hkdf::<Sha256>::new(Some(&CHALLENGE), &material);
+        let derive = |direction: &str| {
+            let info = ["test", direction, &field("kid"), "https://peer.test", "/cable"].join("\0");
+            let mut key = [0_u8; 32];
+            hkdf.expand(info.as_bytes(), &mut key).unwrap();
+            key
+        };
+        *self.c2s.lock().unwrap() = derive("c2s");
+        self.queue(Wire::Key(derive("s2c")));
+        let digest: String = Sha256::digest(CHALLENGE).iter().map(|byte| format!("{byte:02x}")).collect();
+        self.queue(Wire::Frame(json!({"t":"ready","connectionId":"00000000-0000-4000-8000-000000000000","challengeDigest":digest})));
+    }
+
+    /// Journals one client frame and acknowledges a subscription under the id the client chose.
+    fn take(&self, token: &str) {
+        let parts: Vec<&str> = token.split('.').collect();
+        let key = *self.c2s.lock().unwrap();
+        let sealed = [decoded(parts[3]), decoded(parts[4])].concat();
+        let plain = Aes256Gcm::new_from_slice(&key).unwrap().decrypt(Nonce::from_slice(&decoded(parts[2])), Payload { msg: &sealed, aad: parts[0].as_bytes() }).unwrap();
+        let frame: Value = serde_json::from_slice(&plain).unwrap();
+        // Queued before the journal shows the subscribe: whoever saw it pushes behind the acknowledgement.
+        if frame["t"] == "subscribe" { self.queue(Wire::Frame(json!({"t":"subscribed","id":frame["id"]}))); }
+        record(&self.journal, Entry::Sent(self.ordinal, frame));
+    }
+}
+
+#[async_trait::async_trait]
+impl PlatformSocket for CableSocket {
+    async fn send(&self, text: String) -> bool {
+        let command: Value = serde_json::from_str(&text).unwrap();
+        if command["command"] == "subscribe" {
+            self.queue(Wire::Confirm(command["identifier"].clone()));
+            return true;
+        }
+        let data: Value = serde_json::from_str(command["data"].as_str().unwrap()).unwrap();
+        if data["action"] == "frame" { self.take(data["frame"].as_str().unwrap()) } else { self.ready(data["hello"].as_str().unwrap()) }
+        true
+    }
+
+    fn close(&self, code: u16, _: String) {
+        record(&self.journal, Entry::Closed(self.ordinal));
+        self.queue(Wire::Ended(code)); // The native terminal, so a close needs no drain timer.
+    }
+
+    fn cancel(&self) {
+        record(&self.journal, Entry::Cancelled(self.ordinal));
+        self.queue(Wire::Cancel);
+    }
+}
+
+#[async_trait::async_trait]
+impl Transport for CableTransport {
+    fn app_headers(&self) -> HashMap<String, String> { self.http.app_headers() }
+    fn rotate_connections(&self) {}
+    async fn send(&self, request: HttpRequest) -> RawOutcome { self.http.send(request).await }
+    async fn open_cable(&self, _: String, _: HashMap<String, String>, _: u64, events: Arc<dyn CableEvents>) -> CableOutcome {
+        let (wire, queued) = mpsc::channel(WIRE_LIMIT);
+        let ordinal = {
+            let mut wires = self.wires.lock().unwrap();
+            let ordinal = wires.len();
+            if ordinal < SOCKET_LIMIT { wires.push(wire.clone()); }
+            ordinal
+        };
+        if ordinal >= SOCKET_LIMIT {
+            self.journal.send_modify(|journal| journal.dropped = true);
+            return CableOutcome::Failed { failure: RawFailure::deadline(), handshake_status: None };
+        }
+        record(&self.journal, Entry::Opened(ordinal));
+        self.runtime.spawn(deliver(queued, events, self.journal.clone()));
+        let public = PublicKey::from(&StaticSecret::from(PRIVATE_KEY));
+        let challenge = json!({"type":"challenge","v":1,"kid":self.pin,"challenge":URL_SAFE_NO_PAD.encode(CHALLENGE),"x25519":URL_SAFE_NO_PAD.encode(public.as_bytes()),"limits":{"maxFrameBytes":32768,"maxSubscriptions":32}});
+        let socket = CableSocket { http: self.http.clone(), journal: self.journal.clone(), ordinal, wire, c2s: Default::default() };
+        socket.queue(Wire::Challenge(challenge));
+        CableOutcome::Open { connection: Arc::new(socket) }
+    }
+    async fn put(&self, target: PutTarget, file: PutFile, identity: TransferIdentity, progress: Arc<ByteProgress>) -> RawOutcome { self.http.put(target, file, identity, progress).await }
+}
