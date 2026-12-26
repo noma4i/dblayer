@@ -18,7 +18,15 @@ Without session ports, direct reads of explicitly scoped account and subject mod
 
 Keep the original credential store attached when reopening a signed database. Connecting an empty store can trigger a reset and prevent later recovery with the original store.
 
-This check cannot establish who owns a stored row. A login alone cannot authorize a delegated profile. Do not change a populated model's partition. Opening the changed declaration can still succeed and a schema change can leave the original row unavailable.
+Opening a database cannot establish who owns a stored row. A login alone cannot authorize a delegated profile. Do not change a populated model's partition. Opening the changed declaration can still succeed and a schema change can leave the original row unavailable.
+
+## Access rules for 7.0
+
+Declare public and account sources separately even when they share an endpoint. For example, a public catalog and a private inbox can both contain item 7. A public lookup searches only the catalog. A missing catalog item returns an empty result. An inbox lookup without the corresponding account returns `NoSession` for both present and absent items.
+
+Each account uses its own credential slot. A login in one slot grants no access to another. If an optional inbox link is part of a catalog query, the whole query requires inbox access. Omit the link from the request to read the catalog independently. A missing authorized item and a missing permission have different outcomes.
+
+An interrupted token refresh keeps the original account readable offline when its committed credential still verifies. A replacement token alone cannot restore that access. To change accounts, complete logout or reset before starting the next login.
 
 | Need | Storage | Source | After restart |
 | --- | --- | --- | --- |
