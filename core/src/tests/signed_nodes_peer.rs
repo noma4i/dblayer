@@ -193,7 +193,7 @@ impl SignedPeer {
 /// The first request identity and the first opened create are kept for comparison. Both hold secrets: never format them.
 /// `stamps` keeps one `Stamp` per create, in the order of their numbers. The create numbered by `refuse_time` is
 /// answered with the time refusal of the wire instead of being lost.
-pub(super) struct LostCreates { peer: Arc<SignedPeer>, held: usize, lost: tokio::sync::mpsc::Sender<oneshot::Sender<()>>, first: Mutex<Option<([Value; 3], bool)>>, original: Mutex<Option<Value>>, refusal: Mutex<Option<(usize, i64)>>, pub stamps: Mutex<Vec<Stamp>>, pub sends: AtomicUsize, pub mutations: AtomicUsize, pub active: AtomicUsize, pub excess: Notify }
+pub(super) struct LostCreates { peer: Arc<SignedPeer>, held: usize, lost: tokio::sync::mpsc::Sender<oneshot::Sender<()>>, first: Mutex<Option<([Value; 3], bool)>>, original: Mutex<Option<(Value, String)>>, refusal: Mutex<Option<(usize, i64)>>, pub stamps: Mutex<Vec<Stamp>>, pub sends: AtomicUsize, pub mutations: AtomicUsize, pub active: AtomicUsize, pub excess: Notify }
 
 /// Request line, audience, issue time and the names of the logical fields that differ from the first create. No secret.
 pub(super) type Stamp = (String, Value, Value, Vec<&'static str>);
@@ -223,12 +223,21 @@ impl LostCreates {
     }
 
     /// Numbers one create and records its stamp under one lock, so the stamp at `n - 1` belongs to call `n`.
-    fn stamp(&self, line: String, plain: &Value) -> usize {
+    fn stamp(&self, line: String, plain: &Value, text: &[u8]) -> usize {
+        // The body as sent, for its member order; top-level order is free. The first such key is the top-level one: the other
+        // top-level values are no objects and a quote inside a string is escaped. The parser finds where the value ends.
+        let body = std::str::from_utf8(text).unwrap_or_default().split_once("\"body\":").map_or_else(String::new, |(_, rest)| {
+            let mut values = serde_json::Deserializer::from_str(rest).into_iter::<Value>();
+            let _ = values.next();
+            rest[..values.byte_offset()].to_owned()
+        });
         let mut stamps = self.stamps.lock().unwrap();
         let mut original = self.original.lock().unwrap();
-        let original = original.get_or_insert_with(|| plain.clone());
-        // Every member of the plain request except the issue time.
-        let changed = ["path", "audience", "kid", "requestId", "sequence", "credential", "responseKey", "body"].into_iter().filter(|field| original[*field] != plain[*field]).collect();
+        let (original, sent) = original.get_or_insert_with(|| (plain.clone(), body.clone()));
+        // Every member of the plain request except the issue time. The method is also POST on every call.
+        let mut changed: Vec<&'static str> = ["method", "path", "audience", "kid", "requestId", "sequence", "credential", "responseKey", "body"].into_iter()
+            .filter(|field| original[*field] != plain[*field] || (*field == "method" && plain[*field] != "POST")).collect();
+        if *sent != body { changed.push("body order or encoding"); }
         stamps.push((line, plain["audience"].clone(), plain["issuedAt"].clone(), changed));
         self.mutations.fetch_add(1, Ordering::SeqCst) + 1
     }
@@ -240,10 +249,11 @@ impl Transport for LostCreates {
     fn rotate_connections(&self) {}
     async fn send(&self, request: HttpRequest) -> RawOutcome {
         self.sends.fetch_add(1, Ordering::SeqCst);
-        let plain = self.peer.peer.lock().unwrap().open(&request.body);
+        let text = self.peer.peer.lock().unwrap().open_bytes(&request.body);
+        let plain: Value = serde_json::from_slice(&text).unwrap();
         if plain["body"]["operationName"] != "CreateDraft" { return self.peer.send(request).await; }
         self.compare(&plain);
-        let call = self.stamp(format!("{} {}", request.method, request.url), &plain);
+        let call = self.stamp(format!("{} {}", request.method, request.url), &plain, &text);
         if call > self.held {
             self.excess.notify_one();
         } else {

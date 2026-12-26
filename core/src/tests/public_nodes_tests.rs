@@ -1417,14 +1417,14 @@ async fn ordinary_retry_keeps_an_exhausted_create_parked_offline() {
         let _answer = tokio::time::timeout(Duration::from_secs(2), retried).await.expect("inconclusive, not a product verdict: no retry answer");
 
         let after = queued(&reopened).await;
-        let shown = after.iter().map(|one| (Some(one.seq) == operation, one.status, one.attempts as usize)).collect::<Vec<_>>();
+        let shown = after.iter().map(|one| (Some(one.seq) == operation, one.model.as_str(), one.action.as_str(), one.status, one.attempts as usize)).collect::<Vec<_>>();
         let failure_kept = after.iter().map(|one| &one.error).eq(before.iter().map(|one| &one.error));
         let identity_kept = after.iter().map(|one| (one.seq, &one.row_id, &one.key)).eq(identity.iter().map(|(seq, row, key)| (*seq, row, key)));
         assert_eq!(close_outcome(reopened).await, "closed", "setup: close after the offline retry");
         let creates = transport.mutations.load(Ordering::SeqCst);
         let through_close = (creates, transport.sends.load(Ordering::SeqCst) - creates, http.attempts.load(Ordering::SeqCst), transport.one_identity());
-        assert_eq!((shown, failure_kept, identity_kept, through_close), (vec![(true, crate::ffi::OperationQueueStatus::Failed, DURABLE_SENDS)], true, true, (DURABLE_SENDS, 1, 1, true)),
-            "outcome: ((same operation, status, attempts), failure kept, identity kept, (creates, other sends, sends at the peer, one identity) through close)");
+        assert_eq!((shown, failure_kept, identity_kept, through_close), (vec![(true, "Draft", "create", crate::ffi::OperationQueueStatus::Failed, DURABLE_SENDS)], true, true, (DURABLE_SENDS, 1, 1, true)),
+            "outcome: ((same operation, model, action, status, attempts), failure kept, identity kept, (creates, other sends, sends at the peer, one identity) through close)");
     }).await;
 }
 
@@ -1545,6 +1545,9 @@ async fn create_refused_for_time(refused: usize) {
         let stamps = transport.stamps.lock().unwrap().clone();
         let foreign: Vec<usize> = stamps.iter().enumerate().filter(|(_, (line, audience, _, _))| line != "POST https://peer.test/graphql" || *audience != json!("https://peer.test")).map(|(at, _)| at + 1).collect();
         let changed: Vec<(usize, Vec<&str>)> = stamps.iter().enumerate().filter(|(_, (_, _, _, fields))| !fields.is_empty()).map(|(at, (_, _, _, fields))| (at + 1, fields.clone())).collect();
+        // Fields are judged before the count, so an excess create does not hide a changed one.
+        assert_eq!((foreign, changed, transport.one_identity()), (Vec::<usize>::new(), Vec::<(usize, Vec<&str>)>::new(), true),
+            "outcome: (calls to another origin, calls with changed logical fields, one request identity)");
         // (number, issue time) of the calls issued with the time of the refusal.
         let corrected: Vec<(usize, i64)> = stamps.iter().enumerate().filter_map(|(at, (_, _, issued, _))| issued.as_i64().filter(|issued| *issued >= REFUSAL_SECONDS).map(|issued| (at + 1, issued))).collect();
         // The basis lasts until settlement: every later call of the allowance carries it. At the ceiling none may
@@ -1553,8 +1556,6 @@ async fn create_refused_for_time(refused: usize) {
         let kept = vec![(true, "Draft".to_owned(), "create".to_owned(), crate::ffi::OperationQueueStatus::Failed, DURABLE_SENDS)];
         assert_eq!((first, at_end, settled, shown, creates, corrected), ("kept failure", kept.clone(), "refused", kept, DURABLE_SENDS, expected),
             "outcome: (first event, queue at the waiter end, last marker, queue at the end, creates through close, calls issued with the refusal time), with no resume");
-        assert_eq!((foreign, changed, transport.one_identity()), (Vec::<usize>::new(), Vec::<(usize, Vec<&str>)>::new(), true),
-            "outcome: (calls to another origin, calls with changed logical fields, one request identity)");
     }).await;
 }
 

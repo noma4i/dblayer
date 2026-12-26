@@ -26,13 +26,15 @@ impl Peer {
         (Self { key, contract: Contract::new() }, public, pin)
     }
 
-    pub(super) fn open(&self, token: &str) -> Value {
+    pub(super) fn open(&self, token: &str) -> Value { serde_json::from_slice(&self.open_bytes(token)).unwrap() }
+
+    /// The decrypted request text as sent, with the order of nested members that a parsed value loses.
+    pub(super) fn open_bytes(&self, token: &str) -> Vec<u8> {
         let parts: Vec<&str> = token.split('.').collect();
         let cek = self.key.decrypt(Oaep::new::<Sha1>(), &decoded(parts[1])).unwrap();
         let sealed = [decoded(parts[3]), decoded(parts[4])].concat();
         let cipher = Aes256Gcm::new_from_slice(&cek).unwrap();
-        let plain = cipher.decrypt(Nonce::from_slice(&decoded(parts[2])), Payload { msg: &sealed, aad: parts[0].as_bytes() }).unwrap();
-        serde_json::from_slice(&plain).unwrap()
+        cipher.decrypt(Nonce::from_slice(&decoded(parts[2])), Payload { msg: &sealed, aad: parts[0].as_bytes() }).unwrap()
     }
 
     /// The sealed answer the contract gives to `plain`; `fresh` builds the body only for a request it admits as new,
