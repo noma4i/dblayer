@@ -5,6 +5,9 @@ This guide describes the 7.0 design. The declarations below target 7.0. For the 
 **Compiler status.** The development compiler rejects the top-level `source` declaration, the model option `source:` and `storage: :replica`.
 The named-source examples below cannot compile yet. Removing the source also removes the information needed to distinguish public and private data.
 
+Do not add source names by editing the compiled descriptor. In a Rust host check, the development reader opened a device model with an unrecognized `source` string.
+It also opened a separate database with an unrecognized top-level `sources` string. Both allowed local writes and reads. Successful open alone cannot verify a source binding.
+
 Choose where values live, who can see them and how updates arrive. A single database can store local history, a remote catalog and short-lived UI state together. Each operation has one source.
 
 Before changing fields or keys on an installed database, check the [upgrade evidence](../PLAN-7.md#acceptance-checkpoint). A valid declaration alone gives no guarantee about existing rows.
