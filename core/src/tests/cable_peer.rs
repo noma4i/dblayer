@@ -121,14 +121,19 @@ async fn deliver(mut wire: mpsc::Receiver<Wire>, events: Arc<dyn CableEvents>, j
     }
 }
 
-/// The signed peer with a cable that reaches the established state.
+/// The signed peer with a scripted cable. A socket opens with a challenge and can reach the established state, unless
+/// `end_next_open` closes it first.
 #[derive(Clone)]
-pub(super) struct CableTransport { http: Arc<SignedPeer>, pin: String, journal: Arc<watch::Sender<Journal>>, wires: Arc<Mutex<Vec<mpsc::Sender<Wire>>>>, withheld: Arc<Mutex<Option<String>>>, unconfirmed: Arc<Mutex<Option<Value>>>, held: HeldSend, runtime: tokio::runtime::Handle }
+pub(super) struct CableTransport { http: Arc<SignedPeer>, pin: String, journal: Arc<watch::Sender<Journal>>, wires: Arc<Mutex<Vec<mpsc::Sender<Wire>>>>, withheld: Arc<Mutex<Option<String>>>, unconfirmed: Arc<Mutex<Option<Value>>>, held: HeldSend, early_end: Arc<Mutex<Option<(u16, &'static str)>>>, runtime: tokio::runtime::Handle }
 
 impl CableTransport {
     pub(super) fn new(http: Arc<SignedPeer>, pin: String) -> Self {
-        Self { http, pin, journal: Arc::new(watch::Sender::new(Journal::default())), wires: Default::default(), withheld: Default::default(), unconfirmed: Default::default(), held: Default::default(), runtime: tokio::runtime::Handle::current() }
+        Self { http, pin, journal: Arc::new(watch::Sender::new(Journal::default())), wires: Default::default(), withheld: Default::default(), unconfirmed: Default::default(), held: Default::default(), early_end: Default::default(), runtime: tokio::runtime::Handle::current() }
     }
+
+    /// The next socket gets no challenge: the one callback queued for it is the peer's close, so it never gets ready. The
+    /// close is not ordered against the return of the open call.
+    pub(super) fn end_next_open(&self, code: u16, reason: &'static str) { *self.early_end.lock().unwrap() = Some((code, reason)); }
 
     /// Keeps the native send of the next subscribe of this document pending until the returned sender is used or the
     /// socket is cancelled. Premise of the stand: a socket whose send did not return through a release stays blocked and
@@ -332,7 +337,10 @@ impl Transport for CableTransport {
         let public = PublicKey::from(&StaticSecret::from(PRIVATE_KEY));
         let challenge = json!({"type":"challenge","v":1,"kid":self.pin,"challenge":URL_SAFE_NO_PAD.encode(CHALLENGE),"x25519":URL_SAFE_NO_PAD.encode(public.as_bytes()),"limits":{"maxFrameBytes":32768,"maxSubscriptions":32}});
         let socket = CableSocket { http: self.http.clone(), journal: self.journal.clone(), ordinal, wire, withheld: self.withheld.clone(), unconfirmed: self.unconfirmed.clone(), held: self.held.clone(), silent: Default::default(), cancelled: Default::default(), c2s: Default::default() };
-        socket.queue(Wire::Challenge(challenge));
+        match self.early_end.lock().unwrap().take() {
+            Some((code, reason)) => socket.queue(Wire::Terminal(ordinal, code, reason)),
+            None => socket.queue(Wire::Challenge(challenge)),
+        }
         CableOutcome::Open { connection: Arc::new(socket) }
     }
     async fn put(&self, target: PutTarget, file: PutFile, identity: TransferIdentity, progress: Arc<ByteProgress>) -> RawOutcome { self.http.put(target, file, identity, progress).await }

@@ -11,6 +11,7 @@ use super::signed_nodes_peer::{Exchange, LockedPort, LostCreates, SignedPeer, Va
 use crate::ffi::{CredentialStore, DbError, EncryptedConfig, EncryptedEndpoints, EncryptedOperationClass, EncryptedSessionOperation, TestClock, WireRow};
 use crate::ffi::{ByteProgress, CableEvents, CableOutcome, Cell, Config, Database, HttpRequest, OpenDatabase, OpenOptions, OpenPorts, OperationDefinition, PutFile, PutTarget, RawFailure, RawOutcome, SessionStanding, Transport};
 use crate::ffi::{EndCause, OperationInfo, QueryOrder, QuerySpec, ReadClaim, ReadFetch, ReadRequest, ReadStream, ReadValue, RowEdit, WireOperationReceipt};
+use crate::owners::read::feed::CableCloseInitiator;
 use crate::schema::{ActionDeclaration, Coverage, FieldSpec, ModelSpec, NodeRead, RelationSpec, RemoteShape, RemoteSpec, RootShape, Storage};
 use crate::test_wait::within;
 use crate::transport::{SessionCode, TransferIdentity};
@@ -1920,8 +1921,21 @@ async fn cable_stand(keys: (Peer, String, String), model: ModelSpec) -> CableSta
 async fn cable_stand_on(keys: (Peer, String, String), model: ModelSpec, clock: Arc<TestClock>) -> CableStand { cable_stand_with(keys, model, None, clock).await }
 
 /// `cable_stand_on` with one more declared model and the operation of its channel, which no reader holds yet.
-async fn cable_stand_with((peer, server_key, pin): (Peer, String, String), model: ModelSpec, also: Option<(ModelSpec, OperationDefinition)>, clock: Arc<TestClock>) -> CableStand {
-    // The control: another channel on the same socket, held to the end, so a lost connection cannot pass as a channel that was withdrawn or never granted.
+async fn cable_stand_with(keys: (Peer, String, String), model: ModelSpec, also: Option<(ModelSpec, OperationDefinition)>, clock: Arc<TestClock>) -> CableStand {
+    let (http, cable, database, directory) = cable_database(keys, model, also, clock).await;
+    let tags = database.subscribe_values(database.session_epoch(), ReadRequest::Events { model: "Tag".into() });
+    let ReadClaim::Claimed { reader: tags_reader } = tags.claim_reader().await else { panic!("setup: the control claim was refused") };
+    // `Ready` is the registration signal of this reader. It is not proof of a server acknowledgement.
+    let ready = bounded("control registration", tags.pull(tags_reader)).await;
+    assert!(matches!(ready, Ok(Some(ReadValue::Ready))), "setup: the control reader is not ready: {ready:?}");
+    let (control_socket, control) = cable.sent(|frame| subscribes(frame, TAG_EVENTS)).await.expect("setup: no control subscribe");
+    CableStand { http, cable, database, tags, tags_reader, control_socket, control, directory }
+}
+
+/// The signed-in database with note 1 stored and the channel of `Tag` declared, before any reader asks for a channel.
+/// `cable_stand_with` and V791 start from it.
+async fn cable_database((peer, server_key, pin): (Peer, String, String), model: ModelSpec, also: Option<(ModelSpec, OperationDefinition)>, clock: Arc<TestClock>) -> (Arc<SignedPeer>, CableTransport, Arc<Database>, tempfile::TempDir) {
+    // In `cable_stand_with` `Tag` is the control: another channel on the same socket, held to the end, so a lost connection cannot pass as a channel that was withdrawn or never granted. V791 claims `Tag` as its only channel.
     let mut control = ModelSpec::new("Tag", vec![FieldSpec::scalar("id", ScalarKind::Id)]);
     control.listens = vec![serde_json::from_value(json!({"subscription":"TagEvents"})).unwrap()];
     let http = Arc::new(SignedPeer::new(peer));
@@ -1942,13 +1956,7 @@ async fn cable_stand_with((peer, server_key, pin): (Peer, String, String), model
     database.set_online(true).await.unwrap();
     database.session_call("signIn".into(), json!({"value":"account"}).to_string()).await.expect("setup: login refused");
     database.nodes(database.session_epoch(), "Note".into(), "byIds".into(), vec!["1".into()]).await.expect("setup: seed refused");
-    let tags = database.subscribe_values(database.session_epoch(), ReadRequest::Events { model: "Tag".into() });
-    let ReadClaim::Claimed { reader: tags_reader } = tags.claim_reader().await else { panic!("setup: the control claim was refused") };
-    // `Ready` is the registration signal of this reader. It is not proof of a server acknowledgement.
-    let ready = bounded("control registration", tags.pull(tags_reader)).await;
-    assert!(matches!(ready, Ok(Some(ReadValue::Ready))), "setup: the control reader is not ready: {ready:?}");
-    let (control_socket, control) = cable.sent(|frame| subscribes(frame, TAG_EVENTS)).await.expect("setup: no control subscribe");
-    CableStand { http, cable, database, tags, tags_reader, control_socket, control, directory }
+    (http, cable, database, directory)
 }
 
 /// A shared id would hide which channel a later frame names.
@@ -3660,9 +3668,39 @@ async fn first_drop_waits_without_a_change_and_not_after_an_admitted_one() {
 }
 
 /// The first observation at which the journal showed the replacement socket. The names give the advance of the test
-/// clock behind the peer close. `AtDemandStep` covers the cancellation and the new claim together.
+/// clock behind the peer close. `AtDemandStep` covers the cancellation and the new claim together. `BeforeDemandStep`
+/// is the first step of 1 s in every run, also in one that changes no demand. V791 counts there also an opening made
+/// before that step.
 #[derive(Debug, PartialEq)]
 enum Floored { BeforeDemandStep, AtDemandStep, ByDefaultFloor, BeforeLimit, AtLimit, NotByLimit }
+
+/// The cuts behind a step of 1 s: to the default floor of 5 s, to 1 ms below the supplied limit of 8 s and to that limit.
+/// The step to the limit is observed with no database or peer input behind it: such an input can wake a client that armed
+/// no timer, so only the clock may bring the socket at the limit.
+async fn limit_cuts(cable: &CableTransport, clock: &TestClock, database: &Database, from: usize) -> Floored {
+    let opened = |entry: &Entry| *entry == Entry::Opened(1);
+    for (step, cut) in [(4_000, Floored::ByDefaultFloor), (2_999, Floored::BeforeLimit)] {
+        clock.advance(step);
+        feed_settled(database).await;
+        if appears(cable, from, opened).await { return cut; }
+    }
+    clock.advance(1);
+    if appears(cable, from, opened).await { Floored::AtLimit } else { Floored::NotByLimit }
+}
+
+/// The replacement subscribes on the second socket and the reader receives one change sent on it.
+async fn delivers_on_replacement(cable: &CableTransport, tags: &ReadStream, tags_reader: u64, from: usize, run: &str) {
+    let Some((socket, target)) = cable.sent_after(from, |frame| subscribes(frame, TAG_EVENTS)).await else { panic!("no subscription on the replacement, {run}; journal {:?}", cable.journal().entries) };
+    assert_eq!(socket, 1, "the replacement subscription left on another socket; journal {:?}", cable.journal().entries);
+    cable.push(socket, json!({"t":"next","id":target["id"],"result":{"data":{"tagChanged":{"__typename":"Tag","id":"t2"}}}}));
+    let mut delivery = bounded("replacement delivery", tags.pull(tags_reader)).await;
+    // Up to two `Ready` or `Gap` items are tolerated before the event. Their presence and order are not checked.
+    for _ in 0..2 {
+        if !matches!(delivery, Ok(Some(ReadValue::Ready | ReadValue::Gap))) { break; }
+        delivery = bounded("replacement delivery", tags.pull(tags_reader)).await;
+    }
+    assert!(matches!(&delivery, Ok(Some(ReadValue::Event { id, .. })) if id == "t2"), "no delivery on the replacement, {run}: {delivery:?}; journal {:?}", cable.journal().entries);
+}
 
 /// One peer close with 4429 and `retryAfter` 8 on its own database. The `Tag` events reader is the only reader the test
 /// holds on the socket. 1 s behind the close, with `reacquire`, that reader is cancelled and a new one of the same
@@ -3701,27 +3739,12 @@ async fn limited_replacement(keys: (Peer, String, String), reacquire: bool) -> F
             feed_settled(&database).await;
             if appears(&cable, from, opened).await { break 'observed Floored::AtDemandStep; }
         }
-        // To the default floor of 5 s, to 1 ms below the supplied limit of 8 s and to that limit.
-        for (step, cut) in [(4_000, Floored::ByDefaultFloor), (2_999, Floored::BeforeLimit), (1, Floored::AtLimit)] {
-            clock.advance(step);
-            feed_settled(&database).await;
-            if appears(&cable, from, opened).await { break 'observed cut; }
-        }
-        Floored::NotByLimit
+        limit_cuts(&cable, &clock, &database, from).await
     };
     // Printed at once, so that a later setup failure keeps this observation.
     eprintln!("limited close, demand reacquired {reacquire}: {replaced:?}; journal {:?}", cable.journal().entries);
     if replaced != Floored::NotByLimit {
-        let Some((socket, target)) = cable.sent_after(from, |frame| subscribes(frame, TAG_EVENTS)).await else { panic!("no subscription on the replacement, reacquired {reacquire}; journal {:?}", cable.journal().entries) };
-        assert_eq!(socket, 1, "the replacement subscription left on another socket; journal {:?}", cable.journal().entries);
-        cable.push(socket, json!({"t":"next","id":target["id"],"result":{"data":{"tagChanged":{"__typename":"Tag","id":"t2"}}}}));
-        let mut delivery = bounded("replacement delivery", tags.pull(tags_reader)).await;
-        // Up to two `Ready` or `Gap` items are tolerated before the event. Their presence and order are not checked.
-        for _ in 0..2 {
-            if !matches!(delivery, Ok(Some(ReadValue::Ready | ReadValue::Gap))) { break; }
-            delivery = bounded("replacement delivery", tags.pull(tags_reader)).await;
-        }
-        assert!(matches!(&delivery, Ok(Some(ReadValue::Event { id, .. })) if id == "t2"), "no delivery on the replacement, reacquired {reacquire}: {delivery:?}; journal {:?}", cable.journal().entries);
+        delivers_on_replacement(&cable, &tags, tags_reader, from, &format!("reacquired {reacquire}")).await;
     }
     let cut = cable.journal(); // Before the close of the database, which ends the socket on its own.
     database.close_database().await.unwrap();
@@ -3756,4 +3779,63 @@ async fn rate_limit_close_holds_the_next_socket_across_a_reacquired_reader() {
     let held = within(limited_replacement(held_keys, false)).await;
     let reacquired = within(limited_replacement(reacquired_keys, true)).await;
     assert_eq!((held, reacquired), (Floored::AtLimit, Floored::AtLimit), "(reader held through the limit, reader reacquired inside it)");
+}
+
+/// V791: the socket opens and the peer closes it with 4429 and `retryAfter` 8 before the challenge, so before ready. The
+/// same session holds the next socket until the limit, then delivers on it.
+///
+/// Order: the peer's close is the one callback queued for the first socket; it may arrive before or after the open call
+/// returns. The test does not step the clock before the report of that close. The journal records only decrypted
+/// application frames, so no `Sent` on the first socket does not show that no raw send was made there.
+///
+/// The `Tag` events reader is claimed and not pulled before the replacement. Its local `Ready` is independent of the wire
+/// confirmation, and the test makes no claim about it.
+///
+/// Limits of the clock: each cut is observed for at most 1 s of real time, so on a loaded machine an opening can count at
+/// a later cut, also one decided before 8 s and seen at `AtLimit`. A constant delay of 8 s passes: the test does not show
+/// that the value is read from the reason.
+///
+/// Not covered: any later stage (a close after the challenge or after hello), a limit without `retryAfter`, an HTTP status
+/// on the upgrade (4429 here is a native close code of the scripted transport), an authenticated `closing`, demand that
+/// changes inside the limit, a session change, a real network.
+#[tokio::test(flavor = "multi_thread")]
+async fn rate_limit_close_before_ready_holds_the_next_socket() {
+    const REASON: &str = r#"{"retryAfter":8}"#;
+    let keys = Peer::new();
+    within(async {
+        let clock = TestClock::new(1_000);
+        let (http, cable, database, _directory) = cable_database(keys, shared_note_model(), None, clock.clone()).await;
+        cable.end_next_open(4429, REASON);
+        let closes = database.subscribe_values(database.session_epoch(), ReadRequest::CableCloses);
+        let ReadClaim::Claimed { reader: closes_reader } = closes.claim_reader().await else { panic!("setup: the closes claim was refused") };
+        let ready = bounded("closes registration", closes.pull(closes_reader)).await;
+        assert!(matches!(ready, Ok(Some(ReadValue::Ready))), "setup: the closes reader is not ready: {ready:?}");
+        let tags = database.subscribe_values(database.session_epoch(), ReadRequest::Events { model: "Tag".into() });
+        let ReadClaim::Claimed { reader: tags_reader } = tags.claim_reader().await else { panic!("setup: the claim was refused") };
+
+        let ended = cable.entry_after(0, |entry| *entry == Entry::PeerEnded(0)).await;
+        assert!(ended.is_some(), "setup: the peer did not close the first socket; journal {:?}", cable.journal().entries);
+        let report = bounded("cable close", closes.pull(closes_reader)).await;
+        let public = matches!(&report, Ok(Some(ReadValue::CableClose { event, .. })) if event.code == Some(4429) && event.reason.as_deref() == Some(REASON) && event.initiator == CableCloseInitiator::Server && event.failure.is_none());
+        assert!(public, "no public report of the limit: {report:?}; journal {:?}", cable.journal().entries);
+        feed_settled(&database).await;
+        let first = cable.journal().entries;
+        assert_eq!(first.iter().take(2).collect::<Vec<_>>(), [&Entry::Opened(0), &Entry::PeerEnded(0)], "setup: the journal does not begin with the open and the peer close; {first:?}");
+        // From the start of the journal: an opening made before the first step is counted at that step.
+        clock.advance(1_000);
+        feed_settled(&database).await;
+        let replaced = if appears(&cable, 0, |entry| *entry == Entry::Opened(1)).await { Floored::BeforeDemandStep } else { limit_cuts(&cable, &clock, &database, 0).await };
+        eprintln!("limited close before ready: {replaced:?}; journal {:?}", cable.journal().entries);
+        if replaced != Floored::NotByLimit { delivers_on_replacement(&cable, &tags, tags_reader, 0, "limit before ready").await; }
+        let cut = cable.journal(); // Before the close of the database, which ends the socket on its own.
+        database.close_database().await.unwrap();
+
+        assert_eq!(*http.faults.lock().unwrap(), Vec::<Value>::new(), "setup: the peer received an unexpected request");
+        assert!(!cut.dropped, "the journal dropped evidence; {:?}", cut.entries);
+        assert!(!cut.entries.iter().any(|entry| matches!(entry, Entry::Sent(0, _))), "a decrypted frame is journaled for the first socket; {:?}", cut.entries);
+        let sockets = cut.entries.iter().filter(|entry| matches!(entry, Entry::Opened(_))).count();
+        assert_eq!(sockets, if replaced == Floored::NotByLimit { 1 } else { 2 }, "one replacement at most; {:?}", cut.entries);
+        assert_eq!(replaced, Floored::AtLimit, "the next socket after a limit before ready; {:?}", cut.entries);
+    })
+    .await;
 }
