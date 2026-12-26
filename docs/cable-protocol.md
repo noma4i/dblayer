@@ -165,7 +165,9 @@ Other active subscriptions keep using their connection when one subscription is 
 
 An authenticated `closing` still closes the connection as requested by the peer.
 The documented session-ending close values below keep their meaning. Other valid close values use normal reconnect backoff when subscriptions remain.
-A connection that drops after it delivered data reconnects at once. A connection that drops again before any new data waits for the reconnect backoff.
+For an ordinary retryable drop, check whether this connection delivered admitted subscription data.
+If it did, reconnect immediately. Otherwise wait for the reconnect delay, even on the first drop.
+Server retry limits still apply.
 The code-shape check is shared by error codes and closing reasons, so new server vocabulary needs no client enumeration update.
 
 | Subscription     | Handling                                                                                        |
@@ -194,9 +196,10 @@ If no pong arrives within 10 seconds, the client closes the socket and reopens i
 A pong confirms the outstanding ping only when it echoes that ping's `ts`, so delayed pongs cannot confirm a later ping.
 The pending socket receive survives timer, subscription and cancellation events until it returns a frame or the connection closes.
 The client reads its credential before opening a socket. A handshake timeout closes the socket.
-Without subscriptions there are no connections and no timers. Failed opens and closes before any admitted subscription data increase the reconnect delay. It starts at 1 s and doubles to 30 s with 20% jitter.
+Without subscriptions there are no connections and no timers. Failed opens and closes before any admitted subscription data increase the reconnect delay.
+The first delay ranges from 800 to 1,000 ms. The ceiling doubles to 30 s. Jitter subtracts up to 20% from each ceiling.
 Each session owns its jitter seed, allocated from an atomic session counter without reading a clock.
-The first event of a subscription resets the counter. Ready and `subscribed` do not reset it.
+Only admitted subscription data resets the counter. Ready, `subscribed` alone and data awaiting confirmation leave it unchanged.
 Unknown subscription ids and malformed or empty responses preserve the retry count and pending ping deadline.
 Offline state and an empty subscription list use no attempts and add no retry delay.
 Going offline drops a pending retry delay. Coming back online reopens at once while subscriptions remain, and the failure count starts from zero.
@@ -209,7 +212,7 @@ The platform observer reports the connection state to the core, which passes it 
 | 4401                                                     | The session ends like after a revoked answer. No socket reopens                                |
 | 4403, ACCOUNT_LOCKED or LOGGED_OUT                       | Reopen with backoff, like a dropped connection                                                 |
 | 4429                                                     | Reopen after the longer of the backoff and `retryAfter` seconds of a JSON close reason, 5 s without it |
-| 1003, 1006, 4400, 4408, 4409, 4430, 4500, 4503           | Reopen with backoff. A close before the first admitted subscription data keeps growing the delay |
+| 1003, 1006, 4400, 4408, 4409, 4430, 4500, 4503           | Reopen immediately if this connection delivered admitted data. Otherwise apply backoff. |
 
 Only close code 4401 ends the session. Cable receives only the function that reads the credential.
 A subscription failure never reaches the `error` of a list or entity stream: windows keep their own load state. User-initiated configuration requests and queries remain available.
