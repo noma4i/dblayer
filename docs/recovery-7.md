@@ -43,6 +43,24 @@ The ID lookup and the query both found the original row with unchanged fields.
 After the nullable addition, neither found the row. The table contained 0 rows after close.
 These host checks did not establish device ownership or exercise a shipped app, Swift or Kotlin.
 
+We checked 4 more release writers on the Rust host with development reader `6acaaed78`.
+Each writer stored 1 synthetic local row without a declared scope. The reader used device scope without a login.
+For each writer, we opened a copy with unchanged fields.
+We added the nullable field separately to a fresh copy of the source and a copy of the closed control.
+Each control preserved the original ID, revision and text. The last 3 columns show row counts after close.
+
+| Writer | Core format in control | Unchanged fields | Add on first open | Add after control |
+| --- | --- | --- | --- | --- |
+| 6.59.7 | Changed | 1 | 0 | 0 |
+| 6.60.0 | Changed | 1 | 0 | 0 |
+| 6.61.0 | Unchanged | 1 | 0 | 0 |
+| 6.63.0 | Unchanged | 1 | 0 | 0 |
+
+All 8 additions opened successfully. Both reads missed the row. Each closed table contained the new column.
+The core format stayed unchanged when adding the field after the control.
+For 6.59.7 and 6.60.0, converting the core format first did not protect the row.
+These checks did not verify ownership or run a shipped app, Swift or Kotlin.
+
 In a separate Rust host check, we built the writer from release 6.62.0 sources.
 Its local model declared no scope. The writer verified the synthetic row ID, text and revision after reopening.
 The development reader opened 2 separate copies with device scope and no login.
