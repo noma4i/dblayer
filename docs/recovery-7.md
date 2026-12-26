@@ -111,6 +111,26 @@ The diagnostic exposed another risk. The transport received a further hash attem
 The 7.0 design requires the disputed request to stop at that limit. Reopening grants no extra attempts.
 Explicit recovery resumes the same request with a new bounded allowance.
 
+### Confirmation during recovery
+
+When server receipts are enabled for a write, 2 independent submissions with identical inputs receive distinct receipt IDs.
+Local result expiry never makes an earlier server receipt ID available for a new write.
+
+If a matching server row proves the original effect during an authorized repeat, the current action completes.
+DBLayer still needs to reconcile the outstanding request number. Without safe evidence, it reports `RecoveryRequired`.
+A later sequence conflict cannot trigger another write for that confirmed effect.
+An unrelated row with the same visible values cannot confirm the action.
+
+### Cancelling a group upload
+
+Before DBLayer freezes the final group, you can remove an individual member.
+After that point, removing one member returns `InFlight`. You can still withdraw the entire group before its first final handoff.
+Starting a multipart file transfer alone does not start final publication. DBLayer retains cleanup obligations for interrupted transfers.
+
+If the server removes one target after dispatch, DBLayer preserves results for the other members by their stable keys.
+It cannot resend the original group or silently submit a smaller group under the same receipt.
+An answer for the group alone cannot prove success for an individual file. Unresolved members retain their files during reconciliation.
+
 ## Continue an upload
 
 Attach a readable file to the intended action. A deferred source waits without reading bytes. After restart, supply a missing source when requested. Media preparation belongs to MediaLayer. DBLayer checks the prepared output and streams it in chunks.
