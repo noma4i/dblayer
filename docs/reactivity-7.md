@@ -16,7 +16,13 @@ The 6.0 tests expected a node reread after reconnect for a watched row with `Nev
 
 Channel ownership is a separate check. A signed host test kept one unrelated channel open. A passive entity reader raised the count to two. Adding and releasing an active reader left both channels in the count. The passive reader still received a local edit. A plain list and a separate count also acquired a channel on a model with a declared subscription. Both kept it after a membership change. These host checks measure retained interest. They do not establish what a live server received.
 
-When two models share a change feed, a notification about one model can arrive through a subscription held for the other. A notification without row values must invalidate the affected cached result. A passive reader must still wait for an eligible read. In the development branch, a host check recorded a request attributed to the event itself. Do not rely on passive observation to suppress those requests yet.
+### Shared changes
+
+Suppose a screen watches tag events while two notes remain cached. The shared feed reports a change to one note without sending its fields. Keep the cached text visible. Mark that note stale even when no screen watches it. A tag with the same ID cannot invalidate the note. Leave the other note fresh.
+
+The next eligible read can refresh the changed note. Closing the tag screen releases its channel interest and preserves the invalidation. A passive note reader grants no permission to fetch. If one frame changes both models, the tag event must expose the committed changes to both.
+
+Two Rust host checks expose gaps on the development branch. With no note reader, a lookup returned the previous value in both record orders. With a passive reader, the request log attributed a refresh to the event. That label alone cannot establish whether the send preceded the lookup.
 
 ## When an ordered subscription starts
 
