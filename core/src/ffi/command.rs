@@ -80,6 +80,11 @@ impl Database {
         self.read_access(epoch, false)
     }
 
+    /// The rule of a write that names `model`, decided before any lookup: a restricted local model also needs a login this database can verify.
+    pub(super) fn write_call(&self, epoch: u64, model: &str) -> Result<(), DbError> {
+        self.read_access(epoch, self.needs_login(model))
+    }
+
     /// Whether the declaration restricts a local model to a login. A login proves no row ownership and no subject authorization.
     pub(super) fn needs_login(&self, model: &str) -> bool {
         self.db.spec(model).is_ok_and(|spec| spec.is_local() && matches!(spec.partition, Some(Partition::Account | Partition::Subject)))
@@ -102,7 +107,7 @@ impl Database {
 impl Database {
     /// Writes the row locally in the epoch of the caller and queues it for the server. The SQL commit is refused when the epoch moved or the database closed before it.
     pub async fn send(&self, request: CommandRequest) -> Result<WireOperationReceipt, DbError> { let this_db = self.clone(); super::database::on_core(self.scope(), async move {
-        this_db.account_call(request.epoch)?;
+        this_db.write_call(request.epoch, &request.model)?;
         this_db.admit_command(&request)?;
         this_db.mutation_needs_transport(&request.model, request.upload.as_ref().map_or("create", |upload| upload.action.as_str()))?;
         if request.upload.is_none() {

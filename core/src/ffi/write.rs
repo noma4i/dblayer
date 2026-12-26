@@ -181,7 +181,7 @@ impl Database {
     }
 
     pub(super) async fn create_row(&self, epoch: u64, model: String, values_json: String, args_json: String) -> Result<WireOperationReceipt, DbError> {
-        self.account_call(epoch)?;
+        self.write_call(epoch, &model)?;
         self.mutation_needs_transport(&model, "create")?;
         let db = self.db.clone();
         let planned = self.offload(move || Ok(db.plan_create(&model, parse_json(&values_json)?, parse_json(&args_json)?)?)).await?;
@@ -196,7 +196,7 @@ impl Database {
     }).await? }
 
     pub async fn update(&self, epoch: u64, model: String, row_id: String, patch_json: String, args_json: String) -> Result<WireOperationReceipt, DbError> { let this_db = self.clone(); super::database::on_core(self.scope(), async move {
-        this_db.account_call(epoch)?;
+        this_db.write_call(epoch, &model)?;
         this_db.mutation_needs_transport(&model, "update")?;
         let (db, name) = (this_db.db.clone(), model.clone());
         let (patch, args) = this_db.offload(move || {
@@ -212,7 +212,7 @@ impl Database {
     }).await? }
 
     pub async fn act(&self, epoch: u64, model: String, row_id: String, action: String, patch_json: String, args_json: String) -> Result<WireOperationReceipt, DbError> { let this_db = self.clone(); super::database::on_core(self.scope(), async move {
-        this_db.account_call(epoch)?;
+        this_db.write_call(epoch, &model)?;
         if !this_db.db.spec(&model)?.actions.iter().any(|declared| declared.name == action) { return Err(DbError::Invalid { detail: format!("{model} declares no action {action}") }); }
         this_db.mutation_needs_transport(&model, &action)?;
         let (db, name) = (this_db.db.clone(), model.clone());
@@ -229,7 +229,7 @@ impl Database {
     }).await? }
 
     pub async fn destroy(&self, epoch: u64, model: String, row_id: String) -> Result<WireOperationReceipt, DbError> { let this_db = self.clone(); super::database::on_core(self.scope(), async move {
-        this_db.account_call(epoch)?;
+        this_db.write_call(epoch, &model)?;
         this_db.mutation_needs_transport(&model, "destroy")?;
         let row = id(&row_id)?;
         let (db, name) = (this_db.db.clone(), model.clone());
@@ -238,7 +238,7 @@ impl Database {
     }).await? }
 
     pub async fn set_local(&self, epoch: u64, model: String, row_id: String, path: String, value_json: String) -> Result<(), DbError> { let this_db = self.clone(); super::database::on_core(self.scope(), async move {
-        this_db.account_call(epoch)?;
+        this_db.write_call(epoch, &model)?;
         let (db, name, field) = (this_db.db.clone(), model.clone(), path.clone());
         let value = this_db.offload(move || {
             let value = parse_json::<Value>(&value_json)?;
@@ -258,7 +258,7 @@ impl Database {
     }).await? }
 
     pub async fn set_ephemeral(&self, epoch: u64, model: String, row_id: String, values_json: String) -> Result<(), DbError> { let this_db = self.clone(); super::database::on_core(self.scope(), async move {
-        this_db.account_call(epoch)?;
+        this_db.write_call(epoch, &model)?;
         let (db, name, text) = (this_db.db.clone(), model.clone(), values_json.clone());
         this_db.offload(move || Ok(db.plan_set_ephemeral(&name, &parse_json(&text)?)?)).await?;
         let row = this_db.resolved(epoch, &model, id(&row_id)?).await?;
@@ -268,7 +268,7 @@ impl Database {
 
     /// Attaches the local file at `source_path`: the library copies it in pieces and the row shows the copy.
     pub async fn attach_file(&self, epoch: u64, model: String, row_id: String, field: String, source_path: String, name: String, mime: String) -> Result<super::wire::WireFile, DbError> { let this_db = self.clone(); super::database::on_core(self.scope(), async move {
-        this_db.account_call(epoch)?;
+        this_db.write_call(epoch, &model)?;
         let source_path = local_source(&source_path)?;
         let row = this_db.file_row(epoch, &model, &row_id, &field, true).await?;
         let files = this_db.db.files().clone();
@@ -290,6 +290,7 @@ impl Database {
     }).await? }
 
     pub async fn detach(&self, epoch: u64, model: String, row_id: String, field: String) -> Result<bool, DbError> { let this_db = self.clone(); super::database::on_core(self.scope(), async move {
+        this_db.write_call(epoch, &model)?;
         let row = this_db.file_row(epoch, &model, &row_id, &field, true).await?;
         let waiter = this_db.life.local_write(epoch, model, LocalWriteKind::Detach, row.to_string(), field);
         let OutboxAnswer::Written { files_removed, .. } = this_db.outbox_answer(waiter, "detach").await? else { return Err(super::database::foreign_reply()) };
