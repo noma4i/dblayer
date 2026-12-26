@@ -2004,6 +2004,134 @@ async fn passive_entity_reader_does_not_hold_the_channel_of_a_cancelled_active_r
     }).await;
 }
 
+/// V775: an update of a released subscription, still on the wire when an equal one starts on the same socket, reaches
+/// neither the new reader nor the stored row. The peer keeps its order: that update leaves before the peer processes
+/// the unsubscribe, ahead of the new confirmation. A later control event shows that the client received both. The change
+/// log, up to the commit of a second control row, lists every commit of the Note, also one a later value covers.
+#[tokio::test(flavor = "multi_thread")]
+async fn reacquired_channel_rejects_the_update_in_flight_from_its_released_subscription() {
+    let keys = Peer::new();
+    within(async {
+        let mut model = shared_note_model();
+        model.relations[0].updates = vec![serde_json::from_value(json!({"subscription":"NoteEvents"})).unwrap()];
+        let CableStand { http, cable, database, tags, tags_reader, control_socket, control, directory: _directory } = cable_stand(keys, model).await;
+        let stored = || { let database = database.clone(); async move {
+            database.read_row(database.session_epoch(), "Note".into(), "1".into()).await.expect("stored read refused").expect("Note 1 is not stored")
+        } };
+        let update = |id: &Value, text: &str, rank: i64| json!({"t":"next","id":id,"result":{"data":{"noteChanged":{"__typename":"Note","id":"1","text":text,"rank":rank}}}});
+        let shows = |text: &str, rank: i64| vec![("1".to_string(), vec![Cell::Text { value: text.into() }, Cell::Int { value: rank }])];
+        let tagged = |id: &str| json!({"t":"next","id":control["id"],"result":{"data":{"tagChanged":{"__typename":"Tag","id":id}}}});
+        let (seed_exchanges, seed_handoffs) = (http.exchanges.lock().unwrap().len(), http.handoffs.lock().unwrap().len());
+
+        // Each lease is an events reader of Note: it holds the channel and reads nothing over HTTP.
+        let note_events = || { let database = database.clone(); async move {
+            let stream = database.subscribe_values(database.session_epoch(), ReadRequest::Events { model: "Note".into() });
+            let ReadClaim::Claimed { reader } = stream.claim_reader().await else { panic!("setup: the Note events claim was refused") };
+            (stream, reader)
+        } };
+        // The id and the rows before and after of one event. Any other result of a pull is kept as text.
+        type Change = Result<(String, Option<Note>, Option<Note>), String>;
+        let event = |stream: Arc<ReadStream>, reader: u64| async move { match bounded("Note event", stream.pull(reader)).await {
+            Ok(Some(ReadValue::Event { id, before, after, .. })) => Change::Ok((id, before.map(|row| (row.id, row.cells)), after.map(|row| (row.id, row.cells)))),
+            other => Change::Err(format!("{other:?}")),
+        } };
+        let changed = |before: Note, after: Note| Change::Ok(("1".into(), Some(before), Some(after)));
+        let (live, current) = (shows("live", 8).remove(0), shows("current", 10).remove(0));
+
+        let (old, old_reader) = note_events().await;
+        let ready = bounded("first lease", old.pull(old_reader)).await;
+        assert!(matches!(ready, Ok(Some(ReadValue::Ready))), "setup: the first reader is not ready: {ready:?}");
+        let (socket, target) = cable.sent(|frame| subscribes(frame, NOTE_EVENTS)).await.expect("setup: no target subscribe");
+        assert_distinct_channel_ids(&control, &target);
+        assert_eq!(socket, control_socket, "setup: one socket for both channels");
+        assert_eq!(held_channels(&database).await, 2, "setup: the first lease is not held");
+        cable.push(socket, update(&target["id"], "live", 8));
+        assert_eq!(event(old.clone(), old_reader).await, changed(note("1", 7), live.clone()), "setup: the first live delivery");
+        let prior = stored().await;
+
+        // Valid when the peer sends it: the subscription is still held on both sides.
+        let before_hold = cable.journal().entries.len();
+        let release = cable.hold(socket);
+        cable.push(socket, update(&target["id"], "stale", 9));
+        tokio::time::timeout(Duration::from_secs(1), old.cancel()).await.expect("the cancellation was not acknowledged");
+        assert_eq!(held_channels(&database).await, 1, "setup: the target lease is not released");
+        cable.sent_after(before_hold, |frame| frame["t"] == "unsubscribe" && frame["id"] == target["id"]).await.expect("setup: no unsubscribe of the target behind the hold");
+
+        let before_new = cable.journal().entries.len();
+        let (new, new_reader) = note_events().await;
+        let (new_socket, renewed) = cable.sent_after(before_new, |frame| subscribes(frame, NOTE_EVENTS)).await.expect("setup: no new target subscribe");
+        assert_eq!(new_socket, socket, "setup: the new subscription left the socket");
+        assert_eq!(held_channels(&database).await, 2, "setup: the new lease is not held");
+
+        // The change log takes no channel lease. It starts before the client can receive the old update.
+        let log = database.subscribe_values(database.session_epoch(), ReadRequest::Changes);
+        let ReadClaim::Claimed { reader: log_reader } = log.claim_reader().await else { panic!("setup: the changes claim was refused") };
+        let ready = bounded("changes registration", log.pull(log_reader)).await;
+        assert!(matches!(ready, Ok(Some(ReadValue::Ready))), "setup: the change log is not ready: {ready:?}");
+        assert_eq!(held_channels(&database).await, 2, "setup: the change log changed the channel rights");
+
+        // The wire now holds the old update, then the new confirmation, then the control event.
+        cable.push(control_socket, tagged("t1"));
+        release.send(()).expect("setup: the delivery ended while held");
+        let control_event = bounded("control after the old update", tags.pull(tags_reader)).await;
+        let row_after_control = stored().await;
+        let old_end = (bounded("retired reader", old.pull(old_reader)).await, bounded("retired reader again", old.pull(old_reader)).await);
+        // Printed before any assertion, so a repeated id or a missing later value keeps what was seen.
+        eprintln!("V775 ids: control {}, retired {}, renewed {}; prior {prior:?}; row after the first control {row_after_control:?}; control {control_event:?}; retired reader {old_end:?}; journal {:?}", control["id"], target["id"], renewed["id"], cable.journal().entries);
+
+        cable.push(socket, update(&renewed["id"], "current", 10));
+        let new_ready = bounded("second lease", new.pull(new_reader)).await;
+        // Every event of the second lease up to the current value, in order. An earlier one is kept.
+        let mut events: Vec<Change> = Vec::new();
+        loop {
+            let next = event(new.clone(), new_reader).await;
+            let done = !matches!(&next, Ok((_, _, after)) if after.as_ref() != Some(&current)); // A failed pull ends it too.
+            events.push(next);
+            if done { break; }
+        }
+        // A new control row, pushed after the current value was seen, ends the observed part of the change log.
+        cable.push(control_socket, tagged("t2"));
+        let marker = ("Tag".to_string(), "t2".to_string());
+        let mut commits: Vec<(i64, Vec<(String, String)>)> = Vec::new();
+        while !commits.iter().any(|(_, rows)| rows.contains(&marker)) {
+            match bounded("change up to the marker", log.pull(log_reader)).await {
+                Ok(Some(ReadValue::Changes { revision, rows })) => commits.push((revision, rows.into_iter().map(|row| (row.model, row.id)).collect())),
+                other => panic!("no marker in the change log: got {other:?} after {commits:?}; row after the first control {row_after_control:?}; new reader {new_ready:?} {events:?}"),
+            }
+        }
+        let landed = stored().await;
+        let cut = cable.journal(); // Before the close, which withdraws on its own.
+        database.close_database().await.unwrap();
+
+        // Read after the close, so a later request cannot escape.
+        let later_exchanges = http.exchanges.lock().unwrap().split_off(seed_exchanges);
+        let later_handoffs = http.handoffs.lock().unwrap().split_off(seed_handoffs);
+        eprintln!("V775 after: new reader {new_ready:?} {events:?}; commits {commits:?}; landed {landed:?}; exchanges {later_exchanges:?}; handoffs {later_handoffs:?}; journal {:?}", cut.entries);
+
+        assert_eq!(*http.faults.lock().unwrap(), Vec::<Value>::new(), "setup: the peer received an unexpected request");
+        assert!(!cut.dropped, "the journal dropped evidence");
+        assert!(matches!(&control_event, Ok(Some(ReadValue::Event { id, .. })) if id == "t1"), "no control delivery behind the old update: {control_event:?}");
+        assert_eq!(row_after_control, prior, "the update of the released subscription wrote the stored row");
+        assert!(commits.iter().all(|(_, rows)| !rows.is_empty()), "a commit with unknown rows: {commits:?}");
+        let note_commits = commits.iter().filter(|(_, rows)| rows.iter().any(|(model, id)| model == "Note" && id == "1")).map(|(revision, _)| *revision).collect::<Vec<_>>();
+        assert_eq!(note_commits, [landed.revision], "the commits of Note 1 up to the marker are not the stored current value alone: {commits:?}");
+        assert!(matches!(new_ready, Ok(Some(ReadValue::Ready))), "the second reader is not ready: {new_ready:?}");
+        assert_eq!(events, [changed(live.clone(), current.clone())], "the events of the second lease up to the current value");
+        assert_eq!((landed.id.clone(), landed.cells.clone()), current, "the stored current value");
+        assert_eq!(old_end, (Ok(Some(ReadValue::Ended { cause: EndCause::Cancelled })), Ok(None)), "the retired reader after its cancellation");
+        // A read could repair a stale write before it is seen.
+        assert_eq!((later_exchanges, later_handoffs), (Vec::<Exchange>::new(), Vec::<&str>::new()), "a request left after the seed");
+        let lifecycle = cut.entries.iter().filter(|entry| !matches!(entry, Entry::Sent(..))).collect::<Vec<_>>();
+        assert_eq!(lifecycle, [&Entry::Opened(0)], "one socket, open up to the cut");
+        let frames = cut.entries.iter().filter_map(|entry| match entry { Entry::Sent(_, frame) => Some((frame["t"].clone(), frame["id"].clone())), _ => None }).collect::<Vec<_>>();
+        let expected = [(json!("subscribe"), control["id"].clone()), (json!("subscribe"), target["id"].clone()), (json!("unsubscribe"), target["id"].clone()), (json!("subscribe"), renewed["id"].clone())];
+        assert_eq!(frames, expected, "the client frames up to the cut");
+        // Last: a repeated id must not hide what it did to the data.
+        assert_distinct_channel_ids(&control, &renewed);
+        assert_ne!(renewed["id"], target["id"], "the new subscription repeats the id of the released one");
+    }).await;
+}
+
 const CHANGE_FEED: &str = "subscription ChangeFeed { changes { area id kind } }";
 
 /// The stored Notes 1 and 2 before any later lookup, their later node reads, and every exchange of the run.

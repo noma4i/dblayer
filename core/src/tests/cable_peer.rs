@@ -8,7 +8,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use hkdf::Hkdf;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use x25519_dalek::{PublicKey, StaticSecret};
 
 use super::signed_nodes_peer::SignedPeer;
@@ -39,7 +39,7 @@ fn record(journal: &watch::Sender<Journal>, entry: Entry) {
 }
 
 /// What the server side of one socket hands to the client, in order.
-enum Wire { Challenge(Value), Confirm(Value), Key([u8; 32]), Frame(Value), Ended(u16), Cancel }
+enum Wire { Challenge(Value), Confirm(Value), Key([u8; 32]), Frame(Value), Hold(oneshot::Receiver<()>), Ended(u16), Cancel }
 
 fn queue(journal: &watch::Sender<Journal>, wire: &mpsc::Sender<Wire>, item: Wire) {
     // A closed queue is an ended socket, a full one lost evidence.
@@ -77,6 +77,12 @@ async fn deliver(mut wire: mpsc::Receiver<Wire>, events: Arc<dyn CableEvents>, j
                 let token = [header, String::new(), URL_SAFE_NO_PAD.encode(iv), URL_SAFE_NO_PAD.encode(text), URL_SAFE_NO_PAD.encode(tag)].join(".");
                 events.frame(json!({"identifier":identifier,"message":{"frame":token}}).to_string());
             }
+            // What is queued behind stays on the wire, in order, until the release.
+            // A dropped sender is no release: the order its holder wanted is lost.
+            Wire::Hold(released) => if !matches!(tokio::time::timeout(deadline.saturating_duration_since(tokio::time::Instant::now()), released).await, Ok(Ok(()))) {
+                journal.send_modify(|journal| journal.dropped = true);
+                break;
+            },
             // The end of the socket ends this task and lets the client events go.
             Wire::Ended(code) => { events.ended(Some(code), None, None); break; }
             Wire::Cancel => break,
@@ -96,11 +102,23 @@ impl CableTransport {
     pub(super) fn journal(&self) -> Journal { self.journal.borrow().clone() }
 
     /// The first client frame that `wanted` accepts, with its socket. None: none arrived within the bound.
-    pub(super) async fn sent(&self, wanted: impl Fn(&Value) -> bool) -> Option<(usize, Value)> {
-        let found = |journal: &Journal| journal.entries.iter().find_map(|entry| match entry { Entry::Sent(socket, frame) if wanted(frame) => Some((*socket, frame.clone())), _ => None });
+    pub(super) async fn sent(&self, wanted: impl Fn(&Value) -> bool) -> Option<(usize, Value)> { self.sent_after(0, wanted).await }
+
+    /// `sent` among the entries from the journal index `from` on.
+    pub(super) async fn sent_after(&self, from: usize, wanted: impl Fn(&Value) -> bool) -> Option<(usize, Value)> {
+        let found = |journal: &Journal| journal.entries.iter().skip(from).find_map(|entry| match entry { Entry::Sent(socket, frame) if wanted(frame) => Some((*socket, frame.clone())), _ => None });
         let mut changes = self.journal.subscribe();
         let _ = tokio::time::timeout(Duration::from_secs(2), changes.wait_for(|journal| found(journal).is_some())).await;
         found(&self.journal.borrow())
+    }
+
+    /// Stops the delivery of one socket behind the frames queued before, until the returned sender is used.
+    #[must_use]
+    pub(super) fn hold(&self, socket: usize) -> oneshot::Sender<()> {
+        let (release, released) = oneshot::channel();
+        let wire = self.wires.lock().unwrap()[socket].clone();
+        queue(&self.journal, &wire, Wire::Hold(released));
+        release
     }
 
     /// Sends one server frame on an established socket, after every frame queued on it before.
