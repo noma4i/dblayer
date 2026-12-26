@@ -31,7 +31,7 @@ pub use error::*;
 pub use field::*;
 pub use relation::*;
 pub use effect::{EffectSource, SelectionKeyError};
-pub use ephemeral::{EphemeralSpec, Storage};
+pub use ephemeral::{EphemeralSpec, Partition, Storage};
 pub use merge::MergeRule;
 pub use reserved::{generated_member_names, reserved_member_names, ReservedMember, ESTIMATED_BYTES, LAYOUT, MODEL_NAME, RESERVED_MEMBERS, ROW_REVISION, SINGLETON, SYNC, UPLOADS, WIRE_LAYOUT};
 pub use search::{search_text, SearchPath};
@@ -62,6 +62,9 @@ pub struct ModelSpec {
     pub ephemeral: Vec<EphemeralSpec>,
     #[serde(default)]
     pub storage: Storage,
+    /// The declared scope of a local model. `None` means the descriptor omits it: ownership is then unknown.
+    #[serde(default, deserialize_with = "present_partition", skip_serializing_if = "Option::is_none")]
+    pub partition: Option<Partition>,
     #[serde(default)]
     pub expire_after: Option<String>,
     #[serde(default)]
@@ -129,6 +132,12 @@ fn present_unique_key<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Resu
     Ok(key)
 }
 
+/// Runs only for a present key. Only a string names a scope: a derived enum also reads `{"account": null}`.
+fn present_partition<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Partition>, D::Error> {
+    let name = serde::de::value::StringDeserializer::<D::Error>::new(String::deserialize(deserializer)?);
+    Partition::deserialize(name).map(Some)
+}
+
 fn is_reserved_name(name: &str) -> bool {
     name == "orderKey" || name == "sync" || name.starts_with('$')
 }
@@ -149,6 +158,7 @@ impl ModelSpec {
             actions: Vec::new(),
             ephemeral: Vec::new(),
             storage: Storage::Disk,
+            partition: None,
             expire_after: None,
             listens: Vec::new(),
             changes: Vec::new(),

@@ -1,4 +1,5 @@
-use serde::de::Error;
+use serde::de::{value::MapAccessDeserializer, MapAccess, Visitor};
+use serde::Deserializer;
 
 use super::*;
 
@@ -22,9 +23,26 @@ pub struct Specs {
 }
 
 impl Specs {
+    /// Reads the text once into typed facts: a parsed JSON map would drop a repeated member before the schema refuses it.
     pub fn parse(text: &str) -> Result<Self, serde_json::Error> {
-        let value: Value = serde_json::from_str(text)?;
-        if !value.is_object() { return Err(serde_json::Error::custom("the specs are an object with models and operations")); }
-        serde_json::from_value(value)
+        let mut reader = serde_json::Deserializer::from_str(text);
+        let specs = reader.deserialize_map(SpecsObject)?;
+        reader.end()?;
+        Ok(specs)
+    }
+}
+
+/// A derived struct also reads a positional array. The envelope is an object only.
+struct SpecsObject;
+
+impl<'de> Visitor<'de> for SpecsObject {
+    type Value = Specs;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        formatter.write_str("an object with models and operations")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, members: A) -> Result<Specs, A::Error> {
+        Specs::deserialize(MapAccessDeserializer::new(members))
     }
 }

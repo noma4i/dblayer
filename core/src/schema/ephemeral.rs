@@ -44,6 +44,15 @@ pub enum Storage {
     Local,
 }
 
+/// The scope that owns the rows of a local model. It names a scope, never an identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Partition {
+    Device,
+    Account,
+    Subject,
+}
+
 impl ModelSpec {
     pub fn is_memory(&self) -> bool {
         self.storage == Storage::Memory

@@ -10,6 +10,8 @@ For local models, omitting `partition` means `:device`. Accounts using the same 
 
 Keep partition declarations out of deployed schemas until the reader, storage and upgrade checks pass together. An older reader can ignore the scope. Changing scope on a populated model requires a migration that identifies the owner of every affected row. The current login cannot establish ownership of earlier rows.
 
+The development reader accepts an explicit `partition` only as the string `device`, `account` or `subject`. Invalid values and repeated partition members return `Invalid` at open. The reader checks the declaration only. A successful open does not prove that the database isolates accounts.
+
 | Need | Storage | Source | After restart |
 | --- | --- | --- | --- |
 | History and preferences | Local | None | Committed edits remain |
