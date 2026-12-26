@@ -2753,3 +2753,132 @@ async fn change_received_before_confirmation_is_published_by_it_and_discarded_by
         within(change_received_before_confirmation(keys, release)).await;
     }
 }
+
+/// V779: while a channel awaits confirmation and has sent no data, a change of a confirmed channel on the same socket is
+/// committed. Once that channel has data held, a later change of the confirmed channel is not visible earlier than it:
+/// absent at a cut before the confirmation, then in the same commit or a later one. One direction only. The pong shows
+/// receipt, not what the client did with the changes. A change held back by scheduling alone, past the cut and the
+/// earlier commit, would also pass. Nothing is claimed about the instant of admission or of route capture, about the
+/// order inside one commit, about events queued before the confirmation or past the end marker, about the order between
+/// the two event readers, or about an expired or retired attempt.
+#[tokio::test(flavor = "multi_thread")]
+async fn confirmed_change_commits_after_an_earlier_change_that_awaits_confirmation_on_the_same_socket() {
+    let keys = Peer::new();
+    within(async {
+        let mut model = shared_note_model();
+        let mut draft = FieldSpec::scalar("draft", ScalarKind::Str);
+        (draft.nullable, draft.optional, draft.merge) = (true, true, Some(crate::schema::MergeRule::Local));
+        model.fields.push(draft);
+        model.relations[0].updates = vec![serde_json::from_value(json!({"subscription":"NoteEvents"})).unwrap()];
+        let CableStand { http, cable, database, tags, tags_reader, control_socket, control, directory: _directory } = cable_stand(keys, model).await;
+        // A stored row with the revision of the commit that wrote it.
+        let stored = |model: &'static str, id: &'static str| { let database = database.clone(); async move {
+            database.read_row(database.session_epoch(), model.into(), id.into()).await.expect("stored read refused").map(|row| (row.revision, (row.id, row.cells)))
+        } };
+        let update = |id: &Value, text: &str, rank: i64| json!({"t":"next","id":id,"result":{"data":{"noteChanged":{"__typename":"Note","id":"1","text":text,"rank":rank}}}});
+        let tagged = |id: &str| json!({"t":"next","id":control["id"],"result":{"data":{"tagChanged":{"__typename":"Tag","id":id}}}});
+        let row = |text: &str, rank: i64| drafted_note(text, rank, Cell::Text { value: "kept".into() }).remove(0);
+        let (seed_exchanges, seed_handoffs) = (http.exchanges.lock().unwrap().len(), http.handoffs.lock().unwrap().len());
+
+        let log = database.subscribe_values(database.session_epoch(), ReadRequest::Changes);
+        let ReadClaim::Claimed { reader: log_reader } = log.claim_reader().await else { panic!("setup: the changes claim was refused") };
+        let ready = bounded("changes registration", log.pull(log_reader)).await;
+        assert!(matches!(ready, Ok(Some(ReadValue::Ready))), "setup: the change log is not ready: {ready:?}");
+
+        cable.withhold_confirmation(NOTE_EVENTS);
+        let before_target = cable.journal().entries.len();
+        let notes = database.subscribe_values(database.session_epoch(), ReadRequest::Events { model: "Note".into() });
+        let ReadClaim::Claimed { reader: notes_reader } = notes.claim_reader().await else { panic!("setup: the Note events claim was refused") };
+        let (socket, target) = cable.sent_after(before_target, |frame| subscribes(frame, NOTE_EVENTS)).await.expect("setup: no target subscribe");
+        assert_distinct_channel_ids(&control, &target);
+        assert_eq!(socket, control_socket, "setup: one socket for both channels");
+        assert_eq!(held_channels(&database).await, 2, "setup: both channel leases are held");
+
+        // One commit of the change log, its rows sorted: nothing is claimed about their order inside it.
+        let commit = || { let log = log.clone(); async move {
+            match bounded("change commit", log.pull(log_reader)).await {
+                Ok(Some(ReadValue::Changes { revision, rows })) => {
+                    let mut rows = rows.into_iter().map(|row| (row.model, row.id)).collect::<Vec<_>>();
+                    rows.sort();
+                    eprintln!("V779 commit {revision}: {rows:?}");
+                    (revision, rows)
+                }
+                other => panic!("no change commit: {other:?}"),
+            }
+        } };
+        let key = |model: &str, id: &str| (model.to_string(), id.to_string());
+        let tag = |id: &str| (id.to_string(), Vec::<Cell>::new());
+
+        // The channel of Note awaits confirmation and nothing was sent on it: the confirmed channel is not held back.
+        cable.push(socket, tagged("t1"));
+        let first = commit().await;
+        assert_eq!((&first.1, stored("Tag", "t1").await), (&vec![key("Tag", "t1")], Some((first.0, tag("t1")))), "the confirmed change before any held data");
+
+        cable.push(socket, update(&target["id"], "early", 8));
+        cable.push(socket, tagged("t2"));
+        cable.push(socket, json!({"t":"ping","ts":779}));
+        cable.sent_after(before_target, |frame| frame["t"] == "pong" && frame["ts"] == 779).await.expect("setup: no pong behind the two changes");
+        database.set_local(database.session_epoch(), "Note".into(), "1".into(), "draft".into(), json!("kept").to_string()).await.expect("local write refused");
+        // The later change first: present here while the Note read behind it is still old, it was visible earlier.
+        let held_tag = stored("Tag", "t2").await;
+        let held = stored("Note", "1").await.expect("Note 1 is not stored");
+        assert_eq!((&held_tag, &held.1), (&None, &row("1-7", 7)), "Tag t2 and Note 1 at the cut before confirmation; local write at revision {}; journal {:?}", held.0, cable.journal().entries);
+
+        cable.push(socket, json!({"t":"subscribed","id":target["id"]}));
+        let local = commit().await;
+        assert_eq!(local, (held.0, vec![key("Note", "1")]), "the commit of the local write of the cut");
+        // Both changes, in one commit or in two. Nothing else is pushed until their stored revisions are read.
+        let mut landed: Vec<(i64, Vec<(String, String)>)> = Vec::new();
+        while !["Note", "Tag"].iter().all(|model| landed.iter().any(|(_, rows)| rows.iter().any(|row| row.0 == *model))) {
+            landed.push(commit().await);
+        }
+        let early = stored("Note", "1").await.expect("Note 1 is not stored");
+        let later = stored("Tag", "t2").await.expect("Tag t2 is not stored");
+        assert_eq!((&early.1, &later.1), (&row("early", 8), &tag("t2")), "the rows after confirmation; commits {landed:?}");
+        let revisions = [first.0, local.0].into_iter().chain(landed.iter().map(|commit| commit.0)).collect::<Vec<_>>();
+        assert!(revisions.windows(2).all(|pair| pair[0] < pair[1]), "the change log is not in strict revision order: {revisions:?}");
+        let (note, t2) = (key("Note", "1"), key("Tag", "t2"));
+        match landed.as_slice() {
+            [(both, rows)] => assert_eq!((rows, early.0, later.0), (&vec![note, t2], *both, *both), "one shared commit"),
+            [(one, former), (two, latter)] => assert_eq!((former, latter, early.0, later.0), (&vec![note], &vec![t2], *one, *two), "the held change, then the later one"),
+            other => panic!("more than one commit for each change: {other:?}"),
+        }
+
+        // A new key, so it overwrites no evidence. Its commit ends the observed part without a wait for silence.
+        cable.push(socket, tagged("end"));
+        let end = commit().await;
+        assert!(end.0 > revisions[revisions.len() - 1], "the end marker is not a later commit: {end:?} after {revisions:?}");
+        assert_eq!((&end.1, stored("Tag", "end").await), (&vec![key("Tag", "end")], Some((end.0, tag("end")))), "the end marker");
+
+        let ready = bounded("Note reader", notes.pull(notes_reader)).await;
+        assert!(matches!(ready, Ok(Some(ReadValue::Ready))), "the Note reader is not ready: {ready:?}");
+        type Seen = (String, Option<Note>, Option<Note>);
+        let pulled = |stream: Arc<ReadStream>, reader: u64| async move {
+            match bounded("reader event", stream.pull(reader)).await {
+                Ok(Some(ReadValue::Event { id, before, after, .. })) => Ok::<Seen, String>((id, before.map(|row| (row.id, row.cells)), after.map(|row| (row.id, row.cells)))),
+                other => Err(format!("{other:?}")),
+            }
+        };
+        let note_event = pulled(notes.clone(), notes_reader).await;
+        let tag_events = [pulled(tags.clone(), tags_reader).await, pulled(tags.clone(), tags_reader).await, pulled(tags.clone(), tags_reader).await];
+        let retained = [stored("Note", "1").await, stored("Tag", "t1").await, stored("Tag", "t2").await];
+        let cut = cable.journal(); // Before the close, which withdraws on its own.
+        database.close_database().await.unwrap();
+
+        assert_eq!(note_event, Ok(("1".into(), Some(row("1-7", 7)), Some(row("early", 8)))), "the event of the Note reader");
+        assert_eq!(tag_events, ["t1", "t2", "end"].map(|id| Ok::<Seen, String>((id.into(), None, Some(tag(id))))), "the events of the Tag reader");
+        assert_eq!(retained, [Some(early), Some((first.0, tag("t1"))), Some(later)], "the retained rows");
+
+        assert_eq!(*http.faults.lock().unwrap(), Vec::<Value>::new(), "setup: the peer received an unexpected request");
+        assert!(!cut.dropped, "the journal dropped evidence");
+        // Read after the close, so a later request cannot escape.
+        let later_exchanges = http.exchanges.lock().unwrap().split_off(seed_exchanges);
+        let later_handoffs = http.handoffs.lock().unwrap().split_off(seed_handoffs);
+        assert_eq!((later_exchanges, later_handoffs), (Vec::<Exchange>::new(), Vec::<&str>::new()), "a request left after the seed");
+        let lifecycle = cut.entries.iter().filter(|entry| !matches!(entry, Entry::Sent(..))).collect::<Vec<_>>();
+        assert_eq!(lifecycle, [&Entry::Opened(0)], "one socket, open up to the cut");
+        let frames = cut.entries.iter().filter_map(|entry| match entry { Entry::Sent(socket, frame) => Some((*socket, frame["t"].as_str().unwrap_or_default().to_owned(), frame["id"].clone())), _ => None }).collect::<Vec<_>>();
+        let sent = |kind: &str, id: &Value| (control_socket, kind.to_owned(), id.clone());
+        assert_eq!(frames, [sent("subscribe", &control["id"]), sent("subscribe", &target["id"]), sent("pong", &Value::Null)], "the client frames up to the cut");
+    }).await;
+}
