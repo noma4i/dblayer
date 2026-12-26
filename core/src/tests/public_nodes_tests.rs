@@ -4807,3 +4807,102 @@ async fn signed_reset_keeps_device_attachment_bytes_and_hides_the_account_attach
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }).await;
 }
+
+/// V827: signed disk data reopened without verification ports gives NoSession for account file metadata and URL, for a
+/// stored and an absent key. The device file stays readable and the original ports restore the session and both files.
+/// Not covered: reset, physical deletion, a concurrent session end, subject models, native wrappers.
+#[tokio::test(flavor = "multi_thread")]
+async fn account_file_reads_without_verification_ports_refuse_stored_and_absent_keys() {
+    let (peer, server_key, pin) = Peer::new();
+    within(async {
+        let models: Vec<_> = [("DeviceNote", "device"), ("AccountNote", "account")].into_iter().map(|(name, scope)| {
+            let mut file = FieldSpec::file("doc");
+            file.nullable = true;
+            let mut model = ModelSpec::new(name, vec![FieldSpec::scalar("id", ScalarKind::Id), file]);
+            model.storage = Storage::Local;
+            let mut declared = serde_json::to_value(model).unwrap();
+            declared["partition"] = scope.into();
+            declared
+        }).collect();
+        let schema = json!({ "models": models }).to_string();
+        let Ok(directory) = tempfile::tempdir() else { panic!("setup: no temporary directory") };
+        let http = Arc::new(SignedPeer::new(peer));
+        let vault = Arc::new(Vault::default());
+        let clock = TestClock::new(1_000);
+        let ports = || signed_ports(http.clone(), server_key.clone(), pin.clone(), vault.clone());
+        let open = |ports: OpenPorts| {
+            let config = Config { path: Some(directory.path().join("unverified-files.sqlite").to_str().unwrap().to_owned()) };
+            let (schema, clock) = (schema.clone(), clock.clone());
+            async move {
+                let Ok(database) = OpenDatabase::new().open_with_clock(config, schema, ports, clock, OpenOptions::default(), None).await else { panic!("setup: open refused") };
+                database
+            }
+        };
+        // Authorized reads only: metadata and the bytes behind the URL. An error says whether it is NoSession.
+        let observe = |database: Arc<Database>, model: &'static str, id: String| async move {
+            let refused = |error: DbError| matches!(error, DbError::NoSession { .. });
+            let file = database.file(database.session_epoch(), model.into(), id.clone(), "doc".into()).await.map_err(refused);
+            let url = database.url(database.session_epoch(), model.into(), id, "doc".into()).await.map_err(refused);
+            (file, url.map(|path| path.map(|path| std::fs::read(path).ok())))
+        };
+        // The result category only: a returned value is neither opened nor printed.
+        fn category<T>(result: Result<Option<T>, DbError>) -> &'static str {
+            match result { Err(DbError::NoSession { .. }) => "NoSession", Err(_) => "another error", Ok(Some(_)) => "a value", Ok(None) => "a miss" }
+        }
+
+        let database = open(ports()).await;
+        assert!(database.set_online(true).await.is_ok(), "setup: online switch refused");
+        assert!(database.session_call("signIn".into(), json!({"value":"account"}).to_string()).await.is_ok(), "setup: login refused");
+        let mut written = Vec::new();
+        for (model, seed) in [("DeviceNote", 0xD1_u8), ("AccountNote", 0xAC)] {
+            let epoch = database.session_epoch();
+            let Ok(receipt) = database.create(epoch, model.into(), "{}".into(), "{}".into()).await else { panic!("setup: row refused") };
+            let Some(row) = receipt.optimistic_value.map(|row| row.id) else { panic!("setup: create returned no row") };
+            let source = directory.path().join(format!("{model}.source"));
+            assert!(std::fs::write(&source, vec![seed; 3000]).is_ok(), "setup: source not written");
+            let Ok(file) = database.attach_file(epoch, model.into(), row.clone(), "doc".into(), source.to_str().unwrap().into(), model.into(), "application/octet-stream".into()).await else { panic!("setup: attach refused") };
+            assert!(std::fs::remove_file(&source).is_ok(), "setup: source not removed");
+            let seen = observe(database.clone(), model, row.clone()).await;
+            assert!(seen == (Ok(Some(file)), Ok(Some(Some(vec![seed; 3000])))), "setup: {model} authorized file read");
+            written.push((row, seen));
+        }
+        let Ok([(device, kept_device), (account, kept_account)]) = <[_; 2]>::try_from(written) else { panic!("setup: two files expected") };
+        let absent = "no-such-row";
+        assert!(account != absent && observe(database.clone(), "AccountNote", absent.to_owned()).await == (Ok(None), Ok(None)), "setup: the absent account key is no authorized miss");
+        let Ok(status) = database.session_status() else { panic!("setup: status refused") };
+        assert!(status.phase == SessionStanding::Active && status.identity.is_some(), "setup: the original session is not active with an identity");
+        let original = status.identity;
+        let Ok(secret) = vault.get() else { panic!("setup: credential store refused") };
+        assert!(secret.is_some(), "setup: the login left no credential");
+        assert!(database.close_database().await.is_ok(), "setup: signed close refused");
+        drop(database);
+        let database = open(OpenPorts::default()).await;
+        let inactive = matches!(database.session_status(), Ok(status) if status.phase != SessionStanding::Active && status.identity.is_none());
+        let device_before = observe(database.clone(), "DeviceNote", device.clone()).await;
+        let mut failures = Vec::new();
+        for (key, id) in [("stored", account.clone()), ("absent", absent.to_owned())] {
+            let metadata = category(database.file(database.session_epoch(), "AccountNote".into(), id.clone(), "doc".into()).await);
+            let url = category(database.url(database.session_epoch(), "AccountNote".into(), id, "doc".into()).await);
+            for (what, outcome) in [("metadata", metadata), ("URL", url)] {
+                if outcome != "NoSession" { failures.push(format!("{what} of the {key} account key: expected NoSession, got {outcome}")); }
+            }
+        }
+        let device_after = observe(database.clone(), "DeviceNote", device.clone()).await;
+        if database.close_database().await.is_err() { failures.push("without ports: close refused".into()); }
+        drop(database);
+
+        let database = open(ports()).await;
+        let restored = matches!(database.session_status(), Ok(status) if status.phase == SessionStanding::Active && status.identity == original);
+        let account_restored = observe(database.clone(), "AccountNote", account).await;
+        let device_restored = observe(database.clone(), "DeviceNote", device).await;
+        if database.close_database().await.is_err() { failures.push("restored: close refused".into()); }
+        if !inactive { failures.push("without ports: an account or identity is published".into()); }
+        if device_before != kept_device || device_after != kept_device { failures.push("without ports: the device file is unreadable or changed".into()); }
+        if !restored { failures.push("restored: the original session is not active".into()); }
+        if account_restored != kept_account || device_restored != kept_device { failures.push("restored: attachment metadata or bytes are lost or changed".into()); }
+        if !matches!(vault.get(), Ok(current) if current == secret) { failures.push("restored: the stored credential changed".into()); }
+        let peer_seen = (http.faults.lock().unwrap().len(), http.retired.lock().unwrap().len(), http.peer.lock().unwrap().contract.last());
+        if peer_seen != (0, 0, 1) { failures.push(format!("(unexpected requests, replaced logins, login cursor) = {peer_seen:?}")); }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }).await;
+}
