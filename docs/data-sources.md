@@ -6,6 +6,10 @@ Choose where values live, who can see them and how updates arrive. A single data
 
 Before changing fields or keys on an installed database, check the [upgrade evidence](../PLAN-7.md#acceptance-checkpoint). A valid declaration alone gives no guarantee about existing rows.
 
+For local models, omitting `partition` means `:device`. Accounts using the same database share those rows. Choose `partition: :account` for one account or `partition: :subject` for one delegated profile. Use a symbol once. The compiler records the scope without an identity.
+
+Keep partition declarations out of deployed schemas until the reader, storage and upgrade checks pass together. An older reader can ignore the scope. Changing scope on a populated model requires a migration that identifies the owner of every affected row. The current login cannot establish ownership of earlier rows.
+
 | Need | Storage | Source | After restart |
 | --- | --- | --- | --- |
 | History and preferences | Local | None | Committed edits remain |
