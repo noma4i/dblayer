@@ -427,7 +427,9 @@ async fn malformed_local_partition_is_refused_before_any_file() {
         let base = declared.to_string();
         // Spliced as text: a parsed JSON map would drop the repeated member before the public reader sees it.
         let descriptor = |members: &str| {
-            let text = format!(r#"{{"models":[{{{members},{}]}}"#, &base[1..]);
+            // No members means no partition at all, so the separator goes with them.
+            let separator = if members.is_empty() { "" } else { "," };
+            let text = format!(r#"{{"models":[{{{members}{separator}{}]}}"#, &base[1..]);
             serde_json::from_str::<serde_json::Value>(&text).unwrap_or_else(|error| panic!("setup: broken descriptor {text}: {error}"));
             text
         };
@@ -447,8 +449,12 @@ async fn malformed_local_partition_is_refused_before_any_file() {
             control.close_database().await.unwrap();
         }
 
+        let absent: serde_json::Value = serde_json::from_str(&descriptor("")).unwrap();
+        assert!(absent["models"][0].get("partition").is_none(), "setup: the absent case must not carry the member, not even as null: {absent}");
+
         let mut failures = Vec::new();
         for (case, members) in [
+            ("absent", ""),
             ("object", r#""partition":{"account":null}"#),
             ("repeated", r#""partition":"account","partition":"device""#),
             ("null", r#""partition":null"#),
