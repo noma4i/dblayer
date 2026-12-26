@@ -61,6 +61,14 @@ The core format stayed unchanged when adding the field after the control.
 For 6.59.7 and 6.60.0, converting the core format first did not protect the row.
 These checks did not verify ownership or run a shipped app, Swift or Kotlin.
 
+We also tested an integer declared required with a default of zero on the Rust host.
+The 6.59.7 writer stored 1 synthetic local row without a declared scope.
+Reader `7d04def6c` used device scope without a login. The unchanged control retained the ID, revision and text.
+We added the field to separate copies of the original database and the closed control.
+Both opens succeeded. The ID lookup, unfiltered query and equality query for zero all missed the row.
+Both closed tables had the new column and 0 rows. No app write ran.
+This result cannot tell us which value a preserved row would receive.
+
 In a separate Rust host check, we built the writer from release 6.62.0 sources.
 Its local model declared no scope. The writer verified the synthetic row ID, text and revision after reopening.
 The development reader opened 2 separate copies with device scope and no login.
