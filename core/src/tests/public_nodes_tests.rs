@@ -3677,9 +3677,9 @@ async fn first_drop_waits_without_a_change_and_not_after_an_admitted_one() {
 }
 
 /// The first observation at which the journal showed the replacement socket. The names give the advance of the test
-/// clock behind the peer close. `AtDemandStep` covers the cancellation and the new claim together. `BeforeDemandStep`
-/// is the first step of 1 s in every run, also in one that changes no demand. V791 counts there also an opening made
-/// before that step.
+/// clock behind the peer close, not the instant of the opening. `AtDemandStep` covers the cancellation and the new claim
+/// together. `BeforeDemandStep` is the observation behind the first step of 1 s in every run, also in one that changes
+/// no demand. V791 and V797 scan from the start of the journal, so an opening made before that step counts there too.
 #[derive(Debug, PartialEq)]
 enum Floored { BeforeDemandStep, AtDemandStep, ByDefaultFloor, BeforeLimit, AtLimit, NotByLimit }
 
@@ -4257,4 +4257,72 @@ async fn unbound_close(keys: (Peer, String, String), input: Unbound) -> (Unbound
         let expected: UnboundOutcome = (signed_in, 1, Replaced::WithinFirstDelay, Some(vec![note("2", 7)]), controls);
         eprintln!("V795 {input:?}: seen {seen:?}; expected {expected:?}; {:?}", cut.entries);
         (seen, expected)
+}
+
+/// V797: behind a real challenge and channel confirmation the hello send stays pending, the peer closes with 4429, and
+/// the send returns false only behind the return of that close callback. The peer takes no hello. Two inputs, each with
+/// its own database, `retryAfter` 8 and 12, with one verdict: the first close report carries the code, reason and server
+/// origin of the peer and no failure, the next socket is first observed by the cut at the supplied delay, and the same
+/// `Tag` events reader gets a change on it.
+///
+/// Limits: a real timer can reach the same numbered cut on both inputs, so neither a constant pause is excluded nor an
+/// exact instant shown. The exact journal prefix rules out an interleaved local close. An abandoned send and a close
+/// that rejects the hello before it reaches the port are other inputs. `intended`, the connection ID and later reports
+/// are not judged. The V797 row of the selftest manifest holds the other limits.
+#[tokio::test(flavor = "multi_thread")]
+async fn rate_limit_close_during_a_refused_hello_holds_the_next_socket() {
+    let (first_keys, second_keys) = (Peer::new(), Peer::new());
+    within(async {
+        // At once, so that both stay below the work bound.
+        let (first, second) = tokio::join!(limited_hello(first_keys, r#"{"retryAfter":8}"#, 8_000), limited_hello(second_keys, r#"{"retryAfter":12}"#, 12_000));
+        assert_eq!((first.0, second.0), (first.1, second.1), "(retryAfter 8, retryAfter 12): (public close, next socket)");
+    })
+    .await;
+}
+
+/// Code, reason, initiator and failure of the first public close, and the cut that showed the next socket.
+type LimitedHello = ((Option<u16>, Option<String>, CableCloseInitiator, Option<RawFailure>), Floored);
+
+/// One input of V797. Gives the observed and the expected outcome. A setup or delivery failure panics at once. The step
+/// to the limit is observed with no database or peer input behind it.
+async fn limited_hello(keys: (Peer, String, String), reason: &'static str, limit: u64) -> (LimitedHello, LimitedHello) {
+    let clock = TestClock::new(1_000);
+    let (http, cable, database, _directory) = cable_database(keys, shared_note_model(), None, clock.clone()).await;
+    cable.record_handshake();
+    cable.refuse_next_hello(4429, reason);
+    let closes = database.subscribe_values(database.session_epoch(), ReadRequest::CableCloses);
+    let ReadClaim::Claimed { reader: closes_reader } = closes.claim_reader().await else { panic!("setup: the closes claim was refused") };
+    let ready = bounded("closes registration", closes.pull(closes_reader)).await;
+    assert!(matches!(ready, Ok(Some(ReadValue::Ready))), "setup: the closes reader is not ready: {ready:?}");
+    let tags = database.subscribe_values(database.session_epoch(), ReadRequest::Events { model: "Tag".into() });
+    let ReadClaim::Claimed { reader: tags_reader } = tags.claim_reader().await else { panic!("setup: the claim was refused") };
+
+    let refused = cable.entry_after(0, |entry| *entry == Entry::Rejected(0)).await;
+    assert!(refused.is_some(), "setup: the hello send did not return behind the peer close; journal {:?}", cable.journal().entries);
+    let report = bounded("cable close", closes.pull(closes_reader)).await;
+    let Ok(Some(ReadValue::CableClose { event, .. })) = report else { panic!("no close report: {report:?}; journal {:?}", cable.journal().entries) };
+    feed_settled(&database).await;
+    let first = cable.journal().entries;
+    assert!(first.starts_with(&[Entry::Opened(0), Entry::Channel(0), Entry::PeerEnded(0), Entry::Rejected(0)]), "setup: not the order of this input; {first:?}");
+    let (mut elapsed, mut replaced) = (0, Floored::NotByLimit);
+    for (at, cut) in [(1_000, Floored::BeforeDemandStep), (5_000, Floored::ByDefaultFloor), (limit - 1, Floored::BeforeLimit), (limit, Floored::AtLimit)] {
+        clock.advance(at - elapsed);
+        elapsed = at;
+        if at < limit { feed_settled(&database).await; }
+        if appears(&cable, 0, |entry| *entry == Entry::Opened(1)).await { replaced = cut; break; }
+    }
+    eprintln!("V797 {reason}: {replaced:?}; report {event:?}; journal {:?}", cable.journal().entries);
+    if replaced != Floored::NotByLimit { delivers_on_replacement(&cable, &tags, tags_reader, 0, reason).await; }
+    let cut = cable.journal(); // Before the close of the database, which ends the socket on its own.
+    database.close_database().await.unwrap();
+
+    assert_eq!(*http.faults.lock().unwrap(), Vec::<Value>::new(), "setup: the peer received an unexpected request");
+    assert!(!cut.dropped, "the journal dropped evidence; {:?}", cut.entries);
+    let sockets = cut.entries.iter().filter(|entry| matches!(entry, Entry::Opened(_))).count();
+    assert_eq!(sockets, if replaced == Floored::NotByLimit { 1 } else { 2 }, "one replacement at most; {:?}", cut.entries);
+    assert!(replaced == Floored::NotByLimit || cut.entries.contains(&Entry::Hello(1)), "setup: no hello on the replacement; {:?}", cut.entries);
+    let seen = ((event.code, event.reason, event.initiator, event.failure), replaced);
+    let expected = ((Some(4429), Some(reason.to_owned()), CableCloseInitiator::Server, None), Floored::AtLimit);
+    eprintln!("V797 {reason}: seen {seen:?}; expected {expected:?}; {:?}", cut.entries);
+    (seen, expected)
 }

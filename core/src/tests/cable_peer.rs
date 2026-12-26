@@ -31,15 +31,16 @@ fn decoded(text: &str) -> Vec<u8> { URL_SAFE_NO_PAD.decode(text).unwrap() }
 /// client. `Held` is a frame whose native send a test keeps pending. Without a release that send ends in one of two ways:
 /// `Abandoned`, the client dropped it, or `Refused`, it returned false after `cancel`.
 /// `Binary` and `PeerEnded` are acts of the server side: that callback is about to run.
-/// `Rejected` is a send that a wrapper answers with false without a `cancel`. It is journaled before the return, so it
-/// does not show that the client took the answer. `Channel` and `Hello` are the raw channel subscribe and hello of the
-/// client, journaled only behind `record_handshake`.
+/// `Rejected` is a send that a wrapper, or this peer behind `refuse_next_hello`, answers with false without a `cancel`.
+/// It is journaled before the return, so it does not show that the client took the answer. `Channel` and `Hello` are the
+/// raw channel subscribe and hello of the client, journaled only behind `record_handshake`. Behind `refuse_next_hello`,
+/// `Rejected` is that hello, journaled behind the return of the close callback, and no `Hello` stands for it.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Entry { Opened(usize), Sent(usize, Value), Held(usize, Value), Abandoned(usize), Refused(usize), Closed(usize, u16), Cancelled(usize), Binary(usize), Rejected(usize), PeerEnded(usize), Channel(usize), Hello(usize) }
 
-/// What a test asks of the raw handshake: its record, and a peer close that answers the next channel subscribe.
+/// What a test asks of the raw handshake: its record, and a peer close at the next channel subscribe or pending hello.
 #[derive(Default)]
-struct Handshake { recorded: AtomicBool, end: Mutex<Option<(u16, &'static str)>> }
+struct Handshake { recorded: AtomicBool, end: Mutex<Option<(u16, &'static str)>>, refused_hello: Mutex<Option<(u16, &'static str)>> }
 
 /// The subscribe whose native send a test keeps pending, by its document, and the release of that send.
 type HeldSend = Arc<Mutex<Option<(String, oneshot::Receiver<()>)>>>;
@@ -61,7 +62,7 @@ fn record(journal: &watch::Sender<Journal>, entry: Entry) {
 }
 
 /// What the server side of one socket hands to the client, in order.
-enum Wire { Challenge(Value), Confirm(Value), Key([u8; 32]), Frame(Value), Binary(usize), Hold(oneshot::Receiver<()>), Reached(oneshot::Sender<()>), Ended(u16), Terminal(usize, u16, &'static str), Cancel }
+enum Wire { Challenge(Value), Confirm(Value), Key([u8; 32]), Frame(Value), Binary(usize), Hold(oneshot::Receiver<()>), Reached(oneshot::Sender<()>), Ended(u16), Terminal(usize, u16, &'static str), TerminalThen(usize, u16, &'static str, oneshot::Sender<()>), Cancel }
 
 fn queue(journal: &watch::Sender<Journal>, wire: &mpsc::Sender<Wire>, item: Wire) {
     // A closed queue is an ended socket, a full one lost evidence.
@@ -121,13 +122,19 @@ async fn deliver(mut wire: mpsc::Receiver<Wire>, events: Arc<dyn CableEvents>, j
                 events.ended(Some(code), Some(reason.into()), None);
                 break;
             }
+            Wire::TerminalThen(socket, code, reason, returned) => {
+                record(&journal, Entry::PeerEnded(socket));
+                events.ended(Some(code), Some(reason.into()), None);
+                let _ = returned.send(()); // Only behind the return of the callback.
+                break;
+            }
             Wire::Cancel => break,
         }
     }
 }
 
 /// The signed peer with a scripted cable. A socket opens with a challenge and can reach the established state, unless
-/// `end_next_open` or `end_next_channel` closes it first.
+/// `end_next_open`, `end_next_channel` or `refuse_next_hello` closes it first.
 #[derive(Clone)]
 pub(super) struct CableTransport { http: Arc<SignedPeer>, pin: String, journal: Arc<watch::Sender<Journal>>, wires: Arc<Mutex<Vec<mpsc::Sender<Wire>>>>, withheld: Arc<Mutex<Option<String>>>, unconfirmed: Arc<Mutex<Option<Value>>>, held: HeldSend, early_end: Arc<Mutex<Option<(u16, &'static str)>>>, handshake: Arc<Handshake>, runtime: tokio::runtime::Handle }
 
@@ -143,6 +150,9 @@ impl CableTransport {
     /// The next channel subscribe gets the peer's close in place of its confirmation, so that socket got a challenge and
     /// the client has no turn for its hello.
     pub(super) fn end_next_channel(&self, code: u16, reason: &'static str) { *self.handshake.end.lock().unwrap() = Some((code, reason)); }
+
+    /// The next hello send stays pending while the peer closes, and returns false once that close callback has returned.
+    pub(super) fn refuse_next_hello(&self, code: u16, reason: &'static str) { *self.handshake.refused_hello.lock().unwrap() = Some((code, reason)); }
 
     /// Journals the raw channel subscribe and hello of every socket from now on.
     pub(super) fn record_handshake(&self) { self.handshake.recorded.store(true, Ordering::SeqCst); }
@@ -317,6 +327,16 @@ impl PlatformSocket for CableSocket {
         }
         let data: Value = serde_json::from_str(command["data"].as_str().unwrap()).unwrap();
         if data["action"] == "frame" { return self.take(data["frame"].as_str().unwrap()).await; }
+        let refused = self.handshake.refused_hello.lock().unwrap().take_if(|_| data["action"] == "hello" && data["hello"].as_str().is_some_and(|hello| !hello.is_empty()));
+        if let Some((code, reason)) = refused {
+            let (returned, callback) = oneshot::channel();
+            self.queue(Wire::TerminalThen(self.ordinal, code, reason, returned));
+            match callback.await {
+                Ok(()) => record(&self.journal, Entry::Rejected(self.ordinal)),
+                Err(_) => self.journal.send_modify(|journal| journal.dropped = true),
+            }
+            return false;
+        }
         self.raw(Entry::Hello(self.ordinal)); // Before the hello is opened, so a bad one is seen too.
         self.ready(data["hello"].as_str().unwrap());
         true
