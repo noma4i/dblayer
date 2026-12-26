@@ -30,9 +30,11 @@ fn decoded(text: &str) -> Vec<u8> { URL_SAFE_NO_PAD.decode(text).unwrap() }
 /// One act of a socket, named by the order of its open. `Sent` holds the decrypted client frame, `Closed` the code of the
 /// client. `Held` is a frame whose native send a test keeps pending. Without a release that send ends in one of two ways:
 /// `Abandoned`, the client dropped it, or `Refused`, it returned false after `cancel`.
-/// `Binary` is the one act of the server side here: its binary callback is about to run.
+/// `Binary` and `PeerEnded` are acts of the server side: that callback is about to run.
+/// `Rejected` is a send that a wrapper answers with false without a `cancel`. It is journaled before the return, so it
+/// does not show that the client took the answer.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) enum Entry { Opened(usize), Sent(usize, Value), Held(usize, Value), Abandoned(usize), Refused(usize), Closed(usize, u16), Cancelled(usize), Binary(usize) }
+pub(super) enum Entry { Opened(usize), Sent(usize, Value), Held(usize, Value), Abandoned(usize), Refused(usize), Closed(usize, u16), Cancelled(usize), Binary(usize), Rejected(usize), PeerEnded(usize) }
 
 /// The subscribe whose native send a test keeps pending, by its document, and the release of that send.
 type HeldSend = Arc<Mutex<Option<(String, oneshot::Receiver<()>)>>>;
@@ -54,7 +56,7 @@ fn record(journal: &watch::Sender<Journal>, entry: Entry) {
 }
 
 /// What the server side of one socket hands to the client, in order.
-enum Wire { Challenge(Value), Confirm(Value), Key([u8; 32]), Frame(Value), Binary(usize), Hold(oneshot::Receiver<()>), Reached(oneshot::Sender<()>), Ended(u16), Cancel }
+enum Wire { Challenge(Value), Confirm(Value), Key([u8; 32]), Frame(Value), Binary(usize), Hold(oneshot::Receiver<()>), Reached(oneshot::Sender<()>), Ended(u16), Terminal(usize, u16, &'static str), Cancel }
 
 fn queue(journal: &watch::Sender<Journal>, wire: &mpsc::Sender<Wire>, item: Wire) {
     // A closed queue is an ended socket, a full one lost evidence.
@@ -109,6 +111,11 @@ async fn deliver(mut wire: mpsc::Receiver<Wire>, events: Arc<dyn CableEvents>, j
             Wire::Reached(reached) => { let _ = reached.send(()); }
             // The end of the socket ends this task and lets the client events go.
             Wire::Ended(code) => { events.ended(Some(code), None, None); break; }
+            Wire::Terminal(socket, code, reason) => {
+                record(&journal, Entry::PeerEnded(socket));
+                events.ended(Some(code), Some(reason.into()), None);
+                break;
+            }
             Wire::Cancel => break,
         }
     }
@@ -173,6 +180,15 @@ impl CableTransport {
         let wire = self.wires.lock().unwrap()[socket].clone();
         queue(&self.journal, &wire, Wire::Reached(reached));
         delivered
+    }
+
+    /// Journals an act that a wrapper of this peer sees itself.
+    pub(super) fn note(&self, entry: Entry) { record(&self.journal, entry); }
+
+    /// Ends an established socket with the peer's close, behind every callback queued on it before.
+    pub(super) fn push_ended(&self, socket: usize, code: u16, reason: &'static str) {
+        let wire = self.wires.lock().unwrap()[socket].clone();
+        queue(&self.journal, &wire, Wire::Terminal(socket, code, reason));
     }
 
     /// Sends one binary frame on an established socket, after every frame queued on it before.
