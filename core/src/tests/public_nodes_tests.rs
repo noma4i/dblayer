@@ -291,35 +291,51 @@ async fn short_ordered_nodes_vector_is_refused_without_landing() {
         assert_eq!(notes(ask().await.expect("reference read refused")), all(1));
         let before = stored_notes(&database).await;
         assert_eq!(contents(&before), [Some(note("1", 1)), Some(note("2", 1)), Some(note("3", 1)), None]);
-        clock.advance(1_001);
-        http.generation.store(9, Ordering::SeqCst);
-        let short = ask().await.map(notes);
-        let after_short = stored_notes(&database).await;
-        clock.advance(1_001);
-        http.generation.store(11, Ordering::SeqCst);
-        let long = ask().await.map(notes);
-        let after_long = stored_notes(&database).await;
-        clock.advance(1_001);
-        http.generation.store(10, Ordering::SeqCst);
-        let recovered = ask().await.map(notes).map_err(|error| error.to_string());
-        let updated = contents(&stored_notes(&database).await);
+        // Each wrong length is followed by the next lookup. Every ask starts past the 1 s repeat suppression.
+        let mut rounds = Vec::new();
+        for (malformed, valid) in [(9, 10), (11, 15), (14, 16)] {
+            clock.advance(1_001);
+            http.generation.store(malformed, Ordering::SeqCst);
+            let refused = ask().await.map(notes);
+            let kept = stored_notes(&database).await;
+            clock.advance(1_001);
+            http.generation.store(valid, Ordering::SeqCst);
+            let recovered = ask().await.map(notes).map_err(|error| error.to_string());
+            rounds.push((malformed, valid, refused, kept, recovered, stored_notes(&database).await));
+        }
         database.close_database().await.unwrap();
 
         assert_eq!(*http.faults.lock().unwrap(), Vec::<Value>::new(), "setup: the peer received an unexpected vector");
-        assert_eq!(counts(&http), (4, vec!["hash", "document", "hash", "hash", "hash"]), "one send for each read after the document miss: neither wrong length is retried");
+        assert_eq!(counts(&http), (7, vec!["hash", "document", "hash", "hash", "hash", "hash", "hash", "hash"]), "(admitted GraphQL exchanges, GraphQL handoffs by hash or document) recorded by the peer through close");
         let mut sent = http.exchanges.lock().unwrap().clone();
+        // Each answered body follows its own outgoing vector; only the wrong lengths differ at the tail.
+        let shapes = sent.iter().map(|sent| {
+            let generation = sent.generation;
+            let mut nodes = sent.variables["ids"].as_array().unwrap().iter().map(|id| json!({"__typename":"Note","id":id,"text":format!("{}-{generation}", id.as_str().unwrap()),"rank":generation})).collect::<Vec<_>>();
+            match generation {
+                9 => { nodes.pop(); }
+                11 => nodes.push(json!({"__typename":"Note","id":"4","text":"4-11","rank":11})),
+                14 => nodes.push(Value::Null),
+                _ => {}
+            }
+            json!({"data":{"nodes":nodes}})
+        }).collect::<Vec<_>>();
+        assert_eq!(*http.answers.lock().unwrap(), shapes, "setup: the answered bodies");
         sent.iter_mut().for_each(|sent| sent.variables["ids"].as_array_mut().unwrap().sort_by(|left, right| left.as_str().cmp(&right.as_str())));
-        assert_eq!(sent.remove(1), Exchange { answered: Some(2), ..exchange(&["1", "2", "3"], 9, &[]) }, "setup: two matching positions and no third");
-        assert_eq!(sent.remove(1), Exchange { answered: Some(4), ..exchange(&["1", "2", "3"], 11, &[3]) }, "setup: three matching positions and an unsent fourth");
-        assert_eq!(sent, [1, 10].map(|generation| exchange(&["1", "2", "3"], generation, &[])));
+        let admitted = [1, 9, 10, 11, 15, 14, 16].map(|generation| {
+            let (answered, moved): (usize, &[usize]) = match generation { 9 => (2, &[]), 11 | 14 => (4, &[3]), _ => (3, &[]) };
+            Exchange { answered: Some(answered), ..exchange(&["1", "2", "3"], generation, moved) }
+        });
+        assert_eq!(sent, admitted, "setup: (answered length, unsent positions) of each exchange");
 
-        let refused = |result: &Result<Vec<Note>, DbError>| matches!(result, Err(DbError::Invalid { .. }));
-        let expected = (true, before.clone(), true, before, Ok(all(10)), vec![Some(note("1", 10)), Some(note("2", 10)), Some(note("3", 10)), None]);
-        assert_eq!(
-            (refused(&short), after_short, refused(&long), after_long, recovered, updated),
-            expected,
-            "(short refused, rows after it, long refused, rows after it, later read, rows after it); short answered {short:?}; long answered {long:?}"
-        );
+        let mut held = before;
+        for (malformed, valid, refused, kept, recovered, updated) in rounds {
+            assert!(matches!(refused, Err(DbError::Invalid { .. })), "generation {malformed} was answered {refused:?}");
+            assert_eq!(kept, held, "rows and revisions after generation {malformed}");
+            assert_eq!(recovered, Ok(all(valid)), "the lookup after generation {malformed}");
+            assert_eq!(contents(&updated), [Some(note("1", valid)), Some(note("2", valid)), Some(note("3", valid)), None], "rows after the lookup that follows generation {malformed}");
+            held = updated;
+        }
     }).await;
 }
 

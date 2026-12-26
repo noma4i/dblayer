@@ -167,6 +167,8 @@ impl SignedPeer {
             if generation == 9 { nodes.pop(); }
             // Generation 11 is one position long: every sent ID in place, then note 4, which this vector did not ask for.
             if generation == 11 { nodes.push(json!({"__typename":"Note","id":"4","text":"4-11","rank":generation})); }
+            // Generation 14 is one position long by a null alone: every sent ID in place, then a null without an error.
+            if generation == 14 { nodes.push(Value::Null); }
             // The generation 6 refusal below carries no data, so it answers no vector.
             let answered = (generation != 6).then_some(nodes.len());
             let moved = (0..nodes.len()).filter(|at| ids.get(*at) != Some(&nodes[*at]["id"])).collect();
