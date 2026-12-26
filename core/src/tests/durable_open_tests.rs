@@ -1,7 +1,7 @@
 use std::io::{Read, Write};
 use std::sync::Arc;
 
-use crate::ffi::{Cell, Config, ConfigCode, Database, DbError, OpenDatabase, OpenOptions, OpenPorts, TestClock, WireFile};
+use crate::ffi::{Cell, Config, ConfigCode, Database, DbError, OpenDatabase, OpenOptions, OpenPorts, QuerySpec, TestClock, WireFile};
 use crate::schema::{EphemeralSpec, FieldSpec, ModelSpec, Storage};
 use crate::test_wait::within;
 use crate::value::ScalarKind;
@@ -247,6 +247,63 @@ async fn explicit_empty_unique_key_is_refused_leaving_nothing_new_and_absent_key
             }
         }
         assert!(failures.is_empty(), "malformed nonempty unique_key:\n{}", failures.join("\n"));
+    }).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn local_reads_without_a_login_refuse_account_and_subject_models() {
+    within(async {
+        let directory = tempfile::tempdir().unwrap();
+        let models: Vec<_> = [("DeviceNote", "device"), ("AccountNote", "account"), ("SubjectNote", "subject")].into_iter().map(|(name, scope)| {
+            let mut model = ModelSpec::new(name, vec![FieldSpec::scalar("id", ScalarKind::Id), FieldSpec::scalar("text", ScalarKind::Str)]);
+            model.storage = Storage::Local;
+            let mut declared = serde_json::to_value(model).unwrap();
+            declared["partition"] = scope.into();
+            declared
+        }).collect();
+        let path = directory.path().join("scopes.sqlite").to_str().unwrap().to_owned();
+        let schema = serde_json::json!({"models": models}).to_string();
+        let owner = OpenDatabase::new();
+        let database = owner.open(Config { path: Some(path) }, schema, OpenOptions::default(), OpenPorts::default(), None).await.expect("setup: the mixed schema must open without a login");
+        let epoch = database.session_epoch();
+        let id = database.create(epoch, "DeviceNote".into(), r#"{"text":"kept"}"#.into(), "{}".into()).await.expect("setup: the device row must save").optimistic_value.expect("setup: local create returned no row").id;
+        let every = |model: &str| QuerySpec { model: model.into(), relation: None, params_json: "{}".into(), conditions: Vec::new(), order: Vec::new(), limit: None, offset: None, refresh_on_connect: false };
+        let expected = [(id.clone(), vec![Cell::Text { value: "kept".into() }])];
+        let mut failures = Vec::new();
+
+        // Each restricted call sits between device calls of the same kind, so a refusal cannot come from a dead read path.
+        for step in ["before any refusal", "AccountNote", "SubjectNote"] {
+            if step != "before any refusal" {
+                match database.read_row(epoch, step.into(), id.clone()).await {
+                    Err(DbError::NoSession { .. }) => {}
+                    Ok(row) => failures.push(format!("{step} read_row: expected NoSession, got a successful {}", if row.is_some() { "row" } else { "miss" })),
+                    Err(error) => failures.push(format!("{step} read_row: expected NoSession, got {error:?}")),
+                }
+            }
+            match database.read_row(epoch, "DeviceNote".into(), id.clone()).await {
+                Ok(row) => {
+                    let found: Vec<_> = row.into_iter().map(|row| (row.id, row.cells)).collect();
+                    if found != expected { failures.push(format!("device read_row, {step}: got {found:?}")); }
+                }
+                Err(error) => failures.push(format!("device read_row, {step}: {error:?}")),
+            }
+            if step != "before any refusal" {
+                match database.read_query(epoch, every(step)).await {
+                    Err(DbError::NoSession { .. }) => {}
+                    Ok(rows) => failures.push(format!("{step} read_query: expected NoSession, got {} rows", rows.len())),
+                    Err(error) => failures.push(format!("{step} read_query: expected NoSession, got {error:?}")),
+                }
+            }
+            match database.read_query(epoch, every("DeviceNote")).await {
+                Ok(rows) => {
+                    let found: Vec<_> = rows.into_iter().map(|row| (row.id, row.cells)).collect();
+                    if found != expected { failures.push(format!("device read_query, {step}: got {found:?}")); }
+                }
+                Err(error) => failures.push(format!("device read_query, {step}: {error:?}")),
+            }
+        }
+        database.close_database().await.expect("the database must close normally");
+        assert!(failures.is_empty(), "local reads without a login:\n{}", failures.join("\n"));
     }).await;
 }
 
