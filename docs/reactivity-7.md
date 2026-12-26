@@ -14,7 +14,9 @@ The development branch still violates this rule. In a Rust host check, six passi
 
 The 6.0 tests expected a node reread after reconnect for a watched row with `Never`. In the 7.0 design, `Never` keeps the row visible without requesting network access. Audit screens that relied on the old reread. If a screen needs to refresh expired data, give it a `Stale` observation while visible. A fresh row needs an explicit reconnect reload if the screen requires a request on that edge.
 
-Channel ownership is a separate check. On the development branch, a signed host test kept one unrelated channel open. A passive reader raised the count to two. Adding and releasing an active reader left both channels in the count. The passive reader still received a local edit. This check measures retained interest before server confirmation. It does not establish which messages a live server received.
+Channel ownership is a separate check. A signed host test kept one unrelated channel open. A passive entity reader raised the count to two. Adding and releasing an active reader left both channels in the count. The passive reader still received a local edit. A plain list and a separate count also acquired a channel on a model with a declared subscription. Both kept it after a membership change. These host checks measure retained interest. They do not establish what a live server received.
+
+When two models share a change feed, a notification about one model can arrive through a subscription held for the other. A notification without row values must invalidate the affected cached result. A passive reader must still wait for an eligible read. In the development branch, a host check recorded a request attributed to the event itself. Do not rely on passive observation to suppress those requests yet.
 
 ## When an ordered subscription starts
 
