@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Reject positional arrays in the compiled model list when opening a database.
 - Honor WebSocket 4429 delays before the first challenge and across reader replacement.
 - Ignore late cable updates addressed to a released subscription on the same socket.
 - Return Closed when the same opener tries to open during shutdown.

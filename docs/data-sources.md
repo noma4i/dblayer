@@ -10,7 +10,9 @@ For local models, omitting `partition` means `:device`. Accounts using the same 
 
 Keep partition declarations out of deployed schemas until the reader, storage and upgrade checks pass together. An older reader can ignore the scope. Changing scope on a populated model requires a migration that identifies the owner of every affected row. The current login cannot establish ownership of earlier rows.
 
-The development reader accepts an explicit `partition` only as the string `device`, `account` or `subject`. Invalid values and repeated partition members return `Invalid` at open. The reader checks the declaration only. A successful open does not prove that the database isolates accounts.
+The compiled descriptor must be a JSON object. Each entry in `models` must also be an object. An array of field values in declaration order returns `Invalid`, even after a valid model.
+
+The development reader accepts an explicit `partition` only as the string `device`, `account` or `subject`. Invalid values and repeated partition members return `Invalid` at open. A compiled local model missing this member can still open. Only the source declaration permits omission by design. A successful open does not prove that the database isolates accounts.
 
 Without session ports, direct reads of explicitly scoped account and subject models return `NoSession`. This includes missing IDs, cached misses and empty queries. A saved login cannot authorize a read on its own. Device rows remain readable in this setup.
 
