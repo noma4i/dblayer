@@ -1432,14 +1432,31 @@ const REFUSAL_SECONDS: i64 = 1_900_000_000;
 async fn create_refused_for_time(refused: usize) {
     let keys = Peer::new();
     within(async {
-        let QueuedDraft { database, transport, mut entries, clock, accepted, _directory, .. } = queued_draft(keys).await;
+        let QueuedDraft { database, http, transport, mut entries, clock, accepted, _directory } = queued_draft(keys).await;
         transport.refuse_time(refused, REFUSAL_SECONDS);
         let operation = accepted.operation;
 
-        // The clock moves only after an ordinary loss. After the refused call it stands still.
+        // The clock moves after an ordinary loss. The call that follows the refused one may leave at once or behind a
+        // timer: its entry is taken first, and the clock moves only for a timer armed with no entry ready.
         let mut armed = clock.armed();
+        // Whole seconds the clock moved between the refused call and the call that follows it.
+        let mut waited = 0;
         for call in 1..=DURABLE_SENDS {
-            let entry = tokio::time::timeout(Duration::from_secs(2), entries.recv()).await.unwrap_or_else(|_| panic!("setup: no call {call} within 2 s"));
+            let next = async {
+                loop {
+                    tokio::select! {
+                        biased;
+                        entry = tokio::time::timeout(Duration::from_secs(2), entries.recv()) => break entry.unwrap_or_else(|_| panic!("setup: no call {call} within 2 s")),
+                        _ = clock.await_armed(armed), if call == refused + 1 => {
+                            assert_eq!(transport.active.load(Ordering::SeqCst), 0, "setup: the clock would move over an active send before call {call}");
+                            armed = clock.armed();
+                            clock.advance(37_000);
+                            waited += 37;
+                        }
+                    }
+                }
+            };
+            let entry = tokio::time::timeout(Duration::from_secs(2), next).await.unwrap_or_else(|_| panic!("setup: no call {call} within 2 s"));
             let proceed = entry.expect("setup: the call channel closed");
             armed = clock.armed();
             proceed.send(()).unwrap_or_else(|_| panic!("setup: call {call} left its hold early"));
@@ -1474,6 +1491,8 @@ async fn create_refused_for_time(refused: usize) {
             };
             tokio::time::timeout(Duration::from_secs(2), first).await.expect("inconclusive, not a product verdict: no outcome and no excess create")
         };
+        // Read at the end of the waiter, before any later clock step can change the status.
+        let at_end = shown_queue(&database, operation).await;
         // A corrected send put behind a timer of the parked operation gets its time, as in V760.
         let mut settled = first;
         if settled == "kept failure" {
@@ -1488,18 +1507,28 @@ async fn create_refused_for_time(refused: usize) {
 
         // Counted after close, so a late create cannot escape the count.
         let creates = transport.mutations.load(Ordering::SeqCst);
+        let others = (transport.sends.load(Ordering::SeqCst) - creates, http.attempts.load(Ordering::SeqCst), http.handoffs.lock().unwrap().len());
+        assert_eq!(others, (1, 1, 0), "setup: (other sends, sends at the peer, GraphQL handoffs): only the sign-in reached the peer");
         let stamps = transport.stamps.lock().unwrap().clone();
+        let foreign: Vec<usize> = stamps.iter().enumerate().filter(|(_, (line, audience, _, _))| line != "POST https://peer.test/graphql" || *audience != json!("https://peer.test")).map(|(at, _)| at + 1).collect();
+        let changed: Vec<(usize, Vec<&str>)> = stamps.iter().enumerate().filter(|(_, (_, _, _, fields))| !fields.is_empty()).map(|(at, (_, _, _, fields))| (at + 1, fields.clone())).collect();
         // (number, issue time) of the calls issued with the time of the refusal.
         let corrected: Vec<(usize, i64)> = stamps.iter().enumerate().filter_map(|(at, (_, _, issued, _))| issued.as_i64().filter(|issued| *issued >= REFUSAL_SECONDS).map(|issued| (at + 1, issued))).collect();
         // The basis lasts until settlement: every later call of the allowance carries it. At the ceiling none may
-        // follow. The clock stands still since the refusal, so the time is exact.
-        let expected: Vec<(usize, i64)> = (refused + 1..=DURABLE_SENDS).map(|call| (call, REFUSAL_SECONDS)).collect();
+        // follow. The clock stands still unless the corrected call waited, so the time is exact.
+        let expected: Vec<(usize, i64)> = (refused + 1..=DURABLE_SENDS).map(|call| (call, REFUSAL_SECONDS + waited)).collect();
         let kept = vec![(true, "Draft".to_owned(), "create".to_owned(), crate::ffi::OperationQueueStatus::Failed, DURABLE_SENDS)];
-        assert_eq!((first, settled, shown, creates, corrected), ("kept failure", "refused", kept, DURABLE_SENDS, expected),
-            "outcome: (first event, last marker, queue at the end, creates through close, calls issued with the refusal time), with no resume");
+        assert_eq!((first, at_end, settled, shown, creates, corrected), ("kept failure", kept.clone(), "refused", kept, DURABLE_SENDS, expected),
+            "outcome: (first event, queue at the waiter end, last marker, queue at the end, creates through close, calls issued with the refusal time), with no resume");
+        assert_eq!((foreign, changed, transport.one_identity()), (Vec::<usize>::new(), Vec::<(usize, Vec<&str>)>::new(), true),
+            "outcome: (calls to another origin, calls with changed logical fields, one request identity)");
     }).await;
 }
 
 /// V762: the last send of the allowance is refused for time, so no corrected copy may leave.
 #[tokio::test(flavor = "multi_thread")]
 async fn time_refusal_of_the_last_allowed_create_sends_no_corrected_copy() { create_refused_for_time(DURABLE_SENDS).await }
+
+/// V763: one send earlier a corrected copy is allowed. It takes the last send, and nothing may follow it.
+#[tokio::test(flavor = "multi_thread")]
+async fn time_refusal_below_the_ceiling_is_corrected_inside_the_allowance() { create_refused_for_time(DURABLE_SENDS - 1).await }
