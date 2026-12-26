@@ -1934,15 +1934,13 @@ async fn cable_stand_with(keys: (Peer, String, String), model: ModelSpec, also: 
 
 /// The signed-in database with note 1 stored and the channel of `Tag` declared, before any reader asks for a channel.
 /// `cable_stand_with` and V791 start from it.
-async fn cable_database((peer, server_key, pin): (Peer, String, String), model: ModelSpec, also: Option<(ModelSpec, OperationDefinition)>, clock: Arc<TestClock>) -> (Arc<SignedPeer>, CableTransport, Arc<Database>, tempfile::TempDir) {
+async fn cable_database(keys: (Peer, String, String), model: ModelSpec, also: Option<(ModelSpec, OperationDefinition)>, clock: Arc<TestClock>) -> (Arc<SignedPeer>, CableTransport, Arc<Database>, tempfile::TempDir) { cable_database_in(keys, model, also, clock, Arc::new(Vault::default())).await }
+
+/// The schema and the operations of a cable database, so that a reopen declares the same ones.
+fn cable_declaration(model: ModelSpec, also: Option<(ModelSpec, OperationDefinition)>) -> (String, OpenOptions) {
     // In `cable_stand_with` `Tag` is the control: another channel on the same socket, held to the end, so a lost connection cannot pass as a channel that was withdrawn or never granted. V791 claims `Tag` as its only channel.
     let mut control = ModelSpec::new("Tag", vec![FieldSpec::scalar("id", ScalarKind::Id)]);
     control.listens = vec![serde_json::from_value(json!({"subscription":"TagEvents"})).unwrap()];
-    let http = Arc::new(SignedPeer::new(peer));
-    http.generation.store(7, Ordering::SeqCst);
-    let cable = CableTransport::new(http.clone(), pin.clone());
-    let mut ports = signed_ports(http.clone(), server_key, pin, Arc::new(Vault::default()));
-    ports.executor = Some(Arc::new(cable.clone()));
     let mut options = operations();
     options.operations.push(OperationDefinition { name: "NoteEvents".into(), document: NOTE_EVENTS.into() });
     options.operations.push(OperationDefinition { name: "TagEvents".into(), document: TAG_EVENTS.into() });
@@ -1951,8 +1949,19 @@ async fn cable_database((peer, server_key, pin): (Peer, String, String), model: 
         models.push(model);
         options.operations.push(operation);
     }
+    (json!({"models":models,"operations":[]}).to_string(), options)
+}
+
+/// `cable_database` over a credential store that the test keeps.
+async fn cable_database_in((peer, server_key, pin): (Peer, String, String), model: ModelSpec, also: Option<(ModelSpec, OperationDefinition)>, clock: Arc<TestClock>, credentials: Arc<dyn CredentialStore>) -> (Arc<SignedPeer>, CableTransport, Arc<Database>, tempfile::TempDir) {
+    let http = Arc::new(SignedPeer::new(peer));
+    http.generation.store(7, Ordering::SeqCst);
+    let cable = CableTransport::new(http.clone(), pin.clone());
+    let mut ports = signed_ports(http.clone(), server_key, pin, credentials);
+    ports.executor = Some(Arc::new(cable.clone()));
+    let (schema, options) = cable_declaration(model, also);
     let directory = tempfile::tempdir().unwrap();
-    let database = OpenDatabase::new().open_with_clock(Config { path: Some(directory.path().join("cable.sqlite").to_str().unwrap().to_owned()) }, json!({"models":models,"operations":[]}).to_string(), ports, clock, options, None).await.expect("database open refused");
+    let database = OpenDatabase::new().open_with_clock(Config { path: Some(directory.path().join("cable.sqlite").to_str().unwrap().to_owned()) }, schema, ports, clock, options, None).await.expect("database open refused");
     database.set_online(true).await.unwrap();
     database.session_call("signIn".into(), json!({"value":"account"}).to_string()).await.expect("setup: login refused");
     database.nodes(database.session_epoch(), "Note".into(), "byIds".into(), vec!["1".into()]).await.expect("setup: seed refused");
@@ -4003,6 +4012,120 @@ async fn authenticated_rate_limit_closing_during_last_reader_drain_holds_the_nex
         let sockets = cut.entries.iter().filter(|entry| matches!(entry, Entry::Opened(_))).count();
         assert_eq!(sockets, if replaced == Drained::NotByPause { 1 } else { 2 }, "one replacement at most; {:?}", cut.entries);
         assert_eq!((event.initiator == CableCloseInitiator::Server && event.failure.is_none(), event.code, event.reason.as_deref(), replaced), (true, Some(4429), Some("RATE_LIMITED"), Drained::AtPause), "(server report, reported code, reported reason, next socket) of a limit during a drain; {:?}", cut.entries);
+    })
+    .await;
+}
+
+/// The public fields of one close report: code, reason, initiator and whether it carries no failure.
+type CloseFields = (Option<u16>, Option<String>, CableCloseInitiator, bool);
+
+/// What a client shows behind an authenticated revocation. `report` is the close report that the registered reader accepted,
+/// `closes_end` and `reader` are the terminals of the closes reader and of the data reader, `reopened` the phase of a reopen
+/// and whether it publishes no identity, `signed_in` the phase behind a sign-in on that reopen.
+#[derive(Debug, PartialEq)]
+struct Revoked { report: Option<CloseFields>, closes_end: Result<Option<ReadValue>, String>, reader: Result<Option<ReadValue>, String>, reopened_socket: bool, credential: bool, reopened: (SessionStanding, bool), signed_in: Result<SessionStanding, String> }
+
+/// V793: an established signed socket delivers one admitted change, then the peer sends the authenticated `closing` with
+/// 4401. The live session is revoked: the data reader ends with `SessionEnded`, no socket follows, the store holds no
+/// credential, and a reopen of the same file and store shows no session and no identity and its public sign-in succeeds.
+///
+/// The peer echoes the code of a client close as the native end of that socket. A client that closed with 4401 would then
+/// get a native 4401, a second revocation input, so the run requires a journal with no client close of that code. Other
+/// close codes are not judged.
+///
+/// The closes reader belongs to the revoked epoch. It either accepts one report with the code and reason of the `closing`,
+/// from the server and without a failure, and then gives `Ended(SessionEnded)`, or its first item is already that end. A run
+/// by the direct end shows nothing about a report, neither that one was published nor what it held. The data reader is
+/// pulled behind that first item: behind a direct end its first item must be the end too, because termination outranks
+/// unaccepted data. Behind a report the end is not known yet, so `Ready` or `Gap` may come first.
+///
+/// The admitted change matters: a client that takes this `closing` for a drop reconnects at once, with no clock step. The
+/// feed is read behind the ends of both readers and before the clock moves 30 s, the ceiling of the backoff.
+///
+/// Limits. Demand: no reader asks for a channel behind the revocation, so a client that would reconnect for renewed demand
+/// passes. A second socket is watched for 1 s of real time behind the clock step. Disposal: the end of the first socket is
+/// not judged, and the journal is read behind the close of the database, which ends sockets on its own. HTTP: the peer
+/// records no fault for a path other than sign-in and GraphQL, so a logout request passes. Order: nothing is claimed between
+/// the report, the reader ends, the removal of the credential and the socket close, and removal that waits for the close of
+/// the database passes. Storage: the reopen is judged by its public status and sign-in only, so nothing is claimed about
+/// erasure from the file; telling a saved login that an empty store hides from a removed one rests on V752, which is red.
+/// Not read: other sessions, demand held over time, stored rows and a `closing` before the confirmation.
+#[tokio::test(flavor = "multi_thread")]
+async fn authenticated_revocation_closing_ends_the_session_and_opens_no_socket() {
+    let (peer, server_key, pin) = Peer::new();
+    within(async {
+        let vault = Arc::new(Vault::default());
+        let clock = TestClock::new(1_000);
+        let (http, cable, database, directory) = cable_database_in((peer, server_key.clone(), pin.clone()), shared_note_model(), None, clock.clone(), vault.clone()).await;
+        let tags = database.subscribe_values(database.session_epoch(), ReadRequest::Events { model: "Tag".into() });
+        let ReadClaim::Claimed { reader: tags_reader } = tags.claim_reader().await else { panic!("setup: the control claim was refused") };
+        let ready = bounded("control registration", tags.pull(tags_reader)).await;
+        assert!(matches!(ready, Ok(Some(ReadValue::Ready))), "setup: the control reader is not ready: {ready:?}");
+        let (socket, control) = cable.sent(|frame| subscribes(frame, TAG_EVENTS)).await.expect("setup: no control subscribe");
+        let closes = database.subscribe_values(database.session_epoch(), ReadRequest::CableCloses);
+        let ReadClaim::Claimed { reader: closes_reader } = closes.claim_reader().await else { panic!("setup: the closes claim was refused") };
+        let ready = bounded("closes registration", closes.pull(closes_reader)).await;
+        assert!(matches!(ready, Ok(Some(ReadValue::Ready))), "setup: the closes reader is not ready: {ready:?}");
+        cable.push(socket, json!({"t":"next","id":control["id"],"result":{"data":{"tagChanged":{"__typename":"Tag","id":"t1"}}}}));
+        let admitted = bounded("admitted change", tags.pull(tags_reader)).await;
+        assert!(matches!(&admitted, Ok(Some(ReadValue::Event { id, .. })) if id == "t1"), "setup: no admitted change: {admitted:?}; journal {:?}", cable.journal().entries);
+        ping_round_trip(&cable, socket, 1).await;
+        assert!(socket == 0 && vault.get().expect("setup: store refused").is_some(), "setup: no first socket with a stored credential");
+
+        let from = cable.journal().entries.len();
+        cable.push(socket, json!({"t":"closing","code":4401,"reason":"REVOKED"}));
+        let first = bounded("cable close", closes.pull(closes_reader)).await;
+        // Printed at once, as each observation below, so that a later failure keeps it.
+        eprintln!("V793 first item of the closes reader: {first:?}");
+        let tolerated = if matches!(first, Ok(Some(ReadValue::Ended { cause: EndCause::SessionEnded }))) { 0 } else { 2 };
+        let mut reader = bounded("reader end", tags.pull(tags_reader)).await;
+        for _ in 0..tolerated {
+            if !matches!(reader, Ok(Some(ReadValue::Ready | ReadValue::Gap))) { break; }
+            reader = bounded("reader end", tags.pull(tags_reader)).await;
+        }
+        eprintln!("V793 end of the data reader: {reader:?}");
+        let (report, closes_end) = match first {
+            Ok(Some(ReadValue::CableClose { event, .. })) => (Some((event.code, event.reason, event.initiator, event.failure.is_none())), bounded("closes end", closes.pull(closes_reader)).await),
+            other => (None, other),
+        };
+        eprintln!("V793 end of the closes reader: {closes_end:?}");
+
+        feed_settled(&database).await; // The feed cut of the standing clock.
+        clock.advance(30_000);
+        feed_settled(&database).await;
+        let replaced = appears(&cable, from, |entry| *entry == Entry::Opened(1)).await;
+        database.close_database().await.expect("the database did not close behind the revocation");
+        let credential = vault.get().expect("setup: store refused").is_some();
+        let cut = cable.journal(); // Behind the close, so a late socket is in it.
+        eprintln!("V793 credential kept: {credential}; journal {:?}", cut.entries);
+
+        let (schema, options) = cable_declaration(shared_note_model(), None);
+        let config = Config { path: Some(directory.path().join("cable.sqlite").to_str().unwrap().to_owned()) };
+        let reopened = OpenDatabase::new().open_with_clock(config, schema, signed_ports(http.clone(), server_key, pin, vault.clone()), clock.clone(), options, None).await.expect("setup: reopen refused");
+        reopened.set_online(true).await.expect("setup: online switch refused after the reopen");
+        let status = reopened.session_status().expect("setup: status refused after the reopen");
+        let standing = (status.phase, status.identity.is_none());
+        eprintln!("V793 reopen (phase, no identity): {standing:?}");
+        // The accepted body is dropped unread, so no secret or identity reaches the output.
+        let signed_in = match tokio::time::timeout(Duration::from_secs(2), reopened.session_call("signIn".into(), json!({"value":"account"}).to_string())).await {
+            Err(_) => Err("unanswered".into()),
+            Ok(Ok(_)) => Ok(reopened.session_status().expect("setup: status refused behind the sign-in").phase),
+            Ok(Err(DbError::Session { code, .. })) => Err(format!("{code:?}")),
+            Ok(Err(_)) => Err("another error".into()),
+        };
+        eprintln!("V793 sign-in on the reopen: {signed_in:?}");
+        reopened.close_database().await.expect("setup: the reopened database did not close");
+
+        assert_eq!(*http.faults.lock().unwrap(), Vec::<Value>::new(), "setup: the peer received an unexpected request");
+        assert!(!cut.dropped, "the journal dropped evidence; {:?}", cut.entries);
+        assert!(!cut.entries.iter().any(|entry| matches!(entry, Entry::Closed(_, 4401))), "the client closed with 4401 and the peer echoes it as a native 4401, so the `closing` is not the only revocation input; {:?}", cut.entries);
+        let reopened_socket = replaced || cut.entries.contains(&Entry::Opened(1));
+        // With no report accepted, `closes_end` holds the first item of that reader, which must then be the end.
+        let expected_report = report.as_ref().map(|_| (Some(4401), Some("REVOKED".to_owned()), CableCloseInitiator::Server, true));
+        let ended = Ok(Some(ReadValue::Ended { cause: EndCause::SessionEnded }));
+        let seen = Revoked { report, closes_end, reader, reopened_socket, credential, reopened: standing, signed_in };
+        let expected = Revoked { report: expected_report, closes_end: ended.clone(), reader: ended, reopened_socket: false, credential: false, reopened: (SessionStanding::None, true), signed_in: Ok(SessionStanding::Active) };
+        assert_eq!(seen, expected, "behind an authenticated closing with 4401; {:?}", cut.entries);
     })
     .await;
 }
