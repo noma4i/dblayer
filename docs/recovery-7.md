@@ -54,6 +54,16 @@ If reset fails to persist, keep the account unavailable. Resolve the reset resul
 
 The crash guarantee for interrupted authentication answers remains open. Do not assume that receiving an answer makes an application effect durable.
 
+### Following a foreground check
+
+The Rust design distinguishes a signal receipt from a verification result. The development build does not expose this observation yet. A key read alone cannot tell you when the database applied its result.
+
+Subscribe before the transition. A duplicate foreground notification returns `Ignored` without a number. A routed notification supplies a number for each slot. An immediate skip ends the wait. Otherwise match the number, slot and database generation against a snapshot.
+
+A check can cover several signals. For example, signals 1 and 2 arrive before the key read starts. Signal 3 arrives during the read. If a saved account has no key, the result reports `Missing` for 1 and 2 and `Skipped` for 3. If the read fails temporarily, the next check can start for 3. Its `Checking` snapshot still carries the result for 1 and 2.
+
+A reset can supersede an unfinished check. If the latest snapshot has already replaced the result for your number, report a lost observation. Never infer success from a later check or from closing the database.
+
 ## Opening an existing file
 
 When migrating from 6.x, remove matches on `RecreateReason.UnreadableFile` and handle a storage failure at open. Regenerate both clients from the same revision.
