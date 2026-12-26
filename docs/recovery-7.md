@@ -108,6 +108,8 @@ A failed wait ends that wait. It cannot prove that the server rejected the write
 Keep the original database and credentials available for recovery.
 
 The diagnostic exposed another risk. The transport received a further hash attempt after 40 lost attempts without a recovery command.
+In a separate host check, connectivity dropped during attempt 40. The restored queue still showed 40 attempts.
+Returning online sent the same create again. The queue count alone cannot establish how many requests reached the transport.
 The 7.0 design requires the disputed request to stop at that limit. Reopening grants no extra attempts.
 Explicit recovery resumes the same request with a new bounded allowance.
 
