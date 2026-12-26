@@ -11,8 +11,13 @@ The Rust host checks reset a signed account with session ports installed.
 A create on a device model returned `NoSession` at the current epoch. The same refusal was correct for the account model.
 
 A separate check read a device row before reset. The lookup returned `NoSession` after reset and again after reopening before login.
-After login the lookup succeeded but returned no row. These results do not identify when the row became unavailable.
-Keep a separate copy of device data while testing reset.
+After login the lookup succeeded but returned no row.
+
+**Use disposable databases for reset tests.** A separate Rust host diagnostic counted two synthetic rows by ID, one device row and one account row.
+Each observation used a fresh read-only SQLite connection and a single statement.
+Before reset, both counts were one. Immediately after reset succeeded, both counts were zero.
+The second observation preceded close, reopen and any new sign-in.
+This check covered two local rows in one process. It did not check attachments or recovery after a crash.
 
 ### Local ownership changes
 
