@@ -30,7 +30,15 @@ Without session ports the database withholds the saved identity at open and afte
 
 A configured store that returns no entry takes a different path. The 6.x rule clears local account data. The 7.0 design requires restricted reads to return `NoSession` while device rows stay readable. Recovery must preserve the original session, rows and pending work.
 
-**The empty-store case remains unsafe in this build.** In a disposable database the device read failed. Restoring the original store left the session inactive and the original credential missing. Do not test this transition on an installed database.
+**The empty-store case remains unsafe in this build.** Do not test this transition on an installed database. In a disposable database the device read failed. The original credential still matched after closing the database with the empty store. Reopening with the original store left the session inactive and the credential no longer matched.
+
+Each open through close recorded 1 write call to the supplied store. The counter combines `set` and `clear`. It cannot identify which operation ran. Neither open needs a credential write to read an unchanged, confirmed account.
+
+### First sign-in and recovery
+
+In the 7.0 design, a configured sign-in slot needs a verification port even on a new installation. Without one, reopen with the port. A successful empty read permits first sign-in only when no saved login or outstanding work reserves the slot. The same rule applies after a temporary read error.
+
+An unexpected entry produces `Mismatch`. Keep the entry intact. For a saved login, restore the original credential or explicitly reset that account. Without a live reservation, reopen with a separate, exclusively bound empty entry. After a committed reset, unfinished cleanup of the old entry does not block that new binding.
 
 ### When the original key becomes readable
 
