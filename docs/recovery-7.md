@@ -53,6 +53,11 @@ Two builds with identical table definitions can encode values differently. Keep 
 Include a pending write, an interrupted upload, local edits and a referenced file where supported.
 Use disposable accounts and data created through the released application.
 
+Include both a clean install and an install that passed through earlier releases.
+For example, 6.61.0 can write zero when it imports a pending request from 6.60.0.
+That zero does not prove that the request never changed sequence.
+Keep a separate record of requests observed by the test server. Never supply that record to the converter.
+
 Stop other writers, including extensions and background jobs, before conversion. Keep the source database, its journals and attachment directory together.
 If validation fails, preserve the source. After activation, open only the new location. Running the previous app against the converted database can lose new edits.
 
@@ -64,6 +69,8 @@ The 7.0 design distinguishes two cases when the app cannot verify a saved creden
 | Conversion is complete and the verification port is absent on reopen | The retained slot reports `Missing` and requires reopening. Restricted reads return `NoSession`. Independent device data stays available. |
 
 These upgrade checks remain open. Do not erase the original credential or create a replacement to retry conversion.
+In a host check, opening a copy from 6.60.0 changed the database and its journal files.
+One pending create remained visible. Its queue count alone cannot prove that the original request survived.
 
 ## Separate acceptance from confirmation
 
