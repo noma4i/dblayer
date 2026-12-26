@@ -3484,3 +3484,92 @@ async fn subscription_send_without_progress_for_ten_seconds_retires_its_socket()
     let failed = slow_claims.into_iter().chain(stalled_claims).filter_map(|(held, claim)| (!held).then_some(claim)).collect::<Vec<_>>();
     assert_eq!(failed, Vec::<&str>::new(), "slow: {slow_evidence}\nstalled: {stalled_evidence}");
 }
+
+/// Awaits a call that may need a drain on the test clock, from a moment that no public reading names: up to `steps` real
+/// waits of 500 ms, each unanswered one followed by a 2 s step of the clock. None: still unanswered after the last step.
+async fn driven<T>(clock: &TestClock, steps: usize, call: impl std::future::Future<Output = T>) -> Option<T> {
+    let mut call = std::pin::pin!(call);
+    for _ in 0..steps {
+        if let Ok(value) = tokio::time::timeout(Duration::from_millis(500), call.as_mut()).await { return Some(value); }
+        clock.advance(2_000);
+    }
+    tokio::time::timeout(Duration::from_millis(500), call).await.ok()
+}
+
+/// V785: a signed session is reset while the native send of a subscribe is pending, and the peer of that socket stays
+/// silent. The database is then closed. A close that returns success leaves no platform work of the old socket
+/// outstanding: its pending send has ended and it was cancelled. All clock steps stay below the 10 s attempt deadline of
+/// V782.
+///
+/// Evidence is kept at four cuts: before the second login, with the successor delivering, at the return of the close and
+/// after a further wait of at most 1 s for the end of the send, which returns at once when the journal already holds it.
+/// Only the last two are judged, and only after a successful close without lost evidence. The cancel is required at the
+/// return of the close, and a second one is refused only up to the last cut. The first two cuts show that the client went
+/// on behind the reset.
+///
+/// Limits: no run without the pending send, so no failure here names it as the cause. Not judged: when before the return
+/// of the close the old socket ends, its order against the successor, a close call or close code on it, and whether the
+/// reset needs the clock.
+#[tokio::test(flavor = "multi_thread")]
+async fn database_close_after_a_session_reset_with_a_pending_subscribe_send_leaves_no_work_on_its_socket() {
+    let keys = Peer::new();
+    within(async {
+        let PendingSubscribe { stand, clock, events: _events, release: _release, from, target: _ } = pending_subscribe(keys).await;
+        let CableStand { http, cable, database, tags, tags_reader, control_socket, control: _, directory: _directory } = stand;
+        let cancels = |entry: &Entry| *entry == Entry::Cancelled(control_socket);
+        let send_ends = |entry: &Entry| matches!(entry, Entry::Abandoned(on) | Entry::Refused(on) if *on == control_socket);
+        let ended_socket = |entry: &Entry| cancels(entry) || send_ends(entry) || matches!(entry, Entry::Closed(on, _) if *on == control_socket);
+        let seen = || { let journal = cable.journal(); format!("lost evidence {}; journal {:?}", journal.dropped, journal.entries) };
+        let before_reset = cable.journal();
+        assert!(!before_reset.entries.iter().any(ended_socket), "setup: the socket ended before the reset: {}", seen());
+        let old = database.session_epoch();
+
+        let reset = driven(&clock, 2, database.session_reset()).await;
+        assert!(matches!(reset, Some(Ok(()))), "setup: the reset gave {reset:?}; {}", seen());
+        let old_reader = bounded("old reader end", tags.pull(tags_reader)).await;
+        assert_eq!(old_reader, Ok(Some(ReadValue::Ended { cause: EndCause::SessionEnded })), "setup: the older reader did not end; {}", seen());
+
+        // A drain that was armed by the end of the epoch gets its 2 s on this clock.
+        feed_settled(&database).await;
+        clock.advance(2_000);
+        feed_settled(&database).await;
+        let _ = appears(&cable, from, send_ends).await;
+        let pre_login = cable.journal();
+
+        let login = tokio::time::timeout(Duration::from_secs(1), database.session_call("signIn".into(), json!({"value":"account"}).to_string())).await;
+        assert!(matches!(login, Ok(Ok(_))), "setup: the second login failed; {}", seen());
+        assert_ne!(database.session_epoch(), old, "setup: the epoch did not change");
+        let successor_from = cable.journal().entries.len();
+        let fresh = database.subscribe_values(database.session_epoch(), ReadRequest::Events { model: "Tag".into() });
+        let claim = tokio::time::timeout(Duration::from_secs(1), fresh.claim_reader()).await;
+        let Ok(ReadClaim::Claimed { reader: fresh_reader }) = claim else { panic!("setup: the successor claim gave {claim:?}; {}", seen()) };
+        let ready = bounded("successor registration", fresh.pull(fresh_reader)).await;
+        assert!(matches!(ready, Ok(Some(ReadValue::Ready))), "setup: the successor reader is not ready: {ready:?}; {}", seen());
+        let subscribed = cable.sent_after(successor_from, |frame| subscribes(frame, TAG_EVENTS)).await;
+        let Some((successor, control)) = subscribed else { panic!("setup: no subscribe of the successor; {}", seen()) };
+        assert_ne!(successor, control_socket, "setup: the successor subscribed on the socket of the ended session; {}", seen());
+        cable.push(successor, json!({"t":"next","id":control["id"],"result":{"data":{"tagChanged":{"__typename":"Tag","id":"t1"}}}}));
+        let delivery = bounded("successor delivery", fresh.pull(fresh_reader)).await;
+        assert!(matches!(&delivery, Ok(Some(ReadValue::Event { id, .. })) if id == "t1"), "setup: the successor delivery gave {delivery:?}; {}", seen());
+        let with_successor = cable.journal();
+
+        let closed = driven(&clock, 1, database.close_database()).await;
+        let at_return = cable.journal();
+        // For the evidence of a failure: whether the send ends behind the return.
+        let _ = appears(&cable, from, send_ends).await;
+        let later = cable.journal();
+
+        let evidence = format!("before the second login {:?}; with the successor {:?}; at the return of the close {:?}; after the bounded wait behind it {:?}",pre_login.entries, with_successor.entries, at_return.entries, later.entries);
+        assert!(!later.dropped, "lost evidence, no omission is judged: {evidence}");
+        assert!(http.faults.lock().unwrap().is_empty(), "setup: the peer received an unexpected request: {evidence}");
+        assert!(matches!(closed, Some(Ok(()))), "no successful close ({closed:?}), so outstanding work is not judged: {evidence}");
+
+        let claims = [
+            (at_return.entries.iter().any(send_ends), "the close succeeded with the pending send of the old socket outstanding"),
+            (at_return.entries.iter().any(cancels), "the close succeeded without a cancel of the old socket"),
+            (later.entries.iter().filter(|entry| cancels(entry)).count() <= 1, "the old socket was cancelled more than once up to the last cut"),
+        ];
+        let failed = claims.into_iter().filter_map(|(held, claim)| (!held).then_some(claim)).collect::<Vec<_>>();
+        assert_eq!(failed, Vec::<&str>::new(), "{evidence}");
+    }).await;
+}
