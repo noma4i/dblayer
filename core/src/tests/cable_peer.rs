@@ -1,4 +1,4 @@
-//! Server side of the protected cable for the signed peer. It acknowledges each subscription and journals what each socket did.
+//! Server side of the protected cable for the signed peer. It acknowledges each subscription unless a test withholds one, and journals what each socket did.
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -156,7 +156,7 @@ impl CableSocket {
         self.queue(Wire::Frame(json!({"t":"ready","connectionId":"00000000-0000-4000-8000-000000000000","challengeDigest":digest})));
     }
 
-    /// Journals one client frame and acknowledges a subscription under the id the client chose.
+    /// Journals one client frame and acknowledges a subscription under the id the client chose, unless it is withheld.
     fn take(&self, token: &str) {
         let parts: Vec<&str> = token.split('.').collect();
         let key = *self.c2s.lock().unwrap();

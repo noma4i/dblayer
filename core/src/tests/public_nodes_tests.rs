@@ -2599,3 +2599,157 @@ async fn delayed_permanent_refusal_of_a_released_subscription_leaves_its_success
         assert_eq!([live, pending, retired], [expected_live, expected_pending, expected_retired], "(refusal of the confirmed attempt, of the awaiting successor, delayed refusal of the released attempt)");
     }).await;
 }
+
+/// One change that the client receives while its subscription has no confirmation. Then either that attempt is confirmed,
+/// or it is released and a fresh, confirmed attempt delivers its own change.
+async fn change_received_before_confirmation(keys: (Peer, String, String), release: bool) {
+    let mut model = shared_note_model();
+    let mut draft = FieldSpec::scalar("draft", ScalarKind::Str);
+    (draft.nullable, draft.optional, draft.merge) = (true, true, Some(crate::schema::MergeRule::Local));
+    model.fields.push(draft);
+    model.relations[0].updates = vec![serde_json::from_value(json!({"subscription":"NoteEvents"})).unwrap()];
+    let CableStand { http, cable, database, tags: _tags, tags_reader: _, control_socket, control, directory: _directory } = cable_stand(keys, model).await;
+    let stored = || { let database = database.clone(); async move {
+        database.read_row(database.session_epoch(), "Note".into(), "1".into()).await.expect("stored read refused").expect("Note 1 is not stored")
+    } };
+    let update = |id: &Value, text: &str, rank: i64| json!({"t":"next","id":id,"result":{"data":{"noteChanged":{"__typename":"Note","id":"1","text":text,"rank":rank}}}});
+    let row = |text: &str, rank: i64, draft: &str| drafted_note(text, rank, Cell::Text { value: draft.into() }).remove(0);
+    let (seed_exchanges, seed_handoffs) = (http.exchanges.lock().unwrap().len(), http.handoffs.lock().unwrap().len());
+
+    // The change log takes no channel lease. It starts before the client can receive any change.
+    let log = database.subscribe_values(database.session_epoch(), ReadRequest::Changes);
+    let ReadClaim::Claimed { reader: log_reader } = log.claim_reader().await else { panic!("setup: the changes claim was refused") };
+    let ready = bounded("changes registration", log.pull(log_reader)).await;
+    assert!(matches!(ready, Ok(Some(ReadValue::Ready))), "setup: the change log is not ready: {ready:?}");
+
+    // The first pull waits: nothing here depends on when a reader of an unconfirmed channel becomes ready.
+    let note_events = || { let database = database.clone(); async move {
+        let stream = database.subscribe_values(database.session_epoch(), ReadRequest::Events { model: "Note".into() });
+        let ReadClaim::Claimed { reader } = stream.claim_reader().await else { panic!("setup: the Note events claim was refused") };
+        (stream, reader)
+    } };
+    // A read cut: a local write of its own, then the stored row. A change the store took before that write shows in it.
+    let cut_at = |draft: &'static str| { let database = database.clone(); async move {
+        database.set_local(database.session_epoch(), "Note".into(), "1".into(), "draft".into(), json!(draft).to_string()).await.expect("local write refused");
+        database.read_row(database.session_epoch(), "Note".into(), "1".into()).await.expect("stored read refused").expect("Note 1 is not stored")
+    } };
+
+    cable.withhold_confirmation(NOTE_EVENTS);
+    let before_first = cable.journal().entries.len();
+    let (first, first_reader) = note_events().await;
+    let (socket, target) = cable.sent_after(before_first, |frame| subscribes(frame, NOTE_EVENTS)).await.expect("setup: no target subscribe");
+    assert_distinct_channel_ids(&control, &target);
+    assert_eq!(socket, control_socket, "setup: one socket for both channels");
+
+    cable.push(socket, update(&target["id"], "early", 8));
+    // The ping follows every frame queued before it. Its echo shows that the client received past them, and needs no commit.
+    cable.push(socket, json!({"t":"ping","ts":778}));
+    cable.sent_after(before_first, |frame| frame["t"] == "pong" && frame["ts"] == 778).await.expect("setup: no pong behind the early change");
+    // Each cut is judged after the close, so a failing run still shows between which cuts the change landed.
+    let mut holds = vec![("kept", cut_at("kept").await)];
+
+    let (stream, reader, live, wanted, renewed) = if release {
+        let before_cancel = cable.journal().entries.len();
+        tokio::time::timeout(Duration::from_secs(1), first.cancel()).await.expect("the cancellation was not acknowledged");
+        assert_eq!(held_channels(&database).await, 1, "setup: the target lease is not released");
+        cable.sent_after(before_cancel, |frame| frame["t"] == "unsubscribe" && frame["id"] == target["id"]).await.expect("setup: no unsubscribe of the target");
+        holds.push(("released", cut_at("released").await));
+        cable.withhold_confirmation(NOTE_EVENTS);
+        let before_new = cable.journal().entries.len();
+        let (new, new_reader) = note_events().await;
+        let (_, renewed) = cable.sent_after(before_new, |frame| subscribes(frame, NOTE_EVENTS)).await.expect("setup: no new target subscribe");
+        assert_eq!(held_channels(&database).await, 2, "setup: the new lease is not held");
+        cable.push(socket, json!({"t":"ping","ts":779}));
+        cable.sent_after(before_new, |frame| frame["t"] == "pong" && frame["ts"] == 779).await.expect("setup: no pong behind the new subscribe");
+        holds.push(("reacquired", cut_at("reacquired").await));
+        // Required before the confirmation: under the withdrawn id it would confirm the old attempt as well.
+        assert_ne!(renewed["id"], target["id"], "the new attempt repeats the id of the withdrawn unconfirmed one");
+        cable.push(socket, json!({"t":"subscribed","id":renewed["id"]}));
+        cable.push(socket, update(&renewed["id"], "current", 10));
+        (new, new_reader, renewed["id"].clone(), row("current", 10, "reacquired"), Some(renewed))
+    } else {
+        cable.push(socket, json!({"t":"subscribed","id":target["id"]}));
+        (first, first_reader, target["id"].clone(), row("early", 8, "kept"), None)
+    };
+
+    let ready = bounded("Note reader", stream.pull(reader)).await;
+    assert!(matches!(ready, Ok(Some(ReadValue::Ready))), "release {release}: the Note reader is not ready: {ready:?}; holds {holds:?}; journal {:?}", cable.journal().entries);
+    // Every event up to the wanted change, then up to a later marker change of the same stream, so a repeat or a late
+    // one between them is read. Position, area, kind, id, and the rows before and after.
+    type Seen = (u64, String, String, String, Option<Note>, Option<Note>);
+    let mut events: Vec<Seen> = Vec::new();
+    let marked = row("marker", 11, holds.last().map(|(draft, _)| *draft).unwrap());
+    let mut landings = Vec::new();
+    for goal in [&wanted, &marked] {
+        if *goal == marked { cable.push(socket, update(&live, "marker", 11)); }
+        while events.last().and_then(|event| event.5.as_ref()).is_none_or(|after| after.1[0] != goal.1[0]) {
+            match bounded("Note event", stream.pull(reader)).await {
+                Ok(Some(ReadValue::Event { position, area, kind, id, before, after })) => events.push((position, area, kind, id, before.map(|row| (row.id, row.cells)), after.map(|row| (row.id, row.cells)))),
+                other => panic!("release {release}: no event of {goal:?}: got {other:?} after {events:?}; holds {holds:?}; journal {:?}", cable.journal().entries),
+            }
+        }
+        landings.push(stored().await);
+    }
+    // A new control row, pushed after the marker change was seen, ends the observed part of the change log.
+    cable.push(control_socket, json!({"t":"next","id":control["id"],"result":{"data":{"tagChanged":{"__typename":"Tag","id":"end"}}}}));
+    let marker = ("Tag".to_string(), "end".to_string());
+    let mut commits: Vec<(i64, Vec<(String, String)>)> = Vec::new();
+    while !commits.iter().any(|(_, rows)| rows.contains(&marker)) {
+        match bounded("change up to the marker", log.pull(log_reader)).await {
+            Ok(Some(ReadValue::Changes { revision, rows })) => commits.push((revision, rows.into_iter().map(|row| (row.model, row.id)).collect())),
+            other => panic!("release {release}: no marker in the change log: got {other:?} after {commits:?}; events {events:?}; holds {holds:?}; journal {:?}", cable.journal().entries),
+        }
+    }
+    let cut = cable.journal(); // Before the close, which withdraws on its own.
+    database.close_database().await.unwrap();
+
+    // Read after the close, so a later request cannot escape.
+    let later_exchanges = http.exchanges.lock().unwrap().split_off(seed_exchanges);
+    let later_handoffs = http.handoffs.lock().unwrap().split_off(seed_handoffs);
+    let evidence = format!("release {release}; events {events:?}; commits {commits:?}; holds {holds:?}; landings {landings:?}; exchanges {later_exchanges:?}; handoffs {later_handoffs:?}; journal {:?}", cut.entries);
+
+    assert_eq!(*http.faults.lock().unwrap(), Vec::<Value>::new(), "setup: the peer received an unexpected request; {evidence}");
+    assert!(!cut.dropped, "the journal dropped evidence; {evidence}");
+    for (draft, held) in &holds {
+        assert_eq!((held.id.clone(), held.cells.clone()), row("1-7", 7, draft), "the change is stored at the cut {draft}; {evidence}");
+    }
+    // The marker row is the last commit. Every commit before it is of Note 1 alone: the local writes of the cuts, the
+    // wanted change and the marker change.
+    let Some(((_, last), before_marker)) = commits.split_last() else { panic!("no commit; {evidence}") };
+    assert_eq!(*last, [marker], "the marker commit; {evidence}");
+    let note = vec![("Note".to_string(), "1".to_string())];
+    let written = holds.iter().map(|(_, held)| held).chain(&landings).map(|stored| (stored.revision, note.clone())).collect::<Vec<_>>();
+    assert_eq!(before_marker, written, "the commits up to the marker; {evidence}");
+    let landed = landings.iter().map(|stored| (stored.id.clone(), stored.cells.clone())).collect::<Vec<_>>();
+    assert_eq!(landed, [wanted.clone(), marked.clone()], "the stored values; {evidence}");
+    // A local write makes no event. The two changes follow each other on the stream, with nothing between them.
+    let before_wanted = row("1-7", 7, holds.last().map(|(draft, _)| *draft).unwrap());
+    let delivered = events.iter().map(|event| (event.1.as_str(), event.2.as_str(), event.3.as_str(), event.4.clone(), event.5.clone())).collect::<Vec<_>>();
+    assert_eq!(delivered, [("", "", "1", Some(before_wanted), Some(wanted.clone())), ("", "", "1", Some(wanted), Some(marked))], "the events of the Note reader; {evidence}");
+    assert_eq!(events[1].0, events[0].0 + 1, "the positions of the two events; {evidence}");
+    assert_eq!((later_exchanges, later_handoffs), (Vec::<Exchange>::new(), Vec::<&str>::new()), "a request left after the seed; {evidence}");
+    let lifecycle = cut.entries.iter().filter(|entry| !matches!(entry, Entry::Sent(..))).collect::<Vec<_>>();
+    assert_eq!(lifecycle, [&Entry::Opened(0)], "one socket, open up to the cut; {evidence}");
+    // Every client frame of the observed part: its socket, type and channel.
+    let frames = cut.entries.iter().filter_map(|entry| match entry { Entry::Sent(socket, frame) => Some((*socket, frame["t"].as_str().unwrap_or_default().to_owned(), frame["id"].clone())), _ => None }).collect::<Vec<_>>();
+    let sent = |kind: &str, id: &Value| (control_socket, kind.to_owned(), id.clone());
+    let mut expected = vec![sent("subscribe", &control["id"]), sent("subscribe", &target["id"]), sent("pong", &Value::Null)];
+    if let Some(renewed) = &renewed {
+        assert_distinct_channel_ids(&control, renewed);
+        expected.extend([sent("unsubscribe", &target["id"]), sent("subscribe", &renewed["id"]), sent("pong", &Value::Null)]);
+    }
+    assert_eq!(frames, expected, "the client frames up to the cut; {evidence}");
+}
+
+/// V778: a change received before its subscription is confirmed is not stored at the read cuts. Confirmation of that
+/// attempt stores it. After release it is not stored at the cuts before and behind a fresh attempt, and the confirmation
+/// of that attempt does not store it either. Each cut reads the store at one instant: a change absent at a cut and present
+/// later landed after that read, and the cuts do not tell what made it land then. Nothing is claimed about the instants
+/// between cuts, about events queued for a reader before a confirmation, or past the marker change.
+#[tokio::test(flavor = "multi_thread")]
+async fn change_received_before_confirmation_is_published_by_it_and_discarded_by_release() {
+    for release in [false, true] {
+        let keys = Peer::new();
+        within(change_received_before_confirmation(keys, release)).await;
+    }
+}
