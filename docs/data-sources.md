@@ -129,7 +129,14 @@ end
 
 Supply the schema and selected document for this source. The query must select the identity and required fields. Public reads can use anonymous HTTPS. Protected messages require explicit configuration. A failed protected exchange never switches to plain requests.
 
-If one login can act for different people, use a subject partition. Switching the subject retires previous observations. A late reply cannot update the new subject even when both records use the same ID.
+**Delegated profiles are unavailable in this development build.** The public API has no way to verify, select or withdraw a subject under an active account.
+Do not use `partition: :subject` to isolate profiles. Declaring a partition does not establish permission.
+
+In two Rust host checks, an account signed in without selecting a profile. A direct subject lookup returned a successful miss.
+A local subject create returned a receipt with an optimistic row. Neither call returned the required `NoSession`.
+The create check did not verify whether the row persisted.
+
+The 7.0 design retires previous observations on each subject change. A late reply cannot update the new subject even when both records use the same ID.
 
 ## Choose write semantics before the HTTP method
 

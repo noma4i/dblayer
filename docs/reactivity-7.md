@@ -199,6 +199,8 @@ Signing in again with the same account requires a new subscription.
 Switching delegated subjects also ends readers tied to the previous subject, even if you switch back.
 A device-only list survives account changes. Resetting its own source ends it with `Closed`.
 
+The development API cannot yet [switch delegated profiles](data-sources.md). Signing out and back in changes the account session and cannot verify this behavior.
+
 **Development build warning.** In Rust host checks, a signed-out subscription returned an empty snapshot with or without session ports.
 After reopening a populated file without verification ports, the first snapshot contained the saved account row.
 Reopening with the original ports restored the same account, row ID, revision and values.
