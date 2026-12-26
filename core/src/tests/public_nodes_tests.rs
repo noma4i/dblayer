@@ -3908,3 +3908,101 @@ async fn authenticated_rate_limit_closing_holds_the_next_socket_after_admitted_d
     })
     .await;
 }
+
+/// The first observation at which the journal showed the replacement socket. The names are cuts of the test clock, not
+/// timer sources.
+#[derive(Debug, PartialEq)]
+enum Drained { WithoutDemand, OnRenewedDemand, ByDrainDeadline, BeforePause, AtPause, NotByPause }
+
+/// V794: the last reader leaves, then the peer's authenticated `closing` with 4429 and `RATE_LIMITED` is delivered. A new
+/// reader claims 1 s of test clock behind the report. The replacement socket is expected first at 5000 ms behind the
+/// report, then it subscribes and delivers.
+///
+/// Order: the peer holds its delivery before the release. Behind the hold are the `closing`, a marker and then its
+/// acknowledgement of the client's close, in this order. The release follows the journaled close call of the client. The
+/// test clock stands until the report. The first report of the close is the first item of the close reader.
+///
+/// Demand: before the release the journal shows the `unsubscribe` of the first subscription and the close call of the
+/// client. This is wire withdrawal only. It does not show that the client keeps no interest in `Tag` internally. The order
+/// of the two entries is not asserted.
+///
+/// The public channel count is 1 before the release and 1 behind the delivery on the replacement. It counts channels, not
+/// readers.
+///
+/// Limits: the timing is observed only. No claim that a drain is still running at the renewed demand, of the timer that
+/// opens the socket or of its expiry in real time. Each cut is observed for at most 1 s of real time, so an opening can
+/// count at a later cut. A real timer or a constant pause can pass. `NotByPause` does not tell a late socket from none.
+///
+/// Not covered: a `closing` behind the acknowledgement or behind the drain deadline, a second report or retry, a close
+/// reader claimed later, an epoch end or database close during the drain, a stale or misordered frame, a real network.
+#[tokio::test(flavor = "multi_thread")]
+async fn authenticated_rate_limit_closing_during_last_reader_drain_holds_the_next_socket() {
+    let keys = Peer::new();
+    within(async {
+        let clock = TestClock::new(1_000);
+        let CableStand { http, cable, database, mut tags, tags_reader: _, control_socket, control, directory: _directory } = cable_stand_on(keys, shared_note_model(), clock.clone()).await;
+        let closes = database.subscribe_values(database.session_epoch(), ReadRequest::CableCloses);
+        let ReadClaim::Claimed { reader: closes_reader } = closes.claim_reader().await else { panic!("setup: the closes claim was refused") };
+        let ready = bounded("closes registration", closes.pull(closes_reader)).await;
+        assert!(matches!(ready, Ok(Some(ReadValue::Ready))), "setup: the closes reader is not ready: {ready:?}");
+        assert_eq!((control_socket, held_channels(&database).await), (0, 1), "setup: one channel on the first socket");
+        ping_round_trip(&cable, 0, 1).await;
+
+        let from = cable.journal().entries.len();
+        let opened = |entry: &Entry| *entry == Entry::Opened(1);
+        let withdrawn = |entry: &Entry| matches!(entry, Entry::Sent(0, frame) if frame["t"] == "unsubscribe" && frame["id"] == control["id"]);
+        let release = cable.hold(0);
+        cable.push(0, json!({"t":"closing","code":4429,"reason":"RATE_LIMITED"}));
+        let closing_delivered = cable.delivered(0);
+        tokio::time::timeout(Duration::from_secs(1), tags.cancel()).await.expect("setup: the cancellation was not acknowledged");
+        assert!(appears(&cable, from, |entry| *entry == Entry::Closed(0, 1000)).await, "setup: the last release did not close the socket; journal {:?}", cable.journal().entries);
+        let retired = cable.journal().entries;
+        assert!(retired.iter().any(withdrawn), "setup: the last release did not withdraw the subscription; {retired:?}");
+        assert!(!retired.contains(&Entry::Cancelled(0)), "setup: the drain ended before the closing; {retired:?}");
+        release.send(()).expect("setup: the peer gave up its hold");
+        tokio::time::timeout(Duration::from_secs(1), closing_delivered).await.expect("setup: the closing was not delivered").expect("setup: the delivery ended before the closing");
+
+        let report = bounded("cable close", closes.pull(closes_reader)).await;
+        let Ok(Some(ReadValue::CableClose { event, .. })) = &report else { panic!("setup: no report of the closing: {report:?}; journal {:?}", cable.journal().entries) };
+        // Printed at once, so that a later failure keeps this observation.
+        eprintln!("V794 first report: {report:?}; journal {:?}", cable.journal().entries);
+        feed_settled(&database).await;
+
+        let mut tags_reader = None;
+        let replaced = 'observed: {
+            // 1 s of test clock behind the report with no reader, then renewed demand.
+            clock.advance(1_000);
+            feed_settled(&database).await;
+            if appears(&cable, from, opened).await { break 'observed Drained::WithoutDemand; }
+            tags = database.subscribe_values(database.session_epoch(), ReadRequest::Events { model: "Tag".into() });
+            let ReadClaim::Claimed { reader } = tags.claim_reader().await else { panic!("setup: the successor claim was refused") };
+            // The new reader is not pulled here. Its first pull is behind the replacement.
+            tags_reader = Some(reader);
+            feed_settled(&database).await;
+            if appears(&cable, from, opened).await { break 'observed Drained::OnRenewedDemand; }
+            clock.advance(1_000);
+            feed_settled(&database).await;
+            if appears(&cable, from, opened).await { break 'observed Drained::ByDrainDeadline; }
+            clock.advance(2_999);
+            feed_settled(&database).await;
+            if appears(&cable, from, opened).await { break 'observed Drained::BeforePause; }
+            clock.advance(1);
+            if appears(&cable, from, opened).await { Drained::AtPause } else { Drained::NotByPause }
+        };
+        eprintln!("V794 {replaced:?}; journal {:?}", cable.journal().entries);
+        // Without a new reader or a replacement there is nothing to deliver to.
+        if let (Some(reader), true) = (tags_reader, replaced != Drained::NotByPause) {
+            delivers_on_replacement(&cable, &tags, reader, from, "limit during a drain").await;
+            assert_eq!(held_channels(&database).await, 1, "the new reader does not hold the channel on the replacement; {:?}", cable.journal().entries);
+        }
+        let cut = cable.journal(); // Before the close of the database, which ends the socket on its own.
+        database.close_database().await.unwrap();
+
+        assert_eq!(*http.faults.lock().unwrap(), Vec::<Value>::new(), "setup: the peer received an unexpected request");
+        assert!(!cut.dropped, "the journal dropped evidence; {:?}", cut.entries);
+        let sockets = cut.entries.iter().filter(|entry| matches!(entry, Entry::Opened(_))).count();
+        assert_eq!(sockets, if replaced == Drained::NotByPause { 1 } else { 2 }, "one replacement at most; {:?}", cut.entries);
+        assert_eq!((event.initiator == CableCloseInitiator::Server && event.failure.is_none(), event.code, event.reason.as_deref(), replaced), (true, Some(4429), Some("RATE_LIMITED"), Drained::AtPause), "(server report, reported code, reported reason, next socket) of a limit during a drain; {:?}", cut.entries);
+    })
+    .await;
+}
