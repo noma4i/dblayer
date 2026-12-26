@@ -1,5 +1,6 @@
 //! Server side of the protected cable for the signed peer. It acknowledges each subscription unless a test withholds one, and journals what each socket did.
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -8,7 +9,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use hkdf::Hkdf;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch, Notify};
 use x25519_dalek::{PublicKey, StaticSecret};
 
 use super::signed_nodes_peer::SignedPeer;
@@ -26,9 +27,22 @@ const DELIVERY_LIFETIME: Duration = Duration::from_secs(8);
 
 fn decoded(text: &str) -> Vec<u8> { URL_SAFE_NO_PAD.decode(text).unwrap() }
 
-/// One act of a socket, named by the order of its open. `Sent` holds the decrypted client frame, `Closed` the code of the client.
+/// One act of a socket, named by the order of its open. `Sent` holds the decrypted client frame, `Closed` the code of the
+/// client. `Held` is a frame whose native send a test keeps pending. Without a release that send ends in one of two ways:
+/// `Abandoned`, the client dropped it, or `Refused`, it returned false after `cancel`.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) enum Entry { Opened(usize), Sent(usize, Value), Closed(usize, u16), Cancelled(usize) }
+pub(super) enum Entry { Opened(usize), Sent(usize, Value), Held(usize, Value), Abandoned(usize), Refused(usize), Closed(usize, u16), Cancelled(usize) }
+
+/// The subscribe whose native send a test keeps pending, by its document, and the release of that send.
+type HeldSend = Arc<Mutex<Option<(String, oneshot::Receiver<()>)>>>;
+
+/// Lives as long as a held send: a drop before the return is the client giving that send up.
+struct Pending { journal: Arc<watch::Sender<Journal>>, ordinal: usize, returned: bool }
+
+impl Drop for Pending {
+    fn drop(&mut self) { if !self.returned { record(&self.journal, Entry::Abandoned(self.ordinal)); } }
+}
+
 
 /// The acts in their order. `dropped`: a bound was reached, so the journal is no full evidence.
 #[derive(Clone, Default)]
@@ -94,11 +108,21 @@ async fn deliver(mut wire: mpsc::Receiver<Wire>, events: Arc<dyn CableEvents>, j
 
 /// The signed peer with a cable that reaches the established state.
 #[derive(Clone)]
-pub(super) struct CableTransport { http: Arc<SignedPeer>, pin: String, journal: Arc<watch::Sender<Journal>>, wires: Arc<Mutex<Vec<mpsc::Sender<Wire>>>>, withheld: Arc<Mutex<Option<String>>>, unconfirmed: Arc<Mutex<Option<Value>>>, runtime: tokio::runtime::Handle }
+pub(super) struct CableTransport { http: Arc<SignedPeer>, pin: String, journal: Arc<watch::Sender<Journal>>, wires: Arc<Mutex<Vec<mpsc::Sender<Wire>>>>, withheld: Arc<Mutex<Option<String>>>, unconfirmed: Arc<Mutex<Option<Value>>>, held: HeldSend, runtime: tokio::runtime::Handle }
 
 impl CableTransport {
     pub(super) fn new(http: Arc<SignedPeer>, pin: String) -> Self {
-        Self { http, pin, journal: Arc::new(watch::Sender::new(Journal::default())), wires: Default::default(), withheld: Default::default(), unconfirmed: Default::default(), runtime: tokio::runtime::Handle::current() }
+        Self { http, pin, journal: Arc::new(watch::Sender::new(Journal::default())), wires: Default::default(), withheld: Default::default(), unconfirmed: Default::default(), held: Default::default(), runtime: tokio::runtime::Handle::current() }
+    }
+
+    /// Keeps the native send of the next subscribe of this document pending until the returned sender is used or the
+    /// socket is cancelled. Premise of the stand: a socket whose send did not return through a release stays blocked and
+    /// answers `close` with no terminal, whether or not the client still holds that send.
+    #[must_use]
+    pub(super) fn hold_send(&self, document: &str) -> oneshot::Sender<()> {
+        let (release, released) = oneshot::channel();
+        *self.held.lock().unwrap() = Some((document.to_owned(), released));
+        release
     }
 
     /// Leaves the next subscribe of this document without its `subscribed`. The test answers it, if at all, with `push`.
@@ -150,7 +174,7 @@ impl CableTransport {
     }
 }
 
-struct CableSocket { http: Arc<SignedPeer>, journal: Arc<watch::Sender<Journal>>, ordinal: usize, wire: mpsc::Sender<Wire>, withheld: Arc<Mutex<Option<String>>>, unconfirmed: Arc<Mutex<Option<Value>>>, c2s: Mutex<[u8; 32]> }
+struct CableSocket { http: Arc<SignedPeer>, journal: Arc<watch::Sender<Journal>>, ordinal: usize, wire: mpsc::Sender<Wire>, withheld: Arc<Mutex<Option<String>>>, unconfirmed: Arc<Mutex<Option<Value>>>, held: HeldSend, silent: AtomicBool, cancelled: Notify, c2s: Mutex<[u8; 32]> }
 
 impl CableSocket {
     fn queue(&self, item: Wire) { queue(&self.journal, &self.wire, item); }
@@ -175,13 +199,45 @@ impl CableSocket {
         self.queue(Wire::Frame(json!({"t":"ready","connectionId":"00000000-0000-4000-8000-000000000000","challengeDigest":digest})));
     }
 
-    /// Journals one client frame and acknowledges a subscription under the id the client chose, unless it is withheld.
-    fn take(&self, token: &str) {
+    fn unsealed(&self, token: &str) -> Value {
         let parts: Vec<&str> = token.split('.').collect();
         let key = *self.c2s.lock().unwrap();
         let sealed = [decoded(parts[3]), decoded(parts[4])].concat();
         let plain = Aes256Gcm::new_from_slice(&key).unwrap().decrypt(Nonce::from_slice(&decoded(parts[2])), Payload { msg: &sealed, aad: parts[0].as_bytes() }).unwrap();
-        let frame: Value = serde_json::from_slice(&plain).unwrap();
+        serde_json::from_slice(&plain).unwrap()
+    }
+
+    /// Takes one client frame and gives the result of its send. A held subscribe reaches the server only when the test
+    /// releases its send; a cancel ends it with false.
+    async fn take(&self, token: &str) -> bool {
+        let frame = self.unsealed(token);
+        let held = self.held.lock().unwrap().take_if(|(document, _)| frame["t"] == "subscribe" && frame["query"] == document.as_str());
+        if let Some((_, released)) = held {
+            self.silent.store(true, Ordering::SeqCst);
+            record(&self.journal, Entry::Held(self.ordinal, frame.clone()));
+            let mut pending = Pending { journal: self.journal.clone(), ordinal: self.ordinal, returned: false };
+            let released = tokio::select! {
+                released = released => released,
+                () = self.cancelled.notified() => {
+                    pending.returned = true;
+                    record(&self.journal, Entry::Refused(self.ordinal));
+                    return false;
+                }
+            };
+            // A dropped sender is no release: the order its holder wanted is lost.
+            if released.is_err() {
+                self.journal.send_modify(|journal| journal.dropped = true);
+                std::future::pending::<()>().await;
+            }
+            pending.returned = true;
+            self.silent.store(false, Ordering::SeqCst);
+        }
+        self.accept(frame);
+        true
+    }
+
+    /// Journals one client frame and acknowledges a subscription under the id the client chose, unless it is withheld.
+    fn accept(&self, frame: Value) {
         // Queued before the journal shows the subscribe: whoever saw it pushes behind the acknowledgement.
         if frame["t"] == "subscribe" {
             if self.withheld.lock().unwrap().take_if(|document| frame["query"] == document.as_str()).is_some() {
@@ -203,18 +259,21 @@ impl PlatformSocket for CableSocket {
             return true;
         }
         let data: Value = serde_json::from_str(command["data"].as_str().unwrap()).unwrap();
-        if data["action"] == "frame" { self.take(data["frame"].as_str().unwrap()) } else { self.ready(data["hello"].as_str().unwrap()) }
+        if data["action"] == "frame" { return self.take(data["frame"].as_str().unwrap()).await; }
+        self.ready(data["hello"].as_str().unwrap());
         true
     }
 
     fn close(&self, code: u16, _: String) {
         record(&self.journal, Entry::Closed(self.ordinal, code));
-        self.queue(Wire::Ended(code)); // The native terminal, so a close needs no drain timer.
+        // The native terminal, so a close needs no drain timer. None on a blocked socket: its close cannot go out.
+        if !self.silent.load(Ordering::SeqCst) { self.queue(Wire::Ended(code)); }
     }
 
     fn cancel(&self) {
         record(&self.journal, Entry::Cancelled(self.ordinal));
         self.queue(Wire::Cancel);
+        self.cancelled.notify_one(); // Kept as a permit when no send waits yet.
     }
 }
 
@@ -239,7 +298,7 @@ impl Transport for CableTransport {
         self.runtime.spawn(deliver(queued, events, self.journal.clone()));
         let public = PublicKey::from(&StaticSecret::from(PRIVATE_KEY));
         let challenge = json!({"type":"challenge","v":1,"kid":self.pin,"challenge":URL_SAFE_NO_PAD.encode(CHALLENGE),"x25519":URL_SAFE_NO_PAD.encode(public.as_bytes()),"limits":{"maxFrameBytes":32768,"maxSubscriptions":32}});
-        let socket = CableSocket { http: self.http.clone(), journal: self.journal.clone(), ordinal, wire, withheld: self.withheld.clone(), unconfirmed: self.unconfirmed.clone(), c2s: Default::default() };
+        let socket = CableSocket { http: self.http.clone(), journal: self.journal.clone(), ordinal, wire, withheld: self.withheld.clone(), unconfirmed: self.unconfirmed.clone(), held: self.held.clone(), silent: Default::default(), cancelled: Default::default(), c2s: Default::default() };
         socket.queue(Wire::Challenge(challenge));
         CableOutcome::Open { connection: Arc::new(socket) }
     }

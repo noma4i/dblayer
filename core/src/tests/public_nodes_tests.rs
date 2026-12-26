@@ -3285,3 +3285,202 @@ async fn unconfirmed_subscription_holding_past_the_socket_capacity_ends_it_with_
     let ended = Some((Some(Entry::Closed(0, 1013)), None, vec![Entry::Closed(0, 1013)], false));
     assert_eq!([mixed, provisional, control_frame, skewed], [ended.clone(), ended.clone(), ended.clone(), ended], "(mixed, provisional only, ping as frame 257, 216 blocked), one socket past 256 frames");
 }
+
+/// A Note events subscribe whose native send is pending, dispatched 5 s after the socket opened on a clock that now stands.
+struct PendingSubscribe { stand: CableStand, clock: Arc<TestClock>, events: Arc<ReadStream>, release: tokio::sync::oneshot::Sender<()>, from: usize, target: Value }
+
+async fn pending_subscribe(keys: (Peer, String, String)) -> PendingSubscribe {
+    let mut model = shared_note_model();
+    model.relations[0].updates = vec![serde_json::from_value(json!({"subscription":"NoteEvents"})).unwrap()];
+    let clock = TestClock::new(1_000);
+    let stand = cable_stand_on(keys, model, clock.clone()).await;
+    let cable = &stand.cable;
+    clock.advance(5_000);
+    let release = cable.hold_send(NOTE_EVENTS);
+    let from = cable.journal().entries.len();
+    let events = stand.database.subscribe_values(stand.database.session_epoch(), ReadRequest::Events { model: "Note".into() });
+    let ReadClaim::Claimed { .. } = events.claim_reader().await else { panic!("setup: the Note events claim was refused") };
+    let socket = stand.control_socket;
+    let held = cable.entry_after(from, |entry| matches!(entry, Entry::Held(on, frame) if *on == socket && subscribes(frame, NOTE_EVENTS))).await;
+    let Some(Entry::Held(_, target)) = held else { panic!("setup: no pending target subscribe on the socket of the control; {:?}", cable.journal().entries) };
+    assert_distinct_channel_ids(&stand.control, &target);
+    assert_eq!(held_channels(&stand.database).await, 2, "setup: the target lease is not held");
+    PendingSubscribe { stand, clock, events, release, from, target }
+}
+
+/// Returns behind every scheduled input that was due before the call, and every input queued before it.
+async fn feed_settled(database: &Database) {
+    held_channels(database).await;
+    held_channels(database).await;
+}
+
+/// Whether the client answers a ping of the peer on this socket within the bound. A retired socket gives false, not a panic.
+async fn answers_ping(cable: &CableTransport, socket: usize, ts: u64) -> bool {
+    let from = cable.journal().entries.len();
+    cable.push(socket, json!({"t":"ping","ts":ts}));
+    tokio::time::timeout(Duration::from_millis(500), cable.sent_after(from, |frame| frame["t"] == "pong" && frame["ts"] == ts)).await.ok().flatten().is_some()
+}
+
+/// Whether the journal gets such an entry within 1 s, so that the failing waits of one run stay below its work bound.
+async fn appears(cable: &CableTransport, from: usize, wanted: impl Fn(&Entry) -> bool) -> bool {
+    tokio::time::timeout(Duration::from_secs(1), cable.entry_after(from, wanted)).await.ok().flatten().is_some()
+}
+
+/// V782: a subscribe whose native send makes no progress for 10 s from its dispatch retires its socket. Two runs, each
+/// with its own database. Both are run to their end and judged together, so one failure does not hide the other.
+///
+/// Stalled: the send gets no release and the socket answers `close` with no terminal. Up to 1 ms before the limit the
+/// socket delivers the control and nothing ends it. At the limit the client closes the socket, with no peer or app input
+/// between the clock step and that close. The 2 s drain deadline runs from that expiry decision: no cancel 11999 ms after
+/// the dispatch, one cancel at 12000, one close and one cancel up to the return of the database close. The pending send
+/// ends, dropped by the client or returning false after the cancel. No frame leaves the peer behind it. No close code is
+/// assumed. Without a close at the limit the drain and the counts are reported as not measured, not as failures.
+///
+/// Slow: the send returns 1 ms before the limit and the peer leaves the attempt unconfirmed. At 10 s from the dispatch,
+/// not from the return, the client withdraws that id, with no input after the clock step, and up to a later pong on the
+/// standing clock, before any retry is due, that is the one withdrawal. Past the drain the same socket answers a ping and
+/// delivers the control.
+///
+/// A stalled socket that was not closed gets diagnostics before cleanup: a control delivery past limit and drain, then
+/// the keepalive and pong terms of that socket on this clock, up to a close.
+///
+/// Evidence and its limits. The close and the withdrawal are awaited before any other input, so a term checked only on a
+/// next input fails there. No timer is read as the drain: the journal carries no clock value and no public reading names
+/// the owner of a timer. So the cut at 11999 rests on the feed scheduling named at V780, through two census calls that are
+/// app inputs, and a shorter drain kept outside that schedule, or on the real clock, can pass both cuts. The socket opens
+/// 5 s before the dispatch, so a term counted from the open ends before the first cut.
+///
+/// Not covered: a term armed by the demand, since both share one clock value; a send that returns, or a native terminal
+/// that arrives, during the drain; a transport whose send returns before the frame left, which shows no pending send; a
+/// confirmation while the send is pending; a stalled send of another frame or a subscribe queued behind one; a close of
+/// the database during the stall; the gap mark, the reconnect and its resubscribe.
+#[tokio::test(flavor = "multi_thread")]
+async fn subscription_send_without_progress_for_ten_seconds_retires_its_socket() {
+    let (stalled, slow) = (Peer::new(), Peer::new());
+    let change = |control: &Value, id: &str| json!({"t":"next","id":control["id"],"result":{"data":{"tagChanged":{"__typename":"Tag","id":id}}}});
+    let delivered = |value: &Result<Option<ReadValue>, String>, wanted: &str| matches!(value, Ok(Some(ReadValue::Event { id, .. })) if id == wanted);
+
+    let (slow_claims, slow_evidence) = within(async {
+        let PendingSubscribe { stand, clock, events: _events, release, from, target } = pending_subscribe(slow).await;
+        let CableStand { http, cable, database, tags, tags_reader, control_socket, control, directory: _directory } = stand;
+        let withdraws = |frame: &Value| frame["t"] == "unsubscribe" && frame["id"] == target["id"];
+        cable.withhold_confirmation(NOTE_EVENTS);
+
+        clock.advance(9_999);
+        feed_settled(&database).await;
+        let released = release.send(()).is_ok();
+        let returned = released && cable.sent_after(from, |frame| subscribes(frame, NOTE_EVENTS)).await.is_some();
+        let unconfirmed = cable.unconfirmed() == Some(target["id"].clone());
+        // The one writer sends this pong after the released send returned to it.
+        let progressed = returned && answers_ping(&cable, control_socket, 1).await;
+        feed_settled(&database).await;
+        let before_limit = cable.journal();
+
+        clock.advance(1);
+        // No census or peer input before this wait.
+        let withdrawn = appears(&cable, before_limit.entries.len(), |entry| matches!(entry, Entry::Sent(_, frame) if withdraws(frame))).await;
+        feed_settled(&database).await;
+        // The clock stands, so no retry is due. This pong follows every frame sealed up to here.
+        let flushed = answers_ping(&cable, control_socket, 2).await;
+        let withdrawals = cable.journal().entries.iter().filter_map(|entry| match entry { Entry::Sent(_, frame) if frame["t"] == "unsubscribe" => Some(frame["id"].clone()), _ => None }).collect::<Vec<_>>();
+        clock.advance(2_000);
+        feed_settled(&database).await;
+        let answered = answers_ping(&cable, control_socket, 3).await;
+        cable.push(control_socket, change(&control, "t1"));
+        let control_event = bounded("control after a slow send", tags.pull(tags_reader)).await;
+        let trace = cable.journal();
+        let closed = close_outcome(database).await;
+
+        let early = before_limit.entries.iter().any(|entry| matches!(entry, Entry::Sent(_, frame) if withdraws(frame)));
+        let lifecycle = trace.entries.iter().filter(|entry| !matches!(entry, Entry::Sent(..))).cloned().collect::<Vec<_>>();
+        let mut claims = vec![
+            (http.faults.lock().unwrap().is_empty(), "slow: the peer received an unexpected request"),
+            (!trace.dropped, "slow: the journal dropped evidence"),
+            (released, "slow: the pending send was given up before 10 s"),
+            (returned, "slow: the released send did not reach the peer"),
+            (unconfirmed, "slow: the peer confirmed the target"),
+            (progressed, "slow: no pong behind the released send"),
+            (!early, "slow: the attempt was withdrawn before 10 s from its dispatch"),
+            (withdrawn, "slow: no unsubscribe of the exact id at 10 s from the dispatch"),
+            (answered, "slow: no pong past the limit and the drain"),
+            (delivered(&control_event, "t1"), "slow: no control delivery past the limit"),
+            (lifecycle == [Entry::Opened(control_socket), Entry::Held(control_socket, target.clone())], "slow: the socket was retired"),
+            (closed == "closed", "slow: the database did not close"),
+        ];
+        if withdrawn { claims.push((flushed && withdrawals == [target["id"].clone()], "slow: not exactly one withdrawal of the original id before a retry is due")); }
+        (claims, format!("control {control_event:?}; close {closed}; withdrawals {withdrawals:?}; journal {:?}", trace.entries))
+    }).await;
+
+    let (stalled_claims, stalled_evidence) = within(async {
+        let PendingSubscribe { stand, clock, events: _events, release: _release, from, target: _ } = pending_subscribe(stalled).await;
+        let CableStand { http, cable, database, tags, tags_reader, control_socket, control, directory: _directory } = stand;
+        let closes = |entry: &Entry| matches!(entry, Entry::Closed(on, _) if *on == control_socket);
+        let cancels = |entry: &Entry| *entry == Entry::Cancelled(control_socket);
+        let send_ends = |entry: &Entry| matches!(entry, Entry::Abandoned(on) | Entry::Refused(on) if *on == control_socket);
+
+        clock.advance(9_999);
+        feed_settled(&database).await;
+        cable.push(control_socket, change(&control, "t1"));
+        let before_event = bounded("control before the limit", tags.pull(tags_reader)).await;
+        let before_limit = cable.journal();
+
+        clock.advance(1);
+        // No census or peer input before this wait.
+        let closed_at_limit = cable.entry_after(from, closes).await.is_some();
+        // Cancelled before 12 s, cancelled at 12 s, send ended. None: not measured, there was no close to drain from.
+        let drain = if !closed_at_limit { None } else {
+            // The drain runs from the expiry decision, and the feed step that took it is over behind this.
+            feed_settled(&database).await;
+            clock.advance(1_999);
+            feed_settled(&database).await;
+            let early = cable.journal().entries.iter().any(cancels);
+            clock.advance(1);
+            let cancelled = appears(&cable, from, cancels).await;
+            let send_ended = appears(&cable, from, send_ends).await;
+            feed_settled(&database).await;
+            Some((early, cancelled, send_ended))
+        };
+
+        let later = if closed_at_limit { None } else {
+            // 2 s past the limit on this clock, then the keepalive term of the last dispatch and the pong term of its ping.
+            clock.advance(2_000);
+            feed_settled(&database).await;
+            cable.push(control_socket, change(&control, "t2"));
+            let live = bounded("control past the limit", tags.pull(tags_reader)).await;
+            for step in [13_000, 10_000, 2_000] {
+                clock.advance(step);
+                feed_settled(&database).await;
+            }
+            let closed_then = appears(&cable, from, closes).await;
+            Some(format!("control past limit and drain {live:?}; closed by the later terms {closed_then}"))
+        };
+        let closed = close_outcome(database).await;
+        let trace = cable.journal();
+
+        let ended_early = before_limit.entries.iter().any(|entry| closes(entry) || cancels(entry) || send_ends(entry));
+        let left_behind = trace.entries.iter().skip(from).any(|entry| matches!(entry, Entry::Sent(on, _) if *on == control_socket));
+        let mut claims = vec![
+            (http.faults.lock().unwrap().is_empty(), "stalled: the peer received an unexpected request"),
+            (!trace.dropped, "stalled: the journal dropped evidence"),
+            (delivered(&before_event, "t1"), "stalled: no control delivery before the limit"),
+            (!ended_early, "stalled: the socket or its send ended before 10 s"),
+            (closed_at_limit, "stalled: no close at 10 s with no further input"),
+            (!left_behind, "stalled: a frame left the peer behind the pending send"),
+            (closed == "closed", "stalled: the database did not close"),
+        ];
+        if let Some((early, cancelled, send_ended)) = drain {
+            claims.extend([
+                (!early, "stalled: the socket was cancelled before the 2 s drain was over"),
+                (cancelled, "stalled: no cancel at the end of the drain"),
+                (send_ended, "stalled: the pending send was neither dropped nor ended with false"),
+                (trace.entries.iter().filter(|entry| closes(entry)).count() == 1, "stalled: not exactly one close"),
+                (trace.entries.iter().filter(|entry| cancels(entry)).count() == 1, "stalled: not exactly one cancel"),
+            ]);
+        }
+        let measured = if drain.is_some() { "drain measured" } else { "drain and counts not measured: no close at the limit" };
+        (claims, format!("control before {before_event:?}; close {closed}; {measured}; later {later:?}; journal {:?}", trace.entries))
+    }).await;
+
+    let failed = slow_claims.into_iter().chain(stalled_claims).filter_map(|(held, claim)| (!held).then_some(claim)).collect::<Vec<_>>();
+    assert_eq!(failed, Vec::<&str>::new(), "slow: {slow_evidence}\nstalled: {stalled_evidence}");
+}
