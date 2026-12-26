@@ -69,6 +69,8 @@ end
 ```
 
 In the 7.0 design, a memory model without a source defaults to the device partition.
+A valid unused GraphQL declaration with bearer authentication needs no schema or query in this case.
+It leaves the published models and operations unchanged. The development compiler still rejects the declaration.
 The development compiler accepts the declaration without a partition but rejects an explicit `partition: :device`.
 Omitting the option lets the declaration compile. That check alone does not establish which rows a reader can access.
 

@@ -1,5 +1,6 @@
-//! Partition syntax of source-free memory models, observed on the public compiler output.
-//! It proves declaration syntax only: not runtime ownership and not a serialized member.
+//! Partition syntax of source-free memory models, and invariance of their published models and
+//! operations under an unused source declaration, observed on the public compiler output.
+//! It proves compiler output only: not runtime ownership and not a serialized partition member.
 
 use dblayer_gen::{compile_files, specs_text, FileError};
 use serde_json::{json, Value};
@@ -24,31 +25,42 @@ fn compiled(path: &Path, source: &str) -> Result<Value, Vec<FileError>> {
 }
 
 /// Requires both named memory models. A partition member is optional, but never another scope.
-fn accepted(failures: &mut Vec<String>, path: &Path, label: &str, signal: &str) -> bool {
+/// Returns the checked descriptor itself, so that a caller never compiles the same input again.
+fn checked(
+    failures: &mut Vec<String>,
+    label: &str,
+    outcome: Result<Value, Vec<FileError>>,
+) -> Option<Value> {
     let before = failures.len();
-    match compiled(path, &declarations(signal)) {
-        Err(errors) => failures.push(format!("{label}: refused: {errors:?}")),
-        Ok(descriptor) => {
-            let models = descriptor["models"].as_array().cloned().unwrap_or_default();
-            if models.len() != 2 {
-                failures.push(format!("{label}: published {} models", models.len()));
-            }
-            for name in ["Notice", "Signal"] {
-                let Some(found) = models.iter().find(|model| model["key"] == json!(name)) else {
-                    failures.push(format!("{label}: {name} is not published"));
-                    continue;
-                };
-                if found["storage"] != json!("memory") {
-                    failures.push(format!("{label}: {name} storage is {}", found["storage"]));
-                }
-                let partition = found.get("partition");
-                if partition.is_some_and(|value| value != &json!("device")) {
-                    failures.push(format!("{label}: {name} partition is {partition:?}"));
-                }
-            }
+    let descriptor = match outcome {
+        Ok(descriptor) => descriptor,
+        Err(errors) => {
+            failures.push(format!("{label}: refused: {errors:?}"));
+            return None;
+        }
+    };
+    let models = descriptor["models"].as_array().cloned().unwrap_or_default();
+    if models.len() != 2 {
+        failures.push(format!("{label}: published {} models", models.len()));
+    }
+    for name in ["Notice", "Signal"] {
+        let Some(found) = models.iter().find(|model| model["key"] == json!(name)) else {
+            failures.push(format!("{label}: {name} is not published"));
+            continue;
+        };
+        if found["storage"] != json!("memory") {
+            failures.push(format!("{label}: {name} storage is {}", found["storage"]));
+        }
+        let partition = found.get("partition");
+        if partition.is_some_and(|value| value != &json!("device")) {
+            failures.push(format!("{label}: {name} partition is {partition:?}"));
         }
     }
-    failures.len() == before
+    (failures.len() == before).then_some(descriptor)
+}
+
+fn accepted(failures: &mut Vec<String>, path: &Path, label: &str, signal: &str) -> bool {
+    checked(failures, label, compiled(path, &declarations(signal))).is_some()
 }
 
 #[test]
@@ -85,4 +97,36 @@ fn memory_models_notice_and_signal_accept_omitted_or_device_partition_syntax_and
     }
 
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+/// Nothing refers to this source. It is the only difference between the two compiled inputs.
+const UNUSED_BEARER: &str = "source :catalog, adapter: :graphql, auth: :bearer\n";
+
+#[test]
+fn unused_bearer_graphql_source_leaves_source_free_memory_models_and_operations_unchanged() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let path = directory.path().join("draft.dbl");
+    let mut failures = Vec::new();
+
+    let outcome = compiled(&path, &declarations(""));
+    let source_free = checked(&mut failures, "source-free", outcome)
+        .unwrap_or_else(|| panic!("source-free control failed:\n{}", failures.join("\n")));
+    assert_eq!(
+        source_free["operations"],
+        json!([]),
+        "source-free control must publish an empty operations array"
+    );
+
+    let input = UNUSED_BEARER.to_string() + &declarations("");
+    let with_source = compiled(&path, &input).unwrap_or_else(|errors| {
+        panic!("the unused bearer source made the memory unit fail: {errors:?}\n{input}")
+    });
+
+    // Only the two public members are compared. Other envelope members are out of scope.
+    for member in ["models", "operations"] {
+        assert_eq!(
+            with_source[member], source_free[member],
+            "the unused bearer source changed `{member}` (left: with it, right: source-free)"
+        );
+    }
 }
