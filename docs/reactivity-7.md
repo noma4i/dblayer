@@ -4,6 +4,12 @@ This guide describes the 7.0 design. A selection describes the values a screen n
 
 See the [acceptance checkpoint](../PLAN-7.md#acceptance-checkpoint) before relying on ordered subscriptions, cancellation or overflow handling.
 
+## Local observation and network use
+
+In the 7.0 design, a passive reader follows committed data. It has no permission to fetch a row, open a channel or retry a failed request. An explicit read or another eligible subscription can update the same row. The passive reader receives that change. If a notification only marks the row stale, the next eligible read can repair it.
+
+The development branch still violates this rule. In a Rust host check, six passive readers received local updates on both sides of a network change. After connectivity returned, the transport received nine node requests for those six keys. The count includes transport attempts. It does not measure server executions.
+
 ## When an ordered subscription starts
 
 Rust reserves the call order before scheduling work. Keeping a used call handle cannot delay the next operation. Releasing it cannot detach the subscription.

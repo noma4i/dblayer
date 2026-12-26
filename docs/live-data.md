@@ -6,6 +6,8 @@ One owner in the core serves each stream: the query, the count, the row by id, t
 
 ## Streams
 
+**Known issue in 6.63.0 and the 7.0 development branch.** A row reader with `never` can still trigger node requests when connectivity returns. Do not rely on this option to prevent network traffic. See the [7.0 observation rules](reactivity-7.md#local-observation-and-network-use).
+
 | Call | Delivers |
 | --- | --- |
 | `scope.stream(query)` | The rows of a query: a snapshot, then deltas. |
