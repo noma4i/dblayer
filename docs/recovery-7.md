@@ -24,6 +24,18 @@ A configured store that returns no entry takes a different path. The 6.x rule cl
 
 **The empty-store case remains unsafe in this build.** In a disposable database the device read failed. Restoring the original store left the session inactive and the original credential missing. Do not test this transition on an installed database.
 
+### When the original key becomes readable
+
+The 7.0 design keeps device data available while it checks the key. A matching key restores a confirmed account offline. A pending sign-in still requires confirmation. Previously queued requests keep their order and numbers.
+
+Wait for the completed recovery observation for your slot and foreground signal. Read the account using the new access epoch. A second sign-in against the restored account returns `AlreadyAuthenticated`. This error alone cannot establish that recovery finished. Do not send a sign-in to trigger recovery.
+
+If the store is unavailable and no check is running, a conflicting sign-in must return `Storage`. The development build left that call unanswered in a bounded host check. A sign-in during a check waits only for that attempt. The 5-second limit covers the key read and publication together.
+
+If reset fails to persist, keep the account unavailable. Resolve the reset result before restoring access. An epoch number reserved on disk cannot grant access by itself.
+
+The crash guarantee for interrupted authentication answers remains open. Do not assume that receiving an answer makes an application effect durable.
+
 ## Opening an existing file
 
 When migrating from 6.x, remove matches on `RecreateReason.UnreadableFile` and handle a storage failure at open. Regenerate both clients from the same revision.
