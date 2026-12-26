@@ -187,9 +187,24 @@ Two screens can share a calculation. Leaving one screen releases its interest wi
 
 Choose [read demand](design-7.md) separately. A local observation receives committed changes without requesting the network. Keeping 70 keys in memory does not start 70 requests.
 
+### Local account lists
+
+An account list requires a verified active account, even when all rows are local.
+Without access, a direct query must return `NoSession`. A subscription must deliver `SessionEnded` once and then return no item.
+An authorized empty list delivers a snapshot with zero rows.
+
+**Development build warning.** In Rust host checks, a signed-out subscription returned an empty snapshot with or without session ports.
+After reopening a populated file without verification ports, the first snapshot contained the saved account row.
+Reopening with the original ports restored the same account, row ID, revision and values.
+These checks used synthetic data in one process. Keep this build away from real account data.
+
 ### Local data during account reset
 
-A local model belongs to the device unless you declare another scope. Keep the same subscription across account reset, even when no account was signed in. For example, a list with one local note still contains that note after reset. Adding a second note updates the original list. Closing the database ends the subscription.
+A local model belongs to the device unless you declare another scope.
+Reset must preserve a device list and its existing subscription, even when no account was signed in.
+For example, adding a second note after reset must deliver both notes to the original reader.
+The [device reader check](../PLAN-7.md#session-reset-evidence) remains red. Closing the database ends the subscription.
+For an account list, subscribe again after verified login.
 
 ### Cancelling a stream with a pending read
 
