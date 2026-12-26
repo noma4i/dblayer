@@ -59,6 +59,10 @@ model Activity, storage: :memory, expires_in: 30.seconds do
 end
 ```
 
+In the 7.0 design, a memory model without a source defaults to the device partition.
+The development compiler accepts the declaration without a partition but rejects an explicit `partition: :device`.
+Omitting the option lets the declaration compile. That check alone does not establish which rows a reader can access.
+
 Supply a database file path if any model stores local data permanently or keeps a persistent replica. Omitting it returns Config(InvalidRequest), even if all other models use memory. Retry on the same opener with a file path. Memory-only models and direct operations without stored models can omit the path. Keep persistent files and pending uploads outside volatile models.
 
 Use a filesystem path. DBLayer rejects SQLite `file:` URIs before opening a database, even for memory-only models. An empty string and the special name `:memory:` cannot select durable storage. A file named `:memory:` inside a directory still denotes a literal file when you supply its full path.
