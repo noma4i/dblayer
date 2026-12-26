@@ -495,6 +495,8 @@ fn entry(row: &StreamRow) -> Result<Entry, String> {
 
 pub struct DeliveriesState {
     epoch: Epoch,
+    /// How `epoch` ended, from its `EpochEnded` to the next `EpochStarted`.
+    retired: Option<EndCause>,
     streams: BTreeMap<StreamId, Delivery>,
     by_table: BTreeMap<String, BTreeSet<StreamId>>,
     by_row: BTreeMap<String, BTreeMap<String, BTreeSet<StreamId>>>,
@@ -511,7 +513,7 @@ pub struct DeliveriesState {
 }
 
 impl DeliveriesState {
-    pub fn new(epoch: Epoch, peers: DeliveryPeers) -> Self { Self { epoch, streams: BTreeMap::new(), by_table: BTreeMap::new(), by_row: BTreeMap::new(), by_temp: BTreeMap::new(), waits: BTreeMap::new(), watchers: BTreeSet::new(), examined: 0, peers, revision: 0, closing: false, drained: false } }
+    pub fn new(epoch: Epoch, peers: DeliveryPeers) -> Self { Self { epoch, retired: None, streams: BTreeMap::new(), by_table: BTreeMap::new(), by_row: BTreeMap::new(), by_temp: BTreeMap::new(), waits: BTreeMap::new(), watchers: BTreeSet::new(), examined: 0, peers, revision: 0, closing: false, drained: false } }
 
     pub fn stage(&self, stream: StreamId) -> Option<DeliveryStage> { self.streams.get(&stream).map(|machine| machine.stage) }
 
@@ -660,7 +662,12 @@ fn open(state: &mut DeliveriesState, stream: StreamId, epoch: Epoch, identity: b
     state.revision = state.revision.max(revision);
     view.deferred_rows = deferred.as_ref().filter(|_| view.kind.reads_rows()).map_or_else(Vec::new, |deferred| deferred.temps.iter().map(|(model, id)| (crate::store::ddl::table_name(model), id.clone())).collect());
     let mut fx = Vec::new();
-    let mut machine = if epoch != state.epoch || (!identity && !view.local && !view.kind.is_upload()) {
+    let account = !view.local && !view.kind.is_upload();
+    let mut machine = if epoch != state.epoch {
+        Delivery::ended(view, epoch, EndCause::SessionEnded)
+    } else if let Some(cause) = state.retired.as_ref().filter(|_| account) {
+        Delivery::ended(view, epoch, cause.clone())
+    } else if account && !identity {
         Delivery::ended(view, epoch, EndCause::SessionEnded)
     } else if !valid {
         Delivery::ended(view, epoch, EndCause::Invalid { detail: "the stream request is invalid".into() })
@@ -758,8 +765,11 @@ impl StateOwner for Deliveries {
                     on(state, stream, &mut out, |machine, fx| machine.changed(&committed, fx));
                 }
             }
-            DeliveryInput::EpochEnded(ended) => every(state, &mut out, |machine, fx| machine.epoch_ended(&ended, fx)),
-            DeliveryInput::EpochStarted(started) => state.epoch = started.epoch,
+            DeliveryInput::EpochEnded(ended) => {
+                if ended.epoch == state.epoch { state.retired.get_or_insert(EndCause::of(ended.cause)); }
+                every(state, &mut out, |machine, fx| machine.epoch_ended(&ended, fx));
+            }
+            DeliveryInput::EpochStarted(started) => (state.epoch, state.retired) = (started.epoch, None),
             DeliveryInput::Closing => {
                 state.closing = true;
                 every(state, &mut out, |machine, fx| machine.closing(fx));

@@ -5,6 +5,7 @@
 ### Fixed
 
 - End new subscriptions during observer shutdown without waiting for the observer to return.
+- Prevent account lists requested during reset from returning the next session's rows.
 
 ## 6.63.0 - 2026-12-23
 

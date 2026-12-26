@@ -14,6 +14,8 @@ Cancelling a pending subscription withdraws it without waiting for an unused ear
 
 A pending reader claim reserves the subscription. A second claim fails with Invalid. If the first caller leaves before receiving a reader number, a new caller can claim the subscription. The claim completes only after admission or termination. Closing the database releases the waiting caller even when an earlier ordered handle remains unused.
 
+If you request an account list during reset using the ending session, the first read returns SessionEnded. This also applies when you wait until the next sign-in before reading. The next read returns no item. Create a new subscription for the new session.
+
 ## When a reader falls behind
 
 A change stream starts at registration. A later reader receives no earlier changes. Each nonempty batch gets one position, even when it contains several rows.
