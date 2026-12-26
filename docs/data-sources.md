@@ -2,6 +2,9 @@
 
 This guide describes the 7.0 design. The declarations below target 7.0. For the released 6.x syntax, see [Describing models](models.md).
 
+**Compiler status.** The development compiler rejects the top-level `source` declaration, the model option `source:` and `storage: :replica`.
+The named-source examples below cannot compile yet. Removing the source also removes the information needed to distinguish public and private data.
+
 Choose where values live, who can see them and how updates arrive. A single database can store local history, a remote catalog and short-lived UI state together. Each operation has one source.
 
 Before changing fields or keys on an installed database, check the [upgrade evidence](../PLAN-7.md#acceptance-checkpoint). A valid declaration alone gives no guarantee about existing rows.
