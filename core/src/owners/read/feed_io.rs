@@ -125,11 +125,15 @@ impl FeedIo {
                     let refusal = error.closed.as_ref().and_then(|(code, detail, _)| crate::transport::answer_kind::session_refusal(crate::transport::answer_kind::SessionRefusalInput::Close(*code, detail.as_deref())))
                         .or_else(|| (error.socket_open || matches!(&error.error, TransportError::Http { .. })).then(|| crate::transport::answer_kind::session_refusal(crate::transport::answer_kind::SessionRefusalInput::Error(&error.error))).flatten());
                     if let (Some(epoch), Some(reason)) = (epoch, refusal) { gate.report_refusal(epoch, reason); }
+                    let floor = error.closed.as_ref().and_then(|(code, detail, _)| match closed_by(*code, detail.as_deref()) { Closed::Dropped { floor } => floor, Closed::SessionEnded => None });
+                    // As on an established line, `Feed` gets the server minimum before the public report of the close.
+                    if let Some(floor) = floor { reply(FeedInput::Limited { connection_id: connection, floor }); }
                     if error.socket_open {
                         let (code, detail, failure) = error.closed.unwrap_or_default();
                         let initiator = if code.is_some() { CableCloseInitiator::Server } else if failure.is_some() { CableCloseInitiator::Network } else { CableCloseInitiator::Client };
                         report(CableClose { connection_id: connection, code, reason: detail, failure, initiator, intended: matches!(error.error, TransportError::Interrupted(_)) });
                     }
+                    if floor.is_some() { return; }
                     return reply(match error.error {
                         TransportError::Session { .. } => FeedInput::SubscriptionEnded { connection_id: connection },
                         TransportError::Decode(_) => FeedInput::ProtocolError { connection_id: connection, reason: ProtocolReason::Handshake },

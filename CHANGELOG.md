@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Honor WebSocket 4429 delays before the first challenge and across reader replacement.
 - Ignore late cable updates addressed to a released subscription on the same socket.
 - Return Closed when the same opener tries to open during shutdown.
 - Preserve numbered request IDs and response keys when GraphQL requests the full document.

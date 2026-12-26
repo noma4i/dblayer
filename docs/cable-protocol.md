@@ -28,7 +28,7 @@ Config posts to `EncryptedConfig.endpoints.bootstrap` without credentials, seque
 The platform opens the WebSocket with `openCable` and reports every frame to the `CableEvents` the core passes in. Rust handles encryption, subscriptions, reopening and timers.
 
 The core opens the WebSocket only while a session is committed, the network is up and a reader wants a channel.
-When a model declares `cable_when`, the stored value of its field must also be true. A change of the stored row opens or closes the socket at once, without a timer.
+When a model declares `cable_when`, the stored value of its field must also be true. A false value closes the socket. A true value permits opening after any remaining server pause.
 
 ## Platform sockets
 
@@ -202,7 +202,13 @@ Each session owns its jitter seed, allocated from an atomic session counter with
 Only admitted subscription data resets the counter. Ready, `subscribed` alone and data awaiting confirmation leave it unchanged.
 Unknown subscription ids and malformed or empty responses preserve the retry count and pending ping deadline.
 Offline state and an empty subscription list use no attempts and add no retry delay.
-Going offline drops a pending retry delay. Coming back online reopens at once while subscriptions remain, and the failure count starts from zero.
+Going offline clears the local retry delay. When the network returns, the failure count starts from zero.
+An eligible reader can reconnect immediately unless a server pause remains.
+
+A native WebSocket close with code 4429 can arrive before the first challenge or on an established socket.
+Once DBLayer accepts the limit, it keeps the deadline for that session even when the last reader leaves.
+For example, if the server requests 8 seconds and a reader returns after 1 second, 7 seconds remain.
+The client waits for the later of the local retry deadline and the server deadline. A new session starts without the previous session's pause.
 The last cancellation, offline transition or transport drop interrupts a pending socket open or handshake receive.
 The platform observer reports the connection state to the core, which passes it to the transport.
 

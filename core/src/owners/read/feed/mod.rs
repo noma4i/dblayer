@@ -201,12 +201,12 @@ enum Fx {
     Run(FeedEffect),
     Debounce { after_ms: u64 },
     CancelDebounce,
-    Resubscribe { connection: ConnectionId, attempt: u32, floor: Option<Duration> },
+    /// A connection attempt: `attempt` counts the backoff it owes, 0 = none.
+    Connect { connection: ConnectionId, attempt: u32 },
     CancelResubscribe { connection: ConnectionId },
     Drain { connection: ConnectionId },
     CancelDrain { connection: ConnectionId },
     ResubscribeChannel { connection: ConnectionId, channel: Channel, slot: u64, attempt: u32 },
-    HandshakeDeadline { connection: ConnectionId },
     CancelHandshake { connection: ConnectionId },
     Keepalive { connection: ConnectionId, after: Duration },
     PongDeadline { connection: ConnectionId, counter: u64 },
@@ -356,6 +356,8 @@ pub struct FeedState {
     next_connection: ConnectionId,
     next_batch: BatchId,
     attempts: u32,
+    /// No attempt of the epoch starts before this: the latest minimum of a 4429 close.
+    pause_until: Time,
     refused: u64,
     drained: bool,
     /// `Closing` came: the end of the drain answers it with `Drained`.
@@ -449,14 +451,23 @@ impl Feed {
                 Fx::Run(effect) => out.push(Effect::Run(effect)),
                 Fx::Debounce { after_ms } => out.push(Effect::Schedule { id: DEBOUNCE, after: Duration::from_millis(after_ms), input: FeedInput::Tick }),
                 Fx::CancelDebounce => out.push(Effect::Cancel(DEBOUNCE)),
-                Fx::Resubscribe { connection, attempt, floor } => {
-                    out.push(Effect::Backoff { id: ScheduleId(connection), policy: RetryPolicy::Cable, attempt, floor: floor.unwrap_or(Duration::ZERO), input: FeedInput::Resubscribe { connection_id: connection } });
+                // The one decision of every connection attempt: it connects at once only with no backoff to wait and no server pause left.
+                Fx::Connect { connection, attempt } => {
+                    let input = FeedInput::Resubscribe { connection_id: connection };
+                    match (attempt, Duration::from_millis(state.pause_until.0.saturating_sub(now.0))) {
+                        (0, pause) if pause.is_zero() => {
+                            out.push(Effect::Run(FeedEffect::Connect { connection }));
+                            out.push(Effect::Schedule { id: ScheduleId(HANDSHAKE_SCHEDULE | connection), after: HANDSHAKE_DEADLINE, input: FeedInput::HandshakeDeadline { connection_id: connection } });
+                        }
+                        // With no backoff to wait the timer is the rest of the server pause alone.
+                        (0, pause) => out.push(Effect::Schedule { id: ScheduleId(connection), after: pause, input }),
+                        (_, floor) => out.push(Effect::Backoff { id: ScheduleId(connection), policy: RetryPolicy::Cable, attempt, floor, input }),
+                    }
                 }
                 Fx::CancelResubscribe { connection } => out.push(Effect::Cancel(ScheduleId(connection))),
                 Fx::ResubscribeChannel { connection, channel, slot, attempt } => {
                     out.push(Effect::Backoff { id: ScheduleId(CHANNEL_SCHEDULE | (connection << 16) | slot), policy: RetryPolicy::Cable, attempt, floor: Duration::ZERO, input: FeedInput::ChannelResubscribe { connection_id: connection, channel } });
                 }
-                Fx::HandshakeDeadline { connection } => out.push(Effect::Schedule { id: ScheduleId(HANDSHAKE_SCHEDULE | connection), after: HANDSHAKE_DEADLINE, input: FeedInput::HandshakeDeadline { connection_id: connection } }),
                 Fx::Drain { connection } => out.push(Effect::Schedule { id: drain_schedule(connection), after: crate::owners::read::CLOSE_DRAIN, input: FeedInput::Drain { connection_id: connection } }),
                 Fx::CancelDrain { connection } => out.push(Effect::Cancel(drain_schedule(connection))),
                 Fx::CancelHandshake { connection } => out.push(Effect::Cancel(ScheduleId(HANDSHAKE_SCHEDULE | connection))),
@@ -491,6 +502,8 @@ impl StateOwner for Feed {
 
     fn step(state: &mut FeedState, input: FeedInput, now: crate::runtime::Time) -> Effects<Self> {
         let mut fx = Vec::new();
+        // Recorded in every mode: a draining or retired socket can carry the limit of the session too.
+        if let FeedInput::Limited { floor, .. } = &input { state.pause(*floor, now); }
         if let FeedInput::CableClosed(event) = input {
             for models in std::mem::take(&mut state.gap_retry) { state.commit_gap(models, &mut fx); }
             let mut effects = Self::lower(state, fx, now);
@@ -553,9 +566,9 @@ impl StateOwner for Feed {
             FeedInput::ChannelConfirmed { connection_id, channel } => state.channel_confirmed(connection_id, channel, &mut fx),
             FeedInput::ChannelEnded { connection_id, channel, error, .. } => state.channel_ended(connection_id, channel, error, &mut fx),
             FeedInput::ChannelResubscribe { connection_id, channel, .. } => state.channel_resubscribe(connection_id, channel, &mut fx),
-            FeedInput::Dropped { connection_id } => state.dropped(connection_id, None, &mut fx),
-            FeedInput::Limited { connection_id, floor } => state.dropped(connection_id, Some(floor), &mut fx),
-            FeedInput::SubscriptionEnded { connection_id } => state.dropped(connection_id, None, &mut fx),
+            FeedInput::Dropped { connection_id } => state.dropped(connection_id, false, &mut fx),
+            FeedInput::Limited { connection_id, .. } => state.dropped(connection_id, true, &mut fx),
+            FeedInput::SubscriptionEnded { connection_id } => state.dropped(connection_id, false, &mut fx),
             FeedInput::Resubscribe { connection_id } => state.resubscribe(connection_id, &mut fx),
             FeedInput::HandshakeDeadline { connection_id } => state.handshake_deadline(connection_id, &mut fx),
             FeedInput::Keepalive { connection_id } => state.keepalive(connection_id, now, &mut fx),

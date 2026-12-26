@@ -97,7 +97,7 @@ impl FeedState {
     }
 
     /// `Dropped` and `SubscriptionEnded` of a known connection.
-    pub(super) fn dropped(&mut self, connection: ConnectionId, floor: Option<Duration>, fx: &mut Vec<Fx>) {
+    pub(super) fn dropped(&mut self, connection: ConnectionId, limited: bool, fx: &mut Vec<Fx>) {
         if self.connection_mut(connection).is_some() {
             fx.push(Fx::CancelKeepalive { connection });
             fx.push(Fx::CancelPong { connection });
@@ -105,7 +105,7 @@ impl FeedState {
         match self.mode {
             Mode::Opening { .. } if self.opening_connection() == Some(connection) => {
                 let lost = self.lose_held(fx);
-                self.wait_resubscribe(floor, fx);
+                self.wait_resubscribe(fx);
                 self.stale_lost(&lost, fx);
             }
             Mode::Live if self.active_connection() == Some(connection) => {
@@ -115,8 +115,8 @@ impl FeedState {
                 self.active = None;
                 self.gap_seq = Some(self.online_seq);
                 self.mode = Mode::Opening { gap: true };
-                if self.attempts > 0 || floor.is_some() {
-                    self.wait_resubscribe(floor, fx);
+                if self.attempts > 0 || limited {
+                    self.wait_resubscribe(fx);
                 } else {
                     self.attempts = 1;
                     self.open_connection(fx);
@@ -130,7 +130,7 @@ impl FeedState {
     /// `ProtocolError` of the executor: an `Established` live connection drains and reopens, any other connection is dropped (the executor closed it).
     pub(super) fn protocol_error(&mut self, connection: ConnectionId, fx: &mut Vec<Fx>) {
         let established = self.connection_mut(connection).is_some_and(|found| found.goodbye());
-        if established && self.mode == Mode::Live && self.active_connection() == Some(connection) { self.protocol_failed(connection, fx); } else { self.dropped(connection, None, fx); }
+        if established && self.mode == Mode::Live && self.active_connection() == Some(connection) { self.protocol_failed(connection, fx); } else { self.dropped(connection, false, fx); }
     }
 
     pub(super) fn protocol_failed(&mut self, connection: ConnectionId, fx: &mut Vec<Fx>) {
@@ -148,7 +148,7 @@ impl FeedState {
             return;
         }
         fx.push(Fx::Run(FeedEffect::Close { connection, goodbye, drain: false, intended: false }));
-        self.dropped(connection, None, fx);
+        self.dropped(connection, false, fx);
     }
 
     pub(super) fn handshake_done(&mut self, connection: ConnectionId, key_id: u64, now: Time, fx: &mut Vec<Fx>) {
@@ -190,7 +190,7 @@ impl FeedState {
     pub(super) fn pong_deadline(&mut self, connection: ConnectionId, counter: u64, now: Time, fx: &mut Vec<Fx>) {
         if self.mode != Mode::Live || self.active_connection() != Some(connection) || !self.active.as_ref().is_some_and(|found| found.pong == Some(counter) && found.pong_due.is_some_and(|due| now >= due)) { return; }
         fx.push(Fx::Run(FeedEffect::Cancel { connection }));
-        self.dropped(connection, None, fx);
+        self.dropped(connection, false, fx);
     }
 
     pub(super) fn frame_opened(&mut self, connection: ConnectionId, counter: u64, frame: Frame, fx: &mut Vec<Fx>) {
@@ -238,7 +238,7 @@ impl FeedState {
             Frame::Error { id: Some(id), retryable } => {
                 if let Some(channel) = self.channel_of(connection, &id) { self.channel_ended(connection, channel, Some(ChannelError { retryable }), fx); }
             }
-            Frame::Ended | Frame::Error { id: None, .. } => self.dropped(connection, None, fx),
+            Frame::Ended | Frame::Error { id: None, .. } => self.dropped(connection, false, fx),
             Frame::Quiet => {}
         }
     }
@@ -251,8 +251,8 @@ impl FeedState {
         if let Some(found) = self.opening.as_mut() {
             *found = Connection::handshake(connection);
         }
-        fx.push(Fx::Run(FeedEffect::Connect { connection }));
-        fx.push(Fx::HandshakeDeadline { connection });
+        // A close of an older socket can raise the server pause while this attempt waits.
+        fx.push(Fx::Connect { connection, attempt: 0 });
     }
 
     pub(super) fn want_plus(&mut self, model: String, id: SubscriptionId, stream: bool, scoped: Vec<ScopedChannel>, fx: &mut Vec<Fx>) {
@@ -355,7 +355,7 @@ impl FeedState {
         }
     }
 
-    /// `Gate` of the Store: false closes the connection like the last `Want-` with `want` kept, true opens it without Backoff.
+    /// `Gate` of the Store: false closes the connection like the last `Want-` with `want` kept, true opens it without Backoff, after any server pause.
     pub(super) fn gate_changed(&mut self, open: bool, fx: &mut Vec<Fx>) {
         if std::mem::replace(&mut self.gate, open) == open {
             return;

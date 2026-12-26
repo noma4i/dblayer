@@ -73,6 +73,7 @@ impl FeedState {
             next_connection: 1,
             next_batch: 1,
             attempts: 0,
+            pause_until: Time(0),
             refused: 0,
             drained: false,
             closing_asked: false,
@@ -184,20 +185,25 @@ impl FeedState {
         Connection::handshake(id)
     }
 
-    /// Transport `Subscribe(want)` on a new connection.
+    /// Transport `Subscribe(want)` on a new connection that owes no backoff.
     pub(super) fn open_connection(&mut self, fx: &mut Vec<Fx>) {
         let connection = self.fresh_connection();
-        fx.push(Fx::Run(FeedEffect::Connect { connection: connection.id }));
-        fx.push(Fx::HandshakeDeadline { connection: connection.id });
+        fx.push(Fx::Connect { connection: connection.id, attempt: 0 });
         self.opening = Some(connection);
     }
 
     /// A new `opening_connection` that waits for `Resubscribe` by the backoff.
-    pub(super) fn wait_resubscribe(&mut self, floor: Option<Duration>, fx: &mut Vec<Fx>) {
+    pub(super) fn wait_resubscribe(&mut self, fx: &mut Vec<Fx>) {
         let connection = self.fresh_connection();
         self.attempts += 1;
-        fx.push(Fx::Resubscribe { connection: connection.id, attempt: self.attempts, floor });
+        fx.push(Fx::Connect { connection: connection.id, attempt: self.attempts });
         self.opening = Some(connection);
+    }
+
+    /// The server minimum of a 4429 close holds for the session, whatever its readers and eligibility do.
+    pub(super) fn pause(&mut self, floor: Duration, now: Time) {
+        let until = Time(now.0.saturating_add(u64::try_from(floor.as_millis()).unwrap_or(u64::MAX)));
+        self.pause_until = self.pause_until.max(until);
     }
 
     pub(super) fn connection_mut(&mut self, id: ConnectionId) -> Option<&mut Connection> {

@@ -7,6 +7,7 @@ The development reader checks explicit [local partition values](docs/data-source
 For numbered GraphQL writes, [document fallback](docs/recovery-7.md#document-fallback) keeps the original request identity.
 
 Cable uses a fresh [subscription ID](docs/cable-protocol.md#subscription-lifetime-in-dblayer-7) when readers return on the same socket.
+An accepted WebSocket 4429 pause survives reader replacement, including when the server closes before the first challenge.
 Data received before confirmation can still reach the next reader after cancellation. See the open checks in the plan.
 
 Read the [7.0 design](docs/design-7.md), [reactive selections](docs/reactivity-7.md), [data sources](docs/data-sources.md) and [recovery guide](docs/recovery-7.md). The usage guide below describes 6.x.
