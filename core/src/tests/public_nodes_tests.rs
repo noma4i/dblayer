@@ -826,3 +826,57 @@ async fn explicit_login_over_an_empty_store_is_refused_before_any_attempt() {
         assert_eq!((attempts() - prior, progress()), (0, (1, 0, 0)), "preservation: the restored open used the transport or a login");
     }).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn explicit_login_over_an_unavailable_store_without_a_retry_is_refused_with_storage() {
+    let keys = Peer::new();
+    let (server_key, pin) = (keys.1.clone(), keys.2.clone());
+    within(async {
+        let vault = Arc::new(Vault::default());
+        let (http, database, clock, directory) = signed_database_with(keys, vault.clone()).await;
+        let original = database.session_status().expect("setup: status refused");
+        database.close_database().await.expect("setup: signed close refused");
+        drop(database);
+        assert!(original.phase == SessionStanding::Active, "setup: the first login is not active");
+        // Compared only, never formatted.
+        let secret = vault.get().expect("setup: credential store refused");
+        assert!(secret.is_some(), "setup: the login left no credential");
+        let (attempts, writes) = (http.attempts.load(Ordering::SeqCst), vault.1.load(Ordering::SeqCst));
+        let effects = || (http.attempts.load(Ordering::SeqCst) - attempts, vault.1.load(Ordering::SeqCst) - writes);
+
+        // Never unlocked and no foreground observer: nothing here asks for a retry.
+        let port = Arc::new(LockedPort::new(vault.clone()));
+        let ports = signed_ports(http.clone(), server_key, pin, port.clone());
+        let config = Config { path: Some(directory.path().join("signed.sqlite").to_str().unwrap().to_owned()) };
+        let reopened = OpenDatabase::new().open_with_clock(config, schema(), ports, clock, operations(), None).await.expect("setup: reopen over a failing store refused");
+        reopened.set_online(true).await.expect("setup: online switch refused over a failing store");
+        assert!(port.failed.load(Ordering::SeqCst) > 0, "setup: the port failed no read");
+        assert_eq!(effects(), (0, 0), "setup: (transport attempts, store writes) before signIn");
+
+        // Never unlocked, so every store read counts as failed.
+        let reads = port.failed.load(Ordering::SeqCst);
+        // The accepted body and the error detail are dropped unread.
+        let login = reopened.session_call("signIn".into(), json!({"value":"account"}).to_string());
+        let decision = match tokio::time::timeout(Duration::from_secs(2), login).await {
+            Err(_) => "unanswered".to_owned(),
+            Ok(Ok(_)) => "accepted".to_owned(),
+            Ok(Err(DbError::Storage { .. })) => "storage".to_owned(),
+            Ok(Err(DbError::Session { code, .. })) => format!("session {code:?}"),
+            Ok(Err(_)) => "another error".to_owned(),
+        };
+        let at_answer = effects();
+        let closed = match tokio::time::timeout(Duration::from_secs(2), reopened.close_database()).await {
+            Err(_) => "unanswered",
+            Ok(Ok(())) => "closed",
+            Ok(Err(_)) => "refused",
+        };
+        drop(reopened);
+        let retained = matches!(vault.get(), Ok(current) if current == secret);
+        let rereads = port.failed.load(Ordering::SeqCst) - reads;
+        assert_eq!(
+            (decision.as_str(), at_answer, effects(), rereads, retained, closed),
+            ("storage", (0, 0), (0, 0), 0, true, "closed"),
+            "(signIn outcome, (attempts, store writes) at answer, after close, store reads from signIn through close, original key retained, close)"
+        );
+    }).await;
+}
