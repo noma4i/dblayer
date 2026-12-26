@@ -193,6 +193,12 @@ An account list requires a verified active account, even when all rows are local
 Without access, a direct query must return `NoSession`. A subscription must deliver `SessionEnded` once and then return no item.
 An authorized empty list delivers a snapshot with zero rows.
 
+In the 7.0 design, Rust checks access when you request the list and again before admitting it.
+If access ends while the first snapshot is loading, the reader receives `SessionEnded` and then no further items.
+Signing in again with the same account requires a new subscription.
+Switching delegated subjects also ends readers tied to the previous subject, even if you switch back.
+A device-only list survives account changes. Resetting its own source ends it with `Closed`.
+
 **Development build warning.** In Rust host checks, a signed-out subscription returned an empty snapshot with or without session ports.
 After reopening a populated file without verification ports, the first snapshot contained the saved account row.
 Reopening with the original ports restored the same account, row ID, revision and values.
