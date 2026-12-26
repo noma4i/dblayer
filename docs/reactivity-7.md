@@ -35,6 +35,8 @@ Rust host checks expose gaps on the development branch. With no note reader, a l
 
 Rust reserves the call order before scheduling work. Keeping a used call handle cannot delay the next operation. Releasing it cannot detach the subscription.
 
+A Rust value clone of the root database shares the same open database. It sees changes made through the original after cloning. When the caller drops the opener and original handle, the surviving clone can still open a list subscription. The same reader receives the initial snapshot and subsequent edits.
+
 For a change stream, Rust records a position among Store writes. The stream excludes earlier commits even if their notifications arrive late. It includes later commits even before the first reader asks for a value. For example, if A committed before registration and B committed before the first claim, the reader receives Ready followed by B.
 
 Cancelling a pending subscription withdraws it without waiting for an unused earlier handle. A close that won first leaves Closed. A declaration already refused at admission keeps Invalid. The first valid reader can consume that result once.
