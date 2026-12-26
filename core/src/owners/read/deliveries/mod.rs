@@ -650,8 +650,13 @@ fn lower(peers: DeliveryPeers, revision: i64, stream: StreamId, machine: &Delive
     }
 }
 
-fn open(state: &mut DeliveriesState, stream: StreamId, epoch: Epoch, identity: bool, revision: i64, (mut view, valid, deferred): (View, bool, Option<Deferred>), out: &mut Effects<Deliveries>) {
+fn open(state: &mut DeliveriesState, stream: StreamId, epoch: Epoch, identity: bool, revision: i64, prepare: impl FnOnce() -> (View, bool, Option<Deferred>), out: &mut Effects<Deliveries>) {
     if state.streams.contains_key(&stream) { return; }
+    if state.closing {
+        state.streams.insert(stream, Delivery::ended(View::invalid(), epoch, EndCause::Closed));
+        return;
+    }
+    let (mut view, valid, deferred) = prepare();
     state.revision = state.revision.max(revision);
     view.deferred_rows = deferred.as_ref().filter(|_| view.kind.reads_rows()).map_or_else(Vec::new, |deferred| deferred.temps.iter().map(|(model, id)| (crate::store::ddl::table_name(model), id.clone())).collect());
     let mut fx = Vec::new();
@@ -680,16 +685,16 @@ impl StateOwner for Deliveries {
         let mut out: Effects<Self> = Vec::new();
         match input {
             DeliveryInput::OpenEntity { stream, prepare, epoch, identity, revision } => {
-                let (view, valid, deferred) = match (prepare.0)() {
+                let prepared = || match (prepare.0)() {
                     Some((view, deferred)) => (view, true, deferred),
                     None => (View::invalid(), false, None),
                 };
-                open(state, stream, epoch, identity, revision, (view, valid, deferred), &mut out);
+                open(state, stream, epoch, identity, revision, prepared, &mut out);
                 if let Some(machine) = state.streams.get_mut(&stream) { machine.live_token = prepare.1; }
                 state.settle(stream);
             }
             DeliveryInput::Open { stream, view, epoch, identity, valid, revision, deferred } => {
-                open(state, stream, epoch, identity, revision, (view, valid, deferred), &mut out);
+                open(state, stream, epoch, identity, revision, || (view, valid, deferred), &mut out);
             }
             DeliveryInput::ReadDone { stream, read_id, revision, position, relevant, touching, data } => on(state, stream, &mut out, |machine, fx| machine.read_done(read_id, ReadVersion { revision, position, relevant, touching }, data, fx)),
             DeliveryInput::TaskFailed { id } => {

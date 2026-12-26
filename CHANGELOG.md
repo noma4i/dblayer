@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- End new subscriptions during observer shutdown without waiting for the observer to return.
+
 ## 6.63.0 - 2026-12-23
 
 ### Added

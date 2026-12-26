@@ -70,6 +70,8 @@ After the iterator consumes that result, cleanup cannot produce a second ending.
 
 Each reader belongs to one subscription. Using another subscription's reader returns the same generic Invalid error before cancellation, while the final result is pending and after it has been read. Closing the database preserves this rule. Only the original reader can consume its final result.
 
+If you subscribe through a retained database handle while the platform observer is stopping, the first read returns Closed. It does not wait for the observer or return cached rows. The next read returns no item. The database still waits for the observer to stop before completing close.
+
 ### Opening the same database again
 
 Closing the database ends each live iterator with Closed. If cancellation already won, the original iterator keeps Cancelled until its first successful read of that result. You can consume the result even after reopening the same file.
