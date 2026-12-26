@@ -23,6 +23,14 @@ We copied the closed database after each of these 2 checks. The first copy conta
 The copy after the schema change contained the new column and 0 rows.
 This separate diagnostic used 1 process and a development database. It did not test a released installation.
 
+In a separate Rust host check, we built the writer from release 6.62.0 sources.
+Its local model declared no scope. The writer verified the synthetic row ID, text and revision after reopening.
+The development reader opened 2 separate copies with device scope and no login.
+With unchanged fields the query returned exactly 1 row with the expected text.
+With 1 added nullable field the database opened successfully but the query returned 0 rows.
+We did not compare IDs or revisions across versions or test a shipped app, Swift or Kotlin.
+This check cannot establish device ownership. Keep the original installation intact until the upgrade preserves the row.
+
 Without session verification ports, a direct create on an account or subject model fails with `NoSession`.
 The caller receives no receipt. Device creates on the same database remain available.
 Swift and Kotlin host checks covered account refusal between device writes.
