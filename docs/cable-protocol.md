@@ -116,8 +116,26 @@ DBlayer.cableCloses().collect { item ->
 ## Subscriptions
 
 Opening goes through the challenge, the channel confirmation, hello and an encrypted ready.
-Each subscription gets its own string id. The `subscribed` confirmation yields `Ready`. A `next` message yields a GraphQL response.
+Each subscription gets its own string id. The `subscribed` confirmation marks the wire subscription ready inside the core. A `next` message yields a GraphQL response.
 Cancel sends `unsubscribe` for the chosen id only. The last cancel closes the socket.
+
+### Subscription lifetime in DBLayer 7
+
+Share one active subscription for equal operations and variables within the same access scope.
+Give each new attempt a fresh id on that socket, including a retry or an immediate return to the same screen.
+An update already in transit for the retired id cannot change the new reader or its stored row.
+The same rule applies to late confirmations, refusals and completions.
+
+Local reader registration and server confirmation are separate. A local reader can be ready while its subscription awaits confirmation.
+Hold early data in receive order. If confirmation takes 10 seconds, retire that attempt and report a gap.
+With continuing demand, a completion or a retryable error also starts a retry after backoff.
+A permanent refusal affects only its subscription key. A new eligible reader can request it again.
+
+If a remote selection lost coverage, keep the repair request until a covering read restores it.
+During recovery, only a read started after confirmation restores live coverage.
+Without live demand, a later explicit read can restore cached freshness. A later live subscription still checks the uncovered interval.
+An event reader alone grants no permission to fetch a row. A passive reader starts no repair.
+Keep the declared gap policy for selections that retain their contents without a reread.
 
 ### Server codes and subscription refusals
 
@@ -133,7 +151,7 @@ The client validates code shapes without copying the server's vocabulary.
 | `t` and field names | Closed message grammar. Unknown message types and fields remain invalid                         |
 
 An `error` for a subscription contains its `id`, `code` and `retryable`, without a message or reason field.
-With `retryable=false`, the models of that subscription leave the live set. Their `scope.events(Model)` streams end with `ended(invalid)`. Windows of those models get no error and keep their normal freshness rules. The subscription opens again only when a new reader asks for live data. The foreground event and the return of the network do not restart it.
+With `retryable=false`, stop that subscription. Its dependent event streams end with `ended(invalid)`. Other keys for the same model stay active. Windows get no error. The subscription opens again only when a new reader asks for live data. The foreground event and the return of the network do not restart it.
 With `retryable=true`, the readers of `scope.events(Model)` get `gap`, and the subscription retries after backoff.
 Code spelling never selects retry behavior. For example, `REFUSED` can stop or retry according to the flag.
 Removing the last subscription closes the socket without cable retry attempts, timers or a new connection.
@@ -159,7 +177,7 @@ A local scope with `subscribe` opens the subscription at the first reader. It re
 Events are lost while no reader exists. The server does not replay them.
 Records of undeclared areas are ignored and are not counted. A record without area, id or kind increases `refusedEvents` of `subscriptionCensus()`.
 After missed events from a broken subscription or lost channel, the library marks observed selections of affected models for rereading.
-The mark survives an app restart and is cleared only by a load started after the mark.
+The mark survives an app restart. A load must start after the mark and satisfy the coverage rules above.
 Time-based freshness does not clear the mark, even when the selection is fresh.
 Node reads and remote relations default to `5.minutes`. A zero duration always expires. The first `Ready` starts no extra reread.
 Expiration alone starts no request. Received events still trigger their normal immediate reread.
@@ -170,7 +188,7 @@ If no pong arrives within 10 seconds, the client closes the socket and reopens i
 A pong confirms the outstanding ping only when it echoes that ping's `ts`, so delayed pongs cannot confirm a later ping.
 The pending socket receive survives timer, subscription and cancellation events until it returns a frame or the connection closes.
 The client reads its credential before opening a socket. A handshake timeout closes the socket.
-Without subscriptions there are no connections and no timers. Failed opens and closes before any server frame increase a cable backoff: 1 s doubling to 30 s with 20% jitter.
+Without subscriptions there are no connections and no timers. Failed opens and closes before any admitted subscription data increase the reconnect delay. It starts at 1 s and doubles to 30 s with 20% jitter.
 Each session owns its jitter seed, allocated from an atomic session counter without reading a clock.
 The first event of a subscription resets the counter. Ready and `subscribed` do not reset it.
 Unknown subscription ids and malformed or empty responses preserve the retry count and pending ping deadline.
@@ -185,7 +203,7 @@ The platform observer reports the connection state to the core, which passes it 
 | 4401                                                     | The session ends like after a revoked answer. No socket reopens                                |
 | 4403, ACCOUNT_LOCKED or LOGGED_OUT                       | Reopen with backoff, like a dropped connection                                                 |
 | 4429                                                     | Reopen after the longer of the backoff and `retryAfter` seconds of a JSON close reason, 5 s without it |
-| 1003, 1006, 4400, 4408, 4409, 4430, 4500, 4503           | Reopen with backoff. A close before the first server frame after ready keeps growing the delay |
+| 1003, 1006, 4400, 4408, 4409, 4430, 4500, 4503           | Reopen with backoff. A close before the first admitted subscription data keeps growing the delay |
 
 Only close code 4401 ends the session. Cable receives only the function that reads the credential.
 A subscription failure never reaches the `error` of a list or entity stream: windows keep their own load state. User-initiated configuration requests and queries remain available.
