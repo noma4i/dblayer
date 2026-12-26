@@ -2,7 +2,7 @@ use std::io::{Read, Write};
 use std::sync::Arc;
 
 use crate::ffi::{Cell, Config, ConfigCode, Database, DbError, OpenDatabase, OpenOptions, OpenPorts, QuerySpec, TestClock, WireFile};
-use crate::schema::{EphemeralSpec, FieldSpec, ModelSpec, Storage};
+use crate::schema::{EphemeralSpec, FieldSpec, ModelSpec, Partition, Storage};
 use crate::test_wait::within;
 use crate::value::ScalarKind;
 
@@ -434,15 +434,15 @@ async fn malformed_local_partition_is_refused_before_any_file() {
             text
         };
         let owner = OpenDatabase::new();
-        let open = |folder: &str, members: &str| {
+        let open = |folder: &str, text: String| {
             let folder = directory.path().join(folder);
             std::fs::create_dir(&folder).unwrap();
             let config = Config { path: Some(folder.join("notes.sqlite").to_str().unwrap().to_owned()) };
-            owner.open(config, descriptor(members), OpenOptions::default(), OpenPorts::default(), None)
+            owner.open(config, text, OpenOptions::default(), OpenPorts::default(), None)
         };
 
         for scope in ["device", "account", "subject"] {
-            let control = open(scope, &format!(r#""partition":"{scope}""#)).await.unwrap_or_else(|error| panic!("setup: the {scope} control must open: {error:?}"));
+            let control = open(scope, descriptor(&format!(r#""partition":"{scope}""#))).await.unwrap_or_else(|error| panic!("setup: the {scope} control must open: {error:?}"));
             if scope == "device" {
                 control.create(control.session_epoch(), "Note".into(), r#"{"text":"kept"}"#.into(), "{}".into()).await.expect("setup: the declared model must accept a device row");
             }
@@ -452,8 +452,40 @@ async fn malformed_local_partition_is_refused_before_any_file() {
         let absent: serde_json::Value = serde_json::from_str(&descriptor("")).unwrap();
         assert!(absent["models"][0].get("partition").is_none(), "setup: the absent case must not carry the member, not even as null: {absent}");
 
+        let mut keyed = ModelSpec::new("Note", vec![FieldSpec::scalar("id", ScalarKind::Id), FieldSpec::scalar("code", ScalarKind::Str)]);
+        keyed.storage = Storage::Local;
+        keyed.unique_key = vec!["code".into()];
+        keyed.partition = Some(Partition::Account);
+        // Read from the typed serialization itself: a parsed JSON map sorts its members and loses the declaration order.
+        struct Names;
+        impl<'de> serde::de::Visitor<'de> for Names {
+            type Value = Vec<String>;
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("an object")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut members: A) -> Result<Vec<String>, A::Error> {
+                let mut names = Vec::new();
+                while let Some((name, _)) = members.next_entry::<String, serde::de::IgnoredAny>()? {
+                    names.push(name);
+                }
+                Ok(names)
+            }
+        }
+        let typed = serde_json::to_string(&keyed).unwrap();
+        let order = serde::Deserializer::deserialize_map(&mut serde_json::Deserializer::from_str(&typed), Names).unwrap();
+        let shared = ["key", "fields", "associations", "relations", "indexes", "unique_key", "actions", "ephemeral", "storage", "partition"];
+        assert!(order.iter().take(shared.len()).eq(shared.iter()), "setup: the declaration order changed, the positional case no longer matches it: {typed}");
+        let keyed = serde_json::to_value(keyed).unwrap();
+        let values = shared.map(|member| keyed[member].clone());
+        // Only these ten members, so the object and the positional case lean on the same defaults for the rest.
+        let object: serde_json::Map<_, _> = shared.iter().map(|member| member.to_string()).zip(values.clone()).collect();
+        let control = open("keyed", serde_json::json!({"models": [object]}).to_string()).await.unwrap_or_else(|error| panic!("setup: the ten-member object control must open, a later member may have lost its default: {error:?}"));
+        control.close_database().await.unwrap();
+        assert!(directory.path().join("keyed/notes.sqlite").is_file(), "setup: the keyed object control must store on disk");
+        let positional = serde_json::json!({"models": [values]}).to_string();
+
         let mut failures = Vec::new();
-        for (case, members) in [
+        let named = [
             ("absent", ""),
             ("object", r#""partition":{"account":null}"#),
             ("repeated", r#""partition":"account","partition":"device""#),
@@ -463,8 +495,10 @@ async fn malformed_local_partition_is_refused_before_any_file() {
             ("boolean", r#""partition":true"#),
             ("number", r#""partition":1"#),
             ("array", r#""partition":["account"]"#),
-        ] {
-            match open(case, members).await {
+        ]
+        .map(|(case, members)| (case, descriptor(members)));
+        for (case, text) in named.into_iter().chain([("positional", positional)]) {
+            match open(case, text).await {
                 Ok(database) => {
                     database.close_database().await.unwrap();
                     failures.push(format!("{case}: unexpected success, expected Invalid"));
