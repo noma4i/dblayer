@@ -36,10 +36,12 @@ With unchanged fields, the query returned 1 row. A separate SQL comparison match
 With 1 added nullable field, the database opened successfully but the query returned 0 rows.
 The new column existed and the table was empty. All 3 inspection copies passed SQLite integrity checks.
 An integrity check alone cannot establish that an upgrade preserved application data.
-We repeated the check with a separate writer built from the 6.55.1 release sources.
+We repeated the check with separate writers built from the 6.55.1 and 6.57.0 release sources.
+The two databases started with different core formats and the same model fingerprint.
+The reader changed the core format in both trials for each writer.
 The ID lookup and the query both found the original row with unchanged fields.
 After the nullable addition, neither found the row. The table contained 0 rows after close.
-Neither host check established device ownership or exercised a shipped app, Swift or Kotlin.
+These host checks did not establish device ownership or exercise a shipped app, Swift or Kotlin.
 
 In a separate Rust host check, we built the writer from release 6.62.0 sources.
 Its local model declared no scope. The writer verified the synthetic row ID, text and revision after reopening.
