@@ -260,6 +260,17 @@ Only an authorized change of sequence starts a new numbered pair for that operat
 Both transmissions count toward the send limit. If the hash used the last attempt, DBLayer saves the full document selection.
 It waits for explicit recovery before sending that document, even after reopening.
 
+### Missing local data after a transport task panics
+
+The development build failed a Rust host diagnostic. DBLayer 7.0 must restore the confirmed row after recovery.
+The test server executed a create once. The test triggered a panic in the transport task before it returned the reply.
+After the operations stream ended, the test closed the database and reopened it offline.
+The temporary row and queued create were still present.
+After reconnect, the server received the original document request again. The queue emptied, but the local collection was empty.
+Both remained empty after another orderly close and offline open.
+
+If this happens, check the server result before submitting another create. An empty local queue does not establish that the write failed.
+
 ### Discard after a lost reply
 
 **The development build can lose track of an executed create.** In a host check, the test peer executed the full document after the queue reported `Failed`.
