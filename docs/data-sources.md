@@ -5,6 +5,9 @@ This guide describes the 7.0 design. The declarations below target 7.0. For the 
 **Compiler status.** The development compiler rejects the top-level `source` declaration, the model option `source:` and `storage: :replica`.
 The named-source examples below cannot compile yet. Removing the source also removes the information needed to distinguish public and private data.
 
+The 7.0 design checks every declaration, including unused sources. An unused GraphQL declaration beside a local model needs no schema or query.
+Binding a model or operation to GraphQL requires the pinned schema for that source.
+
 Do not add source names by editing the compiled descriptor. In a Rust host check, the development reader opened a device model with an unrecognized `source` string.
 It also opened a separate database with an unrecognized top-level `sources` string. Both allowed local writes and reads. Successful open alone cannot verify a source binding.
 
