@@ -18,7 +18,7 @@ use crate::transport::TransferIdentity;
 const CHALLENGE: [u8; 32] = [9; 32];
 const PRIVATE_KEY: [u8; 32] = [7; 32];
 /// The bound of the journal, of the sockets and of the server frames queued for one socket.
-const JOURNAL_LIMIT: usize = 32;
+const JOURNAL_LIMIT: usize = 64;
 const SOCKET_LIMIT: usize = 4;
 const WIRE_LIMIT: usize = 16;
 /// The whole life of one delivery. Not shorter than the test work bound, and below the process deadline.
@@ -26,9 +26,9 @@ const DELIVERY_LIFETIME: Duration = Duration::from_secs(8);
 
 fn decoded(text: &str) -> Vec<u8> { URL_SAFE_NO_PAD.decode(text).unwrap() }
 
-/// One act of a socket, named by the order of its open. `Sent` holds the decrypted client frame.
+/// One act of a socket, named by the order of its open. `Sent` holds the decrypted client frame, `Closed` the code of the client.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) enum Entry { Opened(usize), Sent(usize, Value), Closed(usize), Cancelled(usize) }
+pub(super) enum Entry { Opened(usize), Sent(usize, Value), Closed(usize, u16), Cancelled(usize) }
 
 /// The acts in their order. `dropped`: a bound was reached, so the journal is no full evidence.
 #[derive(Clone, Default)]
@@ -39,7 +39,7 @@ fn record(journal: &watch::Sender<Journal>, entry: Entry) {
 }
 
 /// What the server side of one socket hands to the client, in order.
-enum Wire { Challenge(Value), Confirm(Value), Key([u8; 32]), Frame(Value), Hold(oneshot::Receiver<()>), Ended(u16), Cancel }
+enum Wire { Challenge(Value), Confirm(Value), Key([u8; 32]), Frame(Value), Hold(oneshot::Receiver<()>), Reached(oneshot::Sender<()>), Ended(u16), Cancel }
 
 fn queue(journal: &watch::Sender<Journal>, wire: &mpsc::Sender<Wire>, item: Wire) {
     // A closed queue is an ended socket, a full one lost evidence.
@@ -83,6 +83,8 @@ async fn deliver(mut wire: mpsc::Receiver<Wire>, events: Arc<dyn CableEvents>, j
                 journal.send_modify(|journal| journal.dropped = true);
                 break;
             },
+            // Nobody waiting is no loss of evidence.
+            Wire::Reached(reached) => { let _ = reached.send(()); }
             // The end of the socket ends this task and lets the client events go.
             Wire::Ended(code) => { events.ended(Some(code), None, None); break; }
             Wire::Cancel => break,
@@ -112,7 +114,12 @@ impl CableTransport {
 
     /// `sent` among the entries from the journal index `from` on.
     pub(super) async fn sent_after(&self, from: usize, wanted: impl Fn(&Value) -> bool) -> Option<(usize, Value)> {
-        let found = |journal: &Journal| journal.entries.iter().skip(from).find_map(|entry| match entry { Entry::Sent(socket, frame) if wanted(frame) => Some((*socket, frame.clone())), _ => None });
+        match self.entry_after(from, |entry| matches!(entry, Entry::Sent(_, frame) if wanted(frame))).await { Some(Entry::Sent(socket, frame)) => Some((socket, frame)), _ => None }
+    }
+
+    /// The first entry from the journal index `from` on that `wanted` accepts. None: none arrived within the bound.
+    pub(super) async fn entry_after(&self, from: usize, wanted: impl Fn(&Entry) -> bool) -> Option<Entry> {
+        let found = |journal: &Journal| journal.entries.iter().skip(from).find(|entry| wanted(entry)).cloned();
         let mut changes = self.journal.subscribe();
         let _ = tokio::time::timeout(Duration::from_secs(2), changes.wait_for(|journal| found(journal).is_some())).await;
         found(&self.journal.borrow())
@@ -125,6 +132,15 @@ impl CableTransport {
         let wire = self.wires.lock().unwrap()[socket].clone();
         queue(&self.journal, &wire, Wire::Hold(released));
         release
+    }
+
+    /// Resolves once every callback queued on this socket before it has returned. It says nothing about what the
+    /// client did with those frames afterwards.
+    pub(super) fn delivered(&self, socket: usize) -> oneshot::Receiver<()> {
+        let (reached, delivered) = oneshot::channel();
+        let wire = self.wires.lock().unwrap()[socket].clone();
+        queue(&self.journal, &wire, Wire::Reached(reached));
+        delivered
     }
 
     /// Sends one server frame on an established socket, after every frame queued on it before.
@@ -192,7 +208,7 @@ impl PlatformSocket for CableSocket {
     }
 
     fn close(&self, code: u16, _: String) {
-        record(&self.journal, Entry::Closed(self.ordinal));
+        record(&self.journal, Entry::Closed(self.ordinal, code));
         self.queue(Wire::Ended(code)); // The native terminal, so a close needs no drain timer.
     }
 

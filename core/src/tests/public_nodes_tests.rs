@@ -1917,7 +1917,10 @@ struct CableStand { http: Arc<SignedPeer>, cable: CableTransport, database: Arc<
 async fn cable_stand(keys: (Peer, String, String), model: ModelSpec) -> CableStand { cable_stand_on(keys, model, TestClock::new(1_000)).await }
 
 /// `cable_stand` over a clock that the test keeps.
-async fn cable_stand_on((peer, server_key, pin): (Peer, String, String), model: ModelSpec, clock: Arc<TestClock>) -> CableStand {
+async fn cable_stand_on(keys: (Peer, String, String), model: ModelSpec, clock: Arc<TestClock>) -> CableStand { cable_stand_with(keys, model, None, clock).await }
+
+/// `cable_stand_on` with one more declared model and the operation of its channel, which no reader holds yet.
+async fn cable_stand_with((peer, server_key, pin): (Peer, String, String), model: ModelSpec, also: Option<(ModelSpec, OperationDefinition)>, clock: Arc<TestClock>) -> CableStand {
     // The control: another channel on the same socket, held to the end, so a lost connection cannot pass as a channel that was withdrawn or never granted.
     let mut control = ModelSpec::new("Tag", vec![FieldSpec::scalar("id", ScalarKind::Id)]);
     control.listens = vec![serde_json::from_value(json!({"subscription":"TagEvents"})).unwrap()];
@@ -1929,8 +1932,13 @@ async fn cable_stand_on((peer, server_key, pin): (Peer, String, String), model: 
     let mut options = operations();
     options.operations.push(OperationDefinition { name: "NoteEvents".into(), document: NOTE_EVENTS.into() });
     options.operations.push(OperationDefinition { name: "TagEvents".into(), document: TAG_EVENTS.into() });
+    let mut models = vec![model, control];
+    if let Some((model, operation)) = also {
+        models.push(model);
+        options.operations.push(operation);
+    }
     let directory = tempfile::tempdir().unwrap();
-    let database = OpenDatabase::new().open_with_clock(Config { path: Some(directory.path().join("cable.sqlite").to_str().unwrap().to_owned()) }, json!({"models":[model, control],"operations":[]}).to_string(), ports, clock, options, None).await.expect("database open refused");
+    let database = OpenDatabase::new().open_with_clock(Config { path: Some(directory.path().join("cable.sqlite").to_str().unwrap().to_owned()) }, json!({"models":models,"operations":[]}).to_string(), ports, clock, options, None).await.expect("database open refused");
     database.set_online(true).await.unwrap();
     database.session_call("signIn".into(), json!({"value":"account"}).to_string()).await.expect("setup: login refused");
     database.nodes(database.session_epoch(), "Note".into(), "byIds".into(), vec!["1".into()]).await.expect("setup: seed refused");
@@ -3061,4 +3069,219 @@ async fn unconfirmed_subscription_is_withdrawn_ten_seconds_after_its_dispatch() 
         assert_eq!(frames, expected, "the client frames: no withdrawal and no new attempt; {evidence}");
     }).await;
     expiry_run.await;
+}
+
+/// What one socket holds while the Note attempt has no confirmation.
+#[derive(Clone, Copy, PartialEq)]
+enum HeldFrames {
+    /// 40 Note changes and 200 control changes behind them, then the confirmation. Then 255 changes are held twice on
+    /// the same socket: by a third channel while the Note reader stays, and by a second Note attempt after its release.
+    Confirmed,
+    /// 40 Note changes, then control changes up to 256 data frames with 216 of them blocked, then one ping as frame 257.
+    Skewed,
+    /// 128 Note changes and 128 control changes, then the release of the Note reader with no frame behind them.
+    Fits,
+    /// 257 data frames: 128 Note changes, then 129 control changes behind them. Neither stage alone reaches 256.
+    Mixed,
+    /// 257 Note changes and no control change, so nothing can leave the socket by an early commit of the control.
+    Provisional,
+    /// The frames of `Mixed` up to 256, then one ping as frame 257.
+    ControlFrame,
+}
+
+/// The first close or pong behind the last data frames, the same behind a late probe ping when neither came without
+/// it, and every close of the socket and whether the probe ping was answered, up to the return of the database close.
+type Crossing = (Option<Entry>, Option<Entry>, Vec<Entry>, bool);
+
+const MEMO_EVENTS: &str = "subscription MemoEvents { memoChanged { __typename id } }";
+
+/// Every frame names its own record, so no later frame covers the values of an earlier one.
+async fn frames_behind_an_unconfirmed_subscription(keys: (Peer, String, String), case: HeldFrames) -> Option<Crossing> {
+    let mut model = shared_note_model();
+    model.relations[0].updates = vec![serde_json::from_value(json!({"subscription":"NoteEvents"})).unwrap()];
+    let mut memo = ModelSpec::new("Memo", vec![FieldSpec::scalar("id", ScalarKind::Id)]);
+    memo.listens = vec![serde_json::from_value(json!({"subscription":"MemoEvents"})).unwrap()];
+    let CableStand { http, cable, database, tags, tags_reader, control_socket, control, directory: _directory } = cable_stand_with(keys, model, Some((memo, OperationDefinition { name: "MemoEvents".into(), document: MEMO_EVENTS.into() })), TestClock::new(1_000)).await;
+    cable.withhold_confirmation(NOTE_EVENTS);
+    let before_target = cable.journal().entries.len();
+    let notes =database.subscribe_values(database.session_epoch(), ReadRequest::Events { model: "Note".into() });
+    let ReadClaim::Claimed { reader: notes_reader } = notes.claim_reader().await else { panic!("setup: the Note events claim was refused") };
+    let (socket, target) = cable.sent_after(before_target, |frame| subscribes(frame, NOTE_EVENTS)).await.expect("setup: no target subscribe");
+    assert_distinct_channel_ids(&control, &target);
+    assert_eq!(socket, control_socket, "setup: one socket for both channels");
+
+    let note = |id: &Value, at: i64| json!({"t":"next","id":id,"result":{"data":{"noteChanged":{"__typename":"Note","id":format!("n{at}"),"text":"held","rank":at}}}});
+    let change = |at: i64| note(&target["id"], at);
+    let tagged = |at: i64| json!({"t":"next","id":control["id"],"result":{"data":{"tagChanged":{"__typename":"Tag","id":format!("b{at}")}}}});
+    let ping = |ts: i64| json!({"t":"ping","ts":ts});
+    let pong = |ts: i64| move |entry: &Entry| matches!(entry, Entry::Sent(_, frame) if frame["t"] == "pong" && frame["ts"] == ts);
+    let mut pings = 0;
+    // At most 15 frames and their ping are unread at any time, far below the mailbox of the socket. The pong shows that
+    // the client received all of them before the next batch leaves.
+    let mut received = async |frames: Vec<Value>| {
+        for batch in frames.chunks(15) {
+            pings += 1;
+            let from = cable.journal().entries.len();
+            for frame in batch { cable.push(socket, frame.clone()); }
+            cable.push(socket, ping(pings));
+            let answer = cable.entry_after(from, pong(pings)).await;
+            assert!(answer.is_some(), "setup: no pong {pings} below the limit; journal {:?}", cable.journal().entries);
+        }
+    };
+
+    // Held before the last frames: 240, or 255, which stays inside 256 together with its ping. The ping leaves the
+    // count when its pong is queued, so no earlier ping is held here.
+    let (provisional, blocked) = match case { HeldFrames::Confirmed => (40, 200), HeldFrames::Skewed => (40, 215), HeldFrames::Mixed | HeldFrames::ControlFrame | HeldFrames::Fits => (128, 127), HeldFrames::Provisional => (255, 0) };
+    received((0..provisional).map(&change).chain((0..blocked).map(&tagged)).collect()).await;
+    let tag_events = async |count: i64| {
+        let mut ids = Vec::new();
+        for _ in 0..count {
+            match bounded("Tag change", tags.pull(tags_reader)).await {
+                Ok(Some(ReadValue::Event { id, .. })) => ids.push(id),
+                other => panic!("no Tag change after {} of them: {other:?}", ids.len()),
+            }
+        }
+        ids
+    };
+    let tag_ids = |count: i64| (0..count).map(|at| format!("b{at}")).collect::<Vec<_>>();
+    if case == HeldFrames::Fits {
+        cable.push(socket, tagged(blocked)); // Data frame 256.
+        // Its callback returned. That is no proof that the client admitted it before the release below.
+        tokio::time::timeout(Duration::from_secs(2), cable.delivered(socket)).await.expect("setup: frame 256 was not delivered").expect("setup: the delivery ended");
+        let before_release = cable.journal().entries.len();
+        tokio::time::timeout(Duration::from_secs(1), notes.cancel()).await.expect("the cancellation was not acknowledged");
+        cable.sent_after(before_release, |frame| frame["t"] == "unsubscribe" && frame["id"] == target["id"]).await.expect("no unsubscribe with 256 data frames on the socket");
+        let drained = tag_events(128).await;
+        let from = cable.journal().entries.len();
+        cable.push(socket, ping(0));
+        let answer = cable.entry_after(from, pong(0)).await;
+        let cut = cable.journal(); // Before the close, which withdraws on its own.
+        database.close_database().await.unwrap();
+
+        assert_eq!(*http.faults.lock().unwrap(), Vec::<Value>::new(), "setup: the peer received an unexpected request");
+        assert!(!cut.dropped, "the journal dropped evidence");
+        assert!(answer.is_some(), "no pong behind the drain; journal {:?}", cut.entries);
+        assert_eq!(drained, tag_ids(128), "the control changes behind the released provisional ones");
+        let lifecycle = cut.entries.iter().filter(|entry| !matches!(entry, Entry::Sent(..))).collect::<Vec<_>>();
+        assert_eq!(lifecycle, [&Entry::Opened(0)], "one socket, open up to the cut");
+        return None;
+    }
+    if case != HeldFrames::Confirmed {
+        let before_crossing = cable.journal();
+        assert!(!before_crossing.dropped, "the journal dropped evidence");
+        assert_eq!(before_crossing.entries.iter().filter(|entry| !matches!(entry, Entry::Sent(..))).collect::<Vec<_>>(), [&Entry::Opened(0)], "setup: the socket left below the limit");
+        let from = before_crossing.entries.len();
+        let answered = pong(0);
+        let ended = |entry: &Entry| matches!(entry, Entry::Closed(..)) || answered(entry);
+        let (first, late) = if matches!(case, HeldFrames::ControlFrame | HeldFrames::Skewed) {
+            // Data frame 256, then the ping as frame 257 of the socket.
+            cable.push(socket, tagged(blocked));
+            cable.push(socket, ping(0));
+            (cable.entry_after(from, ended).await, None)
+        } else {
+            // Held data frames 256 and 257, with no ping behind them: an end that needs one says nothing about them.
+            for at in 0..2 { cable.push(socket, if case == HeldFrames::Mixed { tagged(blocked + at) } else { change(provisional + at) }); }
+            match cable.entry_after(from, |entry| matches!(entry, Entry::Closed(..))).await {
+                Some(close) => (Some(close), None),
+                // The pong shows that the client received past frame 257 and kept the socket.
+                None => { cable.push(socket, ping(0)); (None, cable.entry_after(from, ended).await) }
+            }
+        };
+        // The cut for a single close: a second close up to here is in the journal.
+        database.close_database().await.unwrap();
+        let cut = cable.journal();
+
+        assert_eq!(*http.faults.lock().unwrap(), Vec::<Value>::new(), "setup: the peer received an unexpected request");
+        assert!(!cut.dropped, "the journal dropped evidence");
+        let probed = cut.entries.iter().any(|entry| answered(entry));
+        let closes = cut.entries.into_iter().filter(|entry| matches!(entry, Entry::Closed(at, _) if *at == socket)).collect();
+        return Some((first, late, closes, probed));
+    }
+
+    cable.push(socket, json!({"t":"subscribed","id":target["id"]}));
+    let ready = bounded("Note reader", notes.pull(notes_reader)).await;
+    assert!(matches!(ready, Ok(Some(ReadValue::Ready))), "the Note reader is not ready: {ready:?}");
+    let note_events = async |stream: &ReadStream, reader: u64, count: usize| {
+        let mut changes = Vec::new();
+        for _ in 0..count {
+            match bounded("held Note change", stream.pull(reader)).await {
+                Ok(Some(ReadValue::Event { id, after: Some(row), .. })) => changes.push((id, row.id, row.cells[1].clone())),
+                other => panic!("no held Note change after {} of them: {other:?}", changes.len()),
+            }
+        }
+        changes
+    };
+    let first = note_events(&notes, notes_reader, 40).await;
+    let drained = tag_events(200).await;
+
+    // A third channel holds 255 while the Note reader stays: places returned by a release alone would not fit them.
+    cable.withhold_confirmation(MEMO_EVENTS);
+    let before_memo = cable.journal().entries.len();
+    let memos = database.subscribe_values(database.session_epoch(), ReadRequest::Events { model: "Memo".into() });
+    let ReadClaim::Claimed { reader: memos_reader } = memos.claim_reader().await else { panic!("setup: the Memo events claim was refused") };
+    let (memo_socket, memo) = cable.sent_after(before_memo, |frame| subscribes(frame, MEMO_EVENTS)).await.expect("setup: no Memo subscribe");
+    assert_eq!(memo_socket, socket, "setup: the third channel left the socket");
+    received((0..255).map(|at| json!({"t":"next","id":memo["id"],"result":{"data":{"memoChanged":{"__typename":"Memo","id":format!("m{at}")}}}})).collect()).await;
+    cable.push(socket, json!({"t":"subscribed","id":memo["id"]}));
+    let ready = bounded("Memo reader", memos.pull(memos_reader)).await;
+    assert!(matches!(ready, Ok(Some(ReadValue::Ready))), "the Memo reader is not ready: {ready:?}");
+    let mut memo_ids = Vec::new();
+    for _ in 0..255 {
+        match bounded("held Memo change", memos.pull(memos_reader)).await {
+            Ok(Some(ReadValue::Event { id, .. })) => memo_ids.push(id),
+            other => panic!("no held Memo change after {} of them: {other:?}", memo_ids.len()),
+        }
+    }
+
+    // The second Note attempt on the same socket, withheld again.
+    let before_release = cable.journal().entries.len();
+    tokio::time::timeout(Duration::from_secs(1), notes.cancel()).await.expect("the cancellation was not acknowledged");
+    cable.sent_after(before_release, |frame| frame["t"] == "unsubscribe" && frame["id"] == target["id"]).await.expect("setup: no unsubscribe of the target");
+    cable.withhold_confirmation(NOTE_EVENTS);
+    let before_again = cable.journal().entries.len();
+    let again = database.subscribe_values(database.session_epoch(), ReadRequest::Events { model: "Note".into() });
+    let ReadClaim::Claimed { reader: again_reader } = again.claim_reader().await else { panic!("setup: the second Note events claim was refused") };
+    let (again_socket, renewed) = cable.sent_after(before_again, |frame| subscribes(frame, NOTE_EVENTS)).await.expect("setup: no second target subscribe");
+    assert_eq!(again_socket, socket, "setup: the second attempt left the socket");
+    assert_distinct_channel_ids(&control, &renewed);
+    assert_ne!(renewed["id"], target["id"], "setup: the second attempt repeats the id of the first");
+    received((40..295).map(|at| note(&renewed["id"], at)).collect()).await;
+    cable.push(socket, json!({"t":"subscribed","id":renewed["id"]}));
+    let ready = bounded("second Note reader", again.pull(again_reader)).await;
+    assert!(matches!(ready, Ok(Some(ReadValue::Ready))), "the second Note reader is not ready: {ready:?}");
+    let second = note_events(&again, again_reader, 255).await;
+    let stored = database.read_row(database.session_epoch(), "Note".into(), "n294".into()).await.expect("stored read refused").map(|row| (row.id, row.cells));
+    let cut = cable.journal(); // Before the close, which withdraws on its own.
+    database.close_database().await.unwrap();
+
+    assert_eq!(*http.faults.lock().unwrap(), Vec::<Value>::new(), "setup: the peer received an unexpected request");
+    assert!(!cut.dropped, "the journal dropped evidence");
+    let expected = |range: std::ops::Range<i64>| range.map(|value| (format!("n{value}"), format!("n{value}"), Cell::Int { value })).collect::<Vec<_>>();
+    assert_eq!(first, expected(0..40), "the changes of the first attempt in receive order");
+    assert_eq!(drained, tag_ids(200), "the control changes in receive order");
+    assert_eq!(memo_ids, (0..255).map(|at| format!("m{at}")).collect::<Vec<_>>(), "the changes of the third channel in receive order");
+    assert_eq!(second, expected(40..295), "the changes of the second attempt in receive order");
+    assert_eq!(stored, Some(("n294".to_string(), vec![Cell::Text { value: "held".into() }, Cell::Int { value: 294 }])), "the stored last Note");
+    let lifecycle = cut.entries.iter().filter(|entry| !matches!(entry, Entry::Sent(..))).collect::<Vec<_>>();
+    assert_eq!(lifecycle, [&Entry::Opened(0)], "one socket, open up to the cut");
+    None
+}
+
+/// V781: provisional and blocked frames of one socket share a capacity of 256, confirmation and drain return it, and
+/// going past it ends the socket once with 1013. The share of unread data frames is not isolated. That the client
+/// admitted data frame 256 before any later stimulus is not observed, so the crossing may end it at 256 or at 257.
+#[tokio::test(flavor = "multi_thread")]
+async fn unconfirmed_subscription_holding_past_the_socket_capacity_ends_it_with_1013() {
+    let [mixed_keys, provisional_keys, ping_keys, skewed_keys] = [Peer::new(), Peer::new(), Peer::new(), Peer::new()];
+    let [fits_keys, confirmed_keys] = [Peer::new(), Peer::new()];
+    let mixed = within(frames_behind_an_unconfirmed_subscription(mixed_keys, HeldFrames::Mixed)).await;
+    let provisional = within(frames_behind_an_unconfirmed_subscription(provisional_keys, HeldFrames::Provisional)).await;
+    let control_frame = within(frames_behind_an_unconfirmed_subscription(ping_keys, HeldFrames::ControlFrame)).await;
+    let skewed = within(frames_behind_an_unconfirmed_subscription(skewed_keys, HeldFrames::Skewed)).await;
+    // Printed before the positive controls, so their failure keeps these observations.
+    eprintln!("V781 (first end, end behind a late probe, closes, probe answered): mixed {mixed:?}; provisional only {provisional:?}; ping as frame 257 {control_frame:?}; 216 blocked {skewed:?}");
+    within(frames_behind_an_unconfirmed_subscription(fits_keys, HeldFrames::Fits)).await;
+    within(frames_behind_an_unconfirmed_subscription(confirmed_keys, HeldFrames::Confirmed)).await;
+    let ended = Some((Some(Entry::Closed(0, 1013)), None, vec![Entry::Closed(0, 1013)], false));
+    assert_eq!([mixed, provisional, control_frame, skewed], [ended.clone(), ended.clone(), ended.clone(), ended], "(mixed, provisional only, ping as frame 257, 216 blocked), one socket past 256 frames");
 }
