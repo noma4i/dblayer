@@ -89,6 +89,8 @@ When the server confirms that it lacks the document for a hash, DBLayer sends th
 Both attempts use the same request ID, sequence, credential, variables and response key.
 Each transmission uses a fresh envelope. The application keeps the original receipt.
 Only an authorized change of sequence starts a new numbered pair for that operation.
+Both transmissions count toward the send limit. If the hash used the last attempt, DBLayer saves the full document selection.
+It waits for explicit recovery before sending that document, even after reopening.
 
 ### Discard after a lost reply
 
@@ -111,7 +113,26 @@ The diagnostic exposed another risk. The transport received a further hash attem
 In a separate host check, connectivity dropped during attempt 40. The restored queue still showed 40 attempts.
 Returning online sent the same create again. The queue count alone cannot establish how many requests reached the transport.
 The 7.0 design requires the disputed request to stop at that limit. Reopening grants no extra attempts.
-Explicit recovery resumes the same request with a new bounded allowance.
+### When a numbered write reaches its limit
+
+The following behavior is a 7.0 design requirement. The current implementation has not passed acceptance.
+
+After 40 sends, an unresolved queued write enters `BudgetBlocked`. Confirmation reports `BudgetExhausted` with the same occurrence ID.
+An ordinary retry leaves the count unchanged. Reconnecting, unlocking and reopening never replenish it.
+A new durable edit still gets a receipt. Its optimistic changes remain visible while it waits for the number.
+Immediate numbered calls, including logout, report the block. Local account retirement remains available.
+
+Offer resume only when the current snapshot supplies a token. All members of a joint final share one allowance.
+After the user chooses resume, pass that token once. A second command cannot grant another allowance for the same occurrence.
+`Resumed` authorizes the pending request or its required successor. It does not confirm delivery.
+After 5 sends from the new grant, 35 remain. The cycle has used 45 sends in total.
+
+If the answer is lost, read the occurrence ID and grant ordinal again. A stale token cannot tell you whether the earlier command succeeded.
+After an access change, use the token from the new snapshot. Never repeat the command automatically.
+If DBLayer cannot verify the saved allowance during upgrade, retain the original installation for recovery.
+Once a direct request disappears, its absence cannot tell you whether resume succeeded. Never submit a replacement based on that observation.
+Trust verification does not replenish the allowance. A completed write cannot execute again through resume.
+After cancellation, a file initiation can still require cleanup. This cannot restart the upload.
 
 ### Confirmation during recovery
 
