@@ -32,9 +32,14 @@ fn decoded(text: &str) -> Vec<u8> { URL_SAFE_NO_PAD.decode(text).unwrap() }
 /// `Abandoned`, the client dropped it, or `Refused`, it returned false after `cancel`.
 /// `Binary` and `PeerEnded` are acts of the server side: that callback is about to run.
 /// `Rejected` is a send that a wrapper answers with false without a `cancel`. It is journaled before the return, so it
-/// does not show that the client took the answer.
+/// does not show that the client took the answer. `Channel` and `Hello` are the raw channel subscribe and hello of the
+/// client, journaled only behind `record_handshake`.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) enum Entry { Opened(usize), Sent(usize, Value), Held(usize, Value), Abandoned(usize), Refused(usize), Closed(usize, u16), Cancelled(usize), Binary(usize), Rejected(usize), PeerEnded(usize) }
+pub(super) enum Entry { Opened(usize), Sent(usize, Value), Held(usize, Value), Abandoned(usize), Refused(usize), Closed(usize, u16), Cancelled(usize), Binary(usize), Rejected(usize), PeerEnded(usize), Channel(usize), Hello(usize) }
+
+/// What a test asks of the raw handshake: its record, and a peer close that answers the next channel subscribe.
+#[derive(Default)]
+struct Handshake { recorded: AtomicBool, end: Mutex<Option<(u16, &'static str)>> }
 
 /// The subscribe whose native send a test keeps pending, by its document, and the release of that send.
 type HeldSend = Arc<Mutex<Option<(String, oneshot::Receiver<()>)>>>;
@@ -122,18 +127,25 @@ async fn deliver(mut wire: mpsc::Receiver<Wire>, events: Arc<dyn CableEvents>, j
 }
 
 /// The signed peer with a scripted cable. A socket opens with a challenge and can reach the established state, unless
-/// `end_next_open` closes it first.
+/// `end_next_open` or `end_next_channel` closes it first.
 #[derive(Clone)]
-pub(super) struct CableTransport { http: Arc<SignedPeer>, pin: String, journal: Arc<watch::Sender<Journal>>, wires: Arc<Mutex<Vec<mpsc::Sender<Wire>>>>, withheld: Arc<Mutex<Option<String>>>, unconfirmed: Arc<Mutex<Option<Value>>>, held: HeldSend, early_end: Arc<Mutex<Option<(u16, &'static str)>>>, runtime: tokio::runtime::Handle }
+pub(super) struct CableTransport { http: Arc<SignedPeer>, pin: String, journal: Arc<watch::Sender<Journal>>, wires: Arc<Mutex<Vec<mpsc::Sender<Wire>>>>, withheld: Arc<Mutex<Option<String>>>, unconfirmed: Arc<Mutex<Option<Value>>>, held: HeldSend, early_end: Arc<Mutex<Option<(u16, &'static str)>>>, handshake: Arc<Handshake>, runtime: tokio::runtime::Handle }
 
 impl CableTransport {
     pub(super) fn new(http: Arc<SignedPeer>, pin: String) -> Self {
-        Self { http, pin, journal: Arc::new(watch::Sender::new(Journal::default())), wires: Default::default(), withheld: Default::default(), unconfirmed: Default::default(), held: Default::default(), early_end: Default::default(), runtime: tokio::runtime::Handle::current() }
+        Self { http, pin, journal: Arc::new(watch::Sender::new(Journal::default())), wires: Default::default(), withheld: Default::default(), unconfirmed: Default::default(), held: Default::default(), early_end: Default::default(), handshake: Default::default(), runtime: tokio::runtime::Handle::current() }
     }
 
     /// The next socket gets no challenge: the one callback queued for it is the peer's close, so it never gets ready. The
     /// close is not ordered against the return of the open call.
     pub(super) fn end_next_open(&self, code: u16, reason: &'static str) { *self.early_end.lock().unwrap() = Some((code, reason)); }
+
+    /// The next channel subscribe gets the peer's close in place of its confirmation, so that socket got a challenge and
+    /// the client has no turn for its hello.
+    pub(super) fn end_next_channel(&self, code: u16, reason: &'static str) { *self.handshake.end.lock().unwrap() = Some((code, reason)); }
+
+    /// Journals the raw channel subscribe and hello of every socket from now on.
+    pub(super) fn record_handshake(&self) { self.handshake.recorded.store(true, Ordering::SeqCst); }
 
     /// Keeps the native send of the next subscribe of this document pending until the returned sender is used or the
     /// socket is cancelled. Premise of the stand: a socket whose send did not return through a release stays blocked and
@@ -212,10 +224,12 @@ impl CableTransport {
     }
 }
 
-struct CableSocket { http: Arc<SignedPeer>, journal: Arc<watch::Sender<Journal>>, ordinal: usize, wire: mpsc::Sender<Wire>, withheld: Arc<Mutex<Option<String>>>, unconfirmed: Arc<Mutex<Option<Value>>>, held: HeldSend, silent: AtomicBool, cancelled: Notify, c2s: Mutex<[u8; 32]> }
+struct CableSocket { http: Arc<SignedPeer>, journal: Arc<watch::Sender<Journal>>, ordinal: usize, wire: mpsc::Sender<Wire>, withheld: Arc<Mutex<Option<String>>>, unconfirmed: Arc<Mutex<Option<Value>>>, held: HeldSend, handshake: Arc<Handshake>, silent: AtomicBool, cancelled: Notify, c2s: Mutex<[u8; 32]> }
 
 impl CableSocket {
     fn queue(&self, item: Wire) { queue(&self.journal, &self.wire, item); }
+
+    fn raw(&self, entry: Entry) { if self.handshake.recorded.load(Ordering::SeqCst) { record(&self.journal, entry); } }
 
     /// Opens the sealed hello, derives both directions and answers the ready frame.
     fn ready(&self, hello: &str) {
@@ -293,11 +307,17 @@ impl PlatformSocket for CableSocket {
     async fn send(&self, text: String) -> bool {
         let command: Value = serde_json::from_str(&text).unwrap();
         if command["command"] == "subscribe" {
-            self.queue(Wire::Confirm(command["identifier"].clone()));
+            self.raw(Entry::Channel(self.ordinal));
+            let end = self.handshake.end.lock().unwrap().take();
+            match end {
+                Some((code, reason)) => self.queue(Wire::Terminal(self.ordinal, code, reason)),
+                None => self.queue(Wire::Confirm(command["identifier"].clone())),
+            }
             return true;
         }
         let data: Value = serde_json::from_str(command["data"].as_str().unwrap()).unwrap();
         if data["action"] == "frame" { return self.take(data["frame"].as_str().unwrap()).await; }
+        self.raw(Entry::Hello(self.ordinal)); // Before the hello is opened, so a bad one is seen too.
         self.ready(data["hello"].as_str().unwrap());
         true
     }
@@ -336,7 +356,7 @@ impl Transport for CableTransport {
         self.runtime.spawn(deliver(queued, events, self.journal.clone()));
         let public = PublicKey::from(&StaticSecret::from(PRIVATE_KEY));
         let challenge = json!({"type":"challenge","v":1,"kid":self.pin,"challenge":URL_SAFE_NO_PAD.encode(CHALLENGE),"x25519":URL_SAFE_NO_PAD.encode(public.as_bytes()),"limits":{"maxFrameBytes":32768,"maxSubscriptions":32}});
-        let socket = CableSocket { http: self.http.clone(), journal: self.journal.clone(), ordinal, wire, withheld: self.withheld.clone(), unconfirmed: self.unconfirmed.clone(), held: self.held.clone(), silent: Default::default(), cancelled: Default::default(), c2s: Default::default() };
+        let socket = CableSocket { http: self.http.clone(), journal: self.journal.clone(), ordinal, wire, withheld: self.withheld.clone(), unconfirmed: self.unconfirmed.clone(), held: self.held.clone(), handshake: self.handshake.clone(), silent: Default::default(), cancelled: Default::default(), c2s: Default::default() };
         match self.early_end.lock().unwrap().take() {
             Some((code, reason)) => socket.queue(Wire::Terminal(ordinal, code, reason)),
             None => socket.queue(Wire::Challenge(challenge)),

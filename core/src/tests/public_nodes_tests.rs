@@ -4130,11 +4130,18 @@ async fn authenticated_revocation_closing_ends_the_session_and_opens_no_socket()
     .await;
 }
 
-/// V795: the socket opens and the peer closes it with a native 4401 before the challenge, so the close comes with no
-/// challenge to bind a credential to. The session status stays the same, no refusal is published for the close and no
-/// login is made. The same reader receives a change on the next socket and a signed read succeeds.
+/// The place of the close of V795: in place of the challenge, or in place of the channel confirmation that follows it.
+#[derive(Clone, Copy, Debug)]
+enum Unbound { BeforeChallenge, BehindChallenge }
+
+/// V795: the peer closes the first socket with a native 4401 and `REVOKED` before the client sends a hello, so no
+/// credential is bound to that socket. Two inputs, each with its own database, with one verdict: the session status stays
+/// the same, no refusal is published for the close and no login is made. The same reader receives a change on the next
+/// socket and a signed read succeeds. A client that revokes on a challenge alone passes the first input only.
 ///
-/// Order: the peer's close is the one callback queued for the first socket. The next socket is looked for on the standing
+/// Order: before the challenge the peer's close is the one callback queued for the first socket. Behind the challenge it
+/// is queued by the receipt of the channel subscribe, in place of the confirmation. The raw journal shows that subscribe
+/// ahead of the close, no hello on the first socket and the hello of the next one. The next socket is looked for on the standing
 /// clock, at 799 ms and at 1000 ms, and it must show first at the last cut. The session status is read behind that. The
 /// refusal reader subscribes before the channel is demanded and is first pulled behind both controls. Each control is a
 /// signed read that the peer answers with a sealed `UNAUTHENTICATED` (docs/server-sync.md): the first in the session of
@@ -4150,22 +4157,42 @@ async fn authenticated_revocation_closing_ends_the_session_and_opens_no_socket()
 /// Limits: each cut of the clock is observed for at most 1 s of real time. Cannot be distinguished: a false item equal to
 /// the first control when the true one is not published; a false item with the later epoch equal to the second control,
 /// which is taken for it; anything published behind the first item with the later epoch. The session status of the first
-/// session is not read behind its control. The journal records only decrypted application frames, so it does not show
-/// whether a raw hello was sent on the first socket. The 4401 is a native close code of the scripted transport.
+/// session is not read behind its control. The raw journal is read before the reset, so a hello sent on the first socket
+/// behind that cut is not seen. The 4401 is a native close code of the scripted transport. Both inputs run in turn under
+/// the bound of one test: a failed setup or a hang of the first one hides the second. Its printed observations of each
+/// phase stay.
 ///
-/// Not covered: TLS verification itself, a 4401 behind the challenge or the hello, an authenticated `closing`, an HTTP
-/// status on the upgrade, later delays of the backoff, a profile without revocation, a real network.
+/// Not covered: TLS verification itself, a 4401 behind the hello, a close behind the confirmation and ahead of the hello,
+/// an authenticated `closing`, an HTTP status on the upgrade, later delays of the backoff, a profile without revocation,
+/// a real network.
 #[tokio::test(flavor = "multi_thread")]
-async fn native_4401_before_the_challenge_keeps_the_signed_session_for_the_same_reader() {
-    const REASON: &str = "UNBOUND";
-    let keys = Peer::new();
+async fn native_4401_before_the_hello_keeps_the_signed_session_for_the_same_reader() {
+    let (first_keys, second_keys) = (Peer::new(), Peer::new());
     within(async {
+        // Both outcomes are judged together, so a divergence of one input does not hide the other. A failed setup does.
+        let first = unbound_close(first_keys, Unbound::BeforeChallenge).await;
+        let second = unbound_close(second_keys, Unbound::BehindChallenge).await;
+        assert_eq!((first.0, second.0), (first.1, second.1), "(before the challenge, behind the challenge): (session status, logins, next socket, signed read, refusals up to the later epoch) behind a 4401 that binds no credential");
+    })
+    .await;
+}
+
+/// Session status, logins, next socket, signed read and refusals up to the later epoch.
+type UnboundOutcome = (crate::ffi::SessionStatus, usize, Replaced, Option<Vec<Note>>, Vec<crate::ffi::SessionRefusal>);
+
+/// One input of V795 on its own database. Gives the observed and the expected outcome.
+async fn unbound_close(keys: (Peer, String, String), input: Unbound) -> (UnboundOutcome, UnboundOutcome) {
+        const REASON: &str = "REVOKED";
         let clock = TestClock::new(1_000);
         let (http, cable, database, _directory) = cable_database(keys, shared_note_model(), None, clock.clone()).await;
         let signed_in = database.session_status().expect("setup: no session status");
         assert_eq!(signed_in.phase, SessionStanding::Active, "setup: not signed in");
         let refusals = database.session_refusals().expect("setup: the refusal subscription was refused");
-        cable.end_next_open(4401, REASON);
+        cable.record_handshake();
+        let prefix = match input {
+            Unbound::BeforeChallenge => { cable.end_next_open(4401, REASON); vec![Entry::Opened(0), Entry::PeerEnded(0)] }
+            Unbound::BehindChallenge => { cable.end_next_channel(4401, REASON); vec![Entry::Opened(0), Entry::Channel(0), Entry::PeerEnded(0)] }
+        };
         let closes = database.subscribe_values(database.session_epoch(), ReadRequest::CableCloses);
         let ReadClaim::Claimed { reader: closes_reader } = closes.claim_reader().await else { panic!("setup: the closes claim was refused") };
         let ready = bounded("closes registration", closes.pull(closes_reader)).await;
@@ -4180,7 +4207,7 @@ async fn native_4401_before_the_challenge_keeps_the_signed_session_for_the_same_
         assert!(public, "setup: no public report of the native close: {report:?}; journal {:?}", cable.journal().entries);
         feed_settled(&database).await;
         let first = cable.journal().entries;
-        assert_eq!(first.iter().take(2).collect::<Vec<_>>(), [&Entry::Opened(0), &Entry::PeerEnded(0)], "setup: the journal does not begin with the open and the peer close; {first:?}");
+        assert!(first.starts_with(&prefix), "setup: {input:?}: the journal does not begin with {prefix:?}; {first:?}");
 
         let opened = |entry: &Entry| *entry == Entry::Opened(1);
         let replaced = 'observed: {
@@ -4191,8 +4218,8 @@ async fn native_4401_before_the_challenge_keeps_the_signed_session_for_the_same_
             if appears(&cable, 0, opened).await { Replaced::WithinFirstDelay } else { Replaced::NotByLongestDelay }
         };
         let status = database.session_status().expect("no session status behind the close");
-        eprintln!("V795 {replaced:?}; status {status:?}; journal {:?}", cable.journal().entries);
-        if replaced != Replaced::NotByLongestDelay { delivers_on_replacement(&cable, &tags, tags_reader, 0, "native 4401 before the challenge").await; }
+        eprintln!("V795 {input:?}: {replaced:?}; status {status:?}; journal {:?}", cable.journal().entries);
+        if replaced != Replaced::NotByLongestDelay { delivers_on_replacement(&cable, &tags, tags_reader, 0, "native 4401 before the hello").await; }
         http.generation.store(7, Ordering::SeqCst);
         let read = database.nodes(database.session_epoch(), "Note".into(), "byIds".into(), vec!["2".into()]).await.map(notes).ok();
         http.generation.store(20, Ordering::SeqCst);
@@ -4213,22 +4240,21 @@ async fn native_4401_before_the_challenge_keeps_the_signed_session_for_the_same_
             let Some(item) = item else { break };
             published.push(item);
         }
-        eprintln!("V795 refusal stream up to the later epoch {later}: {published:?}");
+        eprintln!("V795 {input:?}: refusal stream up to the later epoch {later}: {published:?}");
         database.close_database().await.unwrap();
 
         assert_eq!(*http.faults.lock().unwrap(), Vec::<Value>::new(), "setup: the peer received an unexpected request");
         assert!(!cut.dropped, "the journal dropped evidence; {:?}", cut.entries);
         assert!(!cut.entries.iter().any(|entry| matches!(entry, Entry::Sent(0, _))), "a decrypted frame is journaled for the first socket; {:?}", cut.entries);
+        assert!(!cut.entries.contains(&Entry::Hello(0)), "setup: {input:?}: a hello left on the closed socket; {:?}", cut.entries);
+        assert!(replaced == Replaced::NotByLongestDelay || cut.entries.contains(&Entry::Hello(1)), "setup: {input:?}: the record shows no hello of the next socket; {:?}", cut.entries);
         assert_eq!((first_unauthorized, second_unauthorized), (true, true), "setup: (first, second) control returned Unauthorized to its caller");
         let refused = http.exchanges.lock().unwrap().iter().filter(|sent| sent.generation == 20).cloned().collect::<Vec<_>>();
         assert_eq!(refused, ["3", "4"].map(|id| Exchange { answered: None, ..exchange(&[id], 20, &[]) }), "setup: the controls did not reach the peer as signed reads");
         let control = |epoch| crate::ffi::SessionRefusal { epoch, reason: crate::ffi::SessionRefusalReason::Unauthenticated };
         let controls = vec![control(signed_in.epoch), control(later)];
-        assert_eq!(
-            (status, logins, replaced, read, published),
-            (signed_in, 1, Replaced::WithinFirstDelay, Some(vec![note("2", 7)]), controls),
-            "(session status, logins, next socket, signed read, refusals up to the later epoch) behind a 4401 that binds no credential; {:?}", cut.entries
-        );
-    })
-    .await;
+        let seen: UnboundOutcome = (status, logins, replaced, read, published);
+        let expected: UnboundOutcome = (signed_in, 1, Replaced::WithinFirstDelay, Some(vec![note("2", 7)]), controls);
+        eprintln!("V795 {input:?}: seen {seen:?}; expected {expected:?}; {:?}", cut.entries);
+        (seen, expected)
 }
