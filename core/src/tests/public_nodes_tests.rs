@@ -10,7 +10,7 @@ use super::reactive_end_tests::{apply, bounded, contents as row_contents};
 use super::signed_nodes_peer::{Exchange, LockedPort, LostCreates, SignedPeer, Vault};
 use crate::ffi::{CredentialStore, DbError, EncryptedConfig, EncryptedEndpoints, EncryptedOperationClass, EncryptedSessionOperation, TestClock, WireRow};
 use crate::ffi::{ByteProgress, CableEvents, CableOutcome, Cell, Config, Database, HttpRequest, OpenDatabase, OpenOptions, OpenPorts, OperationDefinition, PutFile, PutTarget, RawFailure, RawOutcome, SessionStanding, Transport};
-use crate::ffi::{EndCause, OperationInfo, QueryOrder, QuerySpec, ReadClaim, ReadFetch, ReadRequest, ReadStream, ReadValue, WireOperationReceipt};
+use crate::ffi::{EndCause, OperationInfo, QueryOrder, QuerySpec, ReadClaim, ReadFetch, ReadRequest, ReadStream, ReadValue, RowEdit, WireOperationReceipt};
 use crate::schema::{ActionDeclaration, Coverage, FieldSpec, ModelSpec, NodeRead, RelationSpec, RemoteShape, RemoteSpec, RootShape, Storage};
 use crate::test_wait::within;
 use crate::transport::{SessionCode, TransferIdentity};
@@ -1242,6 +1242,127 @@ async fn numbered_create_document_fallback_keeps_the_original_pair() {
         completed["body"].as_object_mut().expect("outcome: no body").remove("query");
         let differing = ["path", "audience", "kid", "requestId", "sequence", "credential", "responseKey", "body"].into_iter().filter(|field| hash[*field] != completed[*field]).collect::<Vec<_>>();
         assert_eq!(differing, Vec::<&str>::new(), "outcome: logical fields the fallback changed");
+    }).await;
+}
+
+/// V772: a retained Never reader keeps one logical row through the swap of a temporary id and the commit after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn retained_never_entity_reader_follows_a_created_row_to_its_server_id() {
+    async fn draft_reader(database: &Database, id: &str) -> (Arc<ReadStream>, u64, i64, Vec<WireRow>) {
+        let stream = database.subscribe_values(database.session_epoch(), ReadRequest::Entity { model: "Draft".into(), id: id.into(), fetch: ReadFetch::Never });
+        let Ok(ReadClaim::Claimed { reader }) = tokio::time::timeout(Duration::from_secs(1), stream.claim_reader()).await else { panic!("setup: the reader of {id} was not claimed") };
+        let first = bounded("first value", stream.pull(reader)).await;
+        let Ok(Some(ReadValue::Snapshot { revision, rows, .. })) = first else { panic!("setup: no first snapshot of {id}: {first:?}") };
+        (stream, reader, revision, rows)
+    }
+    fn draft(id: &str, text: &str, note: Cell) -> Vec<(String, Vec<Cell>)> { vec![(id.into(), vec![Cell::Text { value: text.into() }, note])] }
+    /// The retained reader: what it last accepted, and whether it took the one rewrite of the temporary id.
+    struct Held { stream: Arc<ReadStream>, reader: u64, revision: i64, rows: Vec<WireRow>, temporary: String, swapped: bool }
+    /// Takes deliveries until the held rows are `wanted`. The `publishable` rows are the set allowed at publication, after all edits of a delivery. The `intermediate` rows are allowed between edits only.
+    async fn follow(held: &mut Held, publishable: &[Vec<(String, Vec<Cell>)>], intermediate: &[Vec<(String, Vec<Cell>)>], wanted: &[(String, Vec<Cell>)]) {
+        while row_contents(&held.rows) != wanted {
+            let value = bounded("next value", held.stream.pull(held.reader)).await.unwrap_or_else(|late| panic!("inconclusive: {late}, holding {:?}", held.rows));
+            let (kind, revision, edits, snapshot) = match value {
+                Some(ReadValue::Delta { base, revision, edits, .. }) => {
+                    assert_eq!(base, held.revision, "delta on a base the reader never accepted: {edits:?}, holding {:?}", held.rows);
+                    ("delta", revision, edits, None)
+                }
+                Some(ReadValue::Snapshot { revision, rows, edits, .. }) => ("snapshot", revision, edits, Some(rows)),
+                Some(ReadValue::State { .. }) => continue,
+                other => panic!("the retained reader lost the row: got {other:?}, holding {:?}", held.rows),
+            };
+            assert!(revision >= held.revision, "{kind} goes back from revision {} to {revision}: {edits:?}", held.revision);
+            let mut rows = held.rows.clone();
+            for edit in &edits {
+                rows = match edit {
+                    RowEdit::Rewrite { index, row, temporary: Some(old) } => {
+                        assert!(!held.swapped && old == &held.temporary && row.id == "9", "{kind} has an unaccounted identity rewrite: {edit:?}, holding {rows:?}, snapshot rows {snapshot:?}");
+                        assert!(*index == 0 && rows.len() == 1 && rows[0].id == held.temporary, "{kind} rewrites a row the reader does not hold: {edit:?}, holding {rows:?}, snapshot rows {snapshot:?}");
+                        held.swapped = true;
+                        vec![row.clone()]
+                    }
+                    other => apply(rows.clone(), std::slice::from_ref(other)).unwrap_or_else(|| panic!("{kind} edit does not apply: {edit:?}, holding {rows:?}, snapshot rows {snapshot:?}")),
+                };
+                let id = if held.swapped { "9" } else { held.temporary.as_str() };
+                assert!(rows.len() == 1 && rows[0].id == id && (publishable.contains(&row_contents(&rows)) || intermediate.contains(&row_contents(&rows))), "{kind} lost or replaced the retained row: {edit:?} left {rows:?}, snapshot rows {snapshot:?}");
+            }
+            if let Some(snapshot) = &snapshot {
+                assert_eq!(snapshot, &rows, "snapshot rows (left) differ from its edits applied to the held rows (right): {edits:?}");
+            }
+            assert!(publishable.contains(&row_contents(&rows)),"{kind} publishes a torn row: {rows:?}, holding {:?}", held.rows);
+            assert!(rows[0].revision <= revision, "{kind} at revision {revision} carries a row of a later one: {rows:?}");
+            // A row version names its last committed change. Equal delivery revisions stay legal only for an unchanged row.
+            if row_contents(&rows) != row_contents(&held.rows) || rows[0].revision != held.rows[0].revision {
+                assert!(revision > held.revision, "{kind} shows a new commit at the accepted revision {revision}: {edits:?}, holding {:?}", held.rows);
+                assert!(rows[0].revision > held.rows[0].revision, "{kind} changes the row without advancing its revision: {rows:?}, holding {:?}", held.rows);
+            }
+            (held.revision, held.rows) = (revision, rows);
+        }
+    }
+
+    let (peer, server_key, pin) = Peer::new();
+    within(async {
+        let mut note = FieldSpec::scalar("note", ScalarKind::Str);
+        (note.nullable, note.optional, note.merge) = (true, true, Some(crate::schema::MergeRule::Local));
+        let mut model = ModelSpec::new("Draft", vec![FieldSpec::scalar("id", ScalarKind::Id), FieldSpec::scalar("text", ScalarKind::Str), note]);
+        model.storage = Storage::Disk;
+        let mut create = ActionDeclaration::new("create", RootShape::Upsert);
+        (create.mutation, create.root) = (Some("CreateDraft".into()), Some("createDraft".into()));
+        model.actions.push(create);
+        let schema = json!({"models":[model],"operations":[]}).to_string();
+        let document = "mutation CreateDraft($text: String!) { createDraft(text: $text) { __typename id text } }";
+        let options = OpenOptions { operations: vec![OperationDefinition { name: "CreateDraft".into(), document: document.into() }] };
+        let directory = tempfile::tempdir().unwrap();
+        let config = Config { path: Some(directory.path().join("swap.sqlite").to_str().unwrap().to_owned()) };
+        let http = Arc::new(SignedPeer::new(peer));
+        let ports = signed_ports(http.clone(), server_key, pin, Arc::new(Vault::default()));
+        let database = OpenDatabase::new().open_with_clock(config, schema, ports, TestClock::new(1_000), options, None).await.expect("setup: signed open refused");
+        database.set_online(true).await.expect("setup: online switch refused");
+        database.session_call("signIn".into(), json!({"value":"account"}).to_string()).await.expect("setup: login refused");
+        let epoch = database.session_epoch();
+
+        // Offline until the retained reader holds the temporary row, so the server cannot assign an id before that.
+        database.set_online(false).await.expect("setup: offline switch refused");
+        let accepted = database.create(epoch, "Draft".into(), r#"{"text":"held"}"#.into(), "{}".into()).await.expect("setup: create refused");
+        let temporary = accepted.optimistic_value.as_ref().expect("setup: the create showed no row").id.clone();
+        assert!(temporary.starts_with(crate::identity::TEMP_ID_PREFIX), "setup: not a temporary id: {temporary}");
+        let (stream, reader, revision, rows) = draft_reader(&database, &temporary).await;
+        assert_eq!(row_contents(&rows), draft(&temporary, "held", Cell::Null), "setup: retained snapshot before the server");
+        let mut retained = Held { stream, reader, revision, rows, temporary: temporary.clone(), swapped: false };
+        assert!(http.handoffs.lock().unwrap().is_empty(), "setup: the create reached the server before the retained snapshot");
+
+        database.set_online(true).await.expect("online switch refused");
+        let confirmed = tokio::time::timeout(Duration::from_secs(2), database.confirmed(accepted, false)).await.expect("inconclusive: no confirmation").expect("create not confirmed");
+        assert_eq!(confirmed.value.map(|row| (row.id, row.cells)), draft("9", "stamped", Cell::Null).pop(), "confirmed row");
+        let stored = database.read_row(epoch, "Draft".into(), "9".into()).await.expect("stored read refused");
+        assert_eq!(stored.as_ref().map(|row| (row.id.clone(), row.cells.clone())), draft("9", "stamped", Cell::Null).pop(), "committed row");
+        let stored_revision = stored.map(|row| row.revision);
+
+        assert_eq!(*http.faults.lock().unwrap(), Vec::<Value>::new(), "setup: the peer received an unexpected request");
+        assert_eq!(http.exchanges.lock().unwrap().len(), 1, "setup: one execution of the create");
+
+        // The commit is observed above. A value that drops the row is a lost identity; no value at all proves neither.
+        let swapped = draft("9", "stamped", Cell::Null);
+        follow(&mut retained, &[draft(&temporary, "held", Cell::Null), swapped.clone()], &[draft("9", "held", Cell::Null)], &swapped).await;
+        assert_eq!(retained.rows.first().map(|row| row.revision), stored_revision, "row revision after the swap, held (left) against stored (right)");
+
+        // The retained reader alone takes the next commit: no other subscription is open that could repair it.
+        database.set_local(epoch, "Draft".into(), "9".into(), "note".into(), json!("later").to_string()).await.expect("local write refused");
+        let later = draft("9", "stamped", Cell::Text { value: "later".into() });
+        let stored = database.read_row(epoch, "Draft".into(), "9".into()).await.expect("stored read refused");
+        assert_eq!(stored.as_ref().map(|row| (row.id.clone(), row.cells.clone())), later.first().cloned(), "row after the local write");
+        follow(&mut retained, &[swapped, later.clone()], &[], &later).await;
+        assert_eq!(retained.rows.first().map(|row| row.revision), stored.map(|row| row.revision), "row revision after the local write, held (left) against stored (right)");
+
+        // Readers opened afterwards resolve by lookup.
+        let (_alias, _, _, alias_rows) = draft_reader(&database, &temporary).await;
+        assert_eq!(row_contents(&alias_rows), later, "new reader of the temporary id");
+        let (_fresh, _, _, fresh_rows) = draft_reader(&database, "9").await;
+        assert_eq!(row_contents(&fresh_rows), later, "new reader of the server id");
+
+        assert_eq!(*http.faults.lock().unwrap(), Vec::<Value>::new(), "setup: the peer received an unexpected request");
+        assert_eq!(http.exchanges.lock().unwrap().len(), 1, "one execution of the create");
+        database.close_database().await.expect("the database must close normally");
     }).await;
 }
 
