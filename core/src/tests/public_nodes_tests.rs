@@ -9,7 +9,7 @@ use super::reactive_end_tests::bounded;
 use super::signed_nodes_peer::{Exchange, LockedPort, LostCreates, SignedPeer, Vault};
 use crate::ffi::{CredentialStore, DbError, EncryptedConfig, EncryptedEndpoints, EncryptedOperationClass, EncryptedSessionOperation, TestClock, WireRow};
 use crate::ffi::{ByteProgress, CableEvents, CableOutcome, Cell, Config, Database, HttpRequest, OpenDatabase, OpenOptions, OpenPorts, OperationDefinition, PutFile, PutTarget, RawFailure, RawOutcome, SessionStanding, Transport};
-use crate::ffi::{EndCause, OperationInfo, QueryOrder, QuerySpec, ReadClaim, ReadRequest, ReadStream, ReadValue};
+use crate::ffi::{EndCause, OperationInfo, QueryOrder, QuerySpec, ReadClaim, ReadRequest, ReadStream, ReadValue, WireOperationReceipt};
 use crate::schema::{ActionDeclaration, Coverage, FieldSpec, ModelSpec, NodeRead, RelationSpec, RemoteShape, RemoteSpec, RootShape, Storage};
 use crate::test_wait::within;
 use crate::transport::{SessionCode, TransferIdentity};
@@ -1254,27 +1254,35 @@ async fn session_marker(database: &Database, transport: &LostCreates, phase: &st
     tokio::time::timeout(Duration::from_secs(2), first).await.unwrap_or_else(|_| panic!("inconclusive, not a product verdict: no marker answer and no excess create {phase}"))
 }
 
+/// One signed `Draft` create queued on disk over `LostCreates`, which holds every call of the allowance.
+struct QueuedDraft { database: Arc<Database>, http: Arc<SignedPeer>, transport: Arc<LostCreates>, entries: tokio::sync::mpsc::Receiver<tokio::sync::oneshot::Sender<()>>, clock: Arc<TestClock>, accepted: WireOperationReceipt, _directory: tempfile::TempDir }
+
+async fn queued_draft((peer, server_key, pin): (Peer, String, String)) -> QueuedDraft {
+    let mut model = ModelSpec::new("Draft", vec![FieldSpec::scalar("id", ScalarKind::Id), FieldSpec::scalar("text", ScalarKind::Str)]);
+    model.storage = Storage::Disk;
+    let mut create = ActionDeclaration::new("create", RootShape::Upsert);
+    (create.mutation, create.root) = (Some("CreateDraft".into()), Some("createDraft".into()));
+    model.actions.push(create);
+    let schema = json!({"models":[model],"operations":[]}).to_string();
+    let document = "mutation CreateDraft($text: String!) { createDraft(text: $text) { __typename id text } }";
+    let options = OpenOptions { operations: vec![OperationDefinition { name: "CreateDraft".into(), document: document.into() }] };
+    let (directory, http, clock) = (tempfile::tempdir().unwrap(), Arc::new(SignedPeer::new(peer)), TestClock::new(1_000));
+    let config = Config { path: Some(directory.path().join("allowance.sqlite").to_str().unwrap().to_owned()) };
+    let (transport, entries) = LostCreates::new(http.clone(), DURABLE_SENDS);
+    let mut ports = signed_ports(http.clone(), server_key, pin, Arc::new(Vault::default()));
+    ports.executor = Some(transport.clone());
+    let database = OpenDatabase::new().open_with_clock(config, schema, ports, clock.clone(), options, None).await.expect("setup: signed open refused");
+    database.set_online(true).await.expect("setup: online switch refused");
+    database.session_call("signIn".into(), json!({"value":"account"}).to_string()).await.expect("setup: login refused");
+    let accepted = database.create(database.session_epoch(), "Draft".into(), r#"{"text":"held"}"#.into(), "{}".into()).await.expect("setup: create refused");
+    QueuedDraft { database, http, transport, entries, clock, accepted, _directory: directory }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn exhausted_numbered_create_is_not_sent_again_without_resume() {
-    let (peer, server_key, pin) = Peer::new();
+    let keys = Peer::new();
     within(async {
-        let mut model = ModelSpec::new("Draft", vec![FieldSpec::scalar("id", ScalarKind::Id), FieldSpec::scalar("text", ScalarKind::Str)]);
-        model.storage = Storage::Disk;
-        let mut create = ActionDeclaration::new("create", RootShape::Upsert);
-        (create.mutation, create.root) = (Some("CreateDraft".into()), Some("createDraft".into()));
-        model.actions.push(create);
-        let schema = json!({"models":[model],"operations":[]}).to_string();
-        let document = "mutation CreateDraft($text: String!) { createDraft(text: $text) { __typename id text } }";
-        let options = OpenOptions { operations: vec![OperationDefinition { name: "CreateDraft".into(), document: document.into() }] };
-        let (directory, http, clock) = (tempfile::tempdir().unwrap(), Arc::new(SignedPeer::new(peer)), TestClock::new(1_000));
-        let config = Config { path: Some(directory.path().join("budget.sqlite").to_str().unwrap().to_owned()) };
-        let (transport, mut entries) = LostCreates::new(http.clone(), DURABLE_SENDS);
-        let mut ports = signed_ports(http.clone(), server_key, pin, Arc::new(Vault::default()));
-        ports.executor = Some(transport.clone());
-        let database = OpenDatabase::new().open_with_clock(config, schema, ports, clock.clone(), options, None).await.expect("setup: signed open refused");
-        database.set_online(true).await.expect("setup: online switch refused");
-        database.session_call("signIn".into(), json!({"value":"account"}).to_string()).await.expect("setup: login refused");
-        let accepted = database.create(database.session_epoch(), "Draft".into(), r#"{"text":"held"}"#.into(), "{}".into()).await.expect("setup: create refused");
+        let QueuedDraft { database, http, transport, mut entries, clock, accepted, _directory } = queued_draft(keys).await;
         let operation = accepted.operation;
 
         // The clock moves only between calls: the held one has failed and its retry timer is armed.
