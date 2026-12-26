@@ -58,6 +58,8 @@ The crash guarantee for interrupted authentication answers remains open. Do not 
 
 The Rust design distinguishes a signal receipt from a verification result. The development build does not expose this observation yet. A key read alone cannot tell you when the database applied its result.
 
+**The development build can issue concurrent reads for the same credential.** A Rust diagnostic observed 2 reads inside the same credential store at once after 2 foreground transitions. The design requires the second check to wait until the first read finishes.
+
 Subscribe before the transition. A duplicate foreground notification returns `Ignored` without a number. A routed notification supplies a number for each slot. An immediate skip ends the wait. Otherwise match the number, slot and database generation against a snapshot.
 
 A check can cover several signals. For example, signals 1 and 2 arrive before the key read starts. Signal 3 arrives during the read. If a saved account has no key, the result reports `Missing` for 1 and 2 and `Skipped` for 3. If the read fails temporarily, the next check can start for 3. Its `Checking` snapshot still carries the result for 1 and 2.
