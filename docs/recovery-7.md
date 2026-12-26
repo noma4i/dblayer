@@ -12,6 +12,10 @@ The 7.0 design requires an explicit mapping before conversion. Without one, open
 
 The original diagnostic exposed the device row under the account declaration without a login. Direct reads without session ports now return `NoSession`. The conversion risk remains. We compared closed database copies before and after each change. The original table retained its row with identical fields. Adding a field left the table empty before reopening the original declaration.
 
+The reverse change can expose account data. On a temporary database, the unchanged account declaration denied a read without session ports. After changing only the partition to `:device`, two consecutive opens without ports returned the original row. Keep the original partition until ownership is verified.
+
+For older databases, identify the writer and its model declarations before migration. An identical table layout cannot establish ownership. A saved login can belong to an account that signed in after the row was created.
+
 ### Restoring a signed database
 
 Keep the original credential store attached. A saved account reference alone grants no access. Opening without session ports blocks direct account and subject reads. In the offline account check, reopening with the original ports restored the same active identity, row and revision.
