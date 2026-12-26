@@ -2,7 +2,7 @@
 
 Use this 7.0 design alongside [database and observation lifetimes](design-7.md).
 
-**Upgrade checks remain open.** Keep the original installation intact. The [acceptance checkpoint](../PLAN-7.md#acceptance-checkpoint) records a local row loss during an additive schema change. Opening a file successfully does not prove that its data survived.
+**Upgrade checks remain open.** Keep the original installation intact. The [acceptance checkpoint](../PLAN-7.md#acceptance-checkpoint) records local row loss after adding a field or changing only a default. Opening a file successfully does not prove that its data survived.
 
 ### Signed reset with session ports
 
@@ -77,15 +77,6 @@ With 1 added nullable field the database opened successfully but the query retur
 We did not compare IDs or revisions across versions or test a shipped app, Swift or Kotlin.
 This check cannot establish device ownership. Keep the original installation intact until the upgrade preserves the row.
 
-Without session verification ports, a direct create on an account or subject model fails with `NoSession`.
-The caller receives no receipt. Device creates on the same database remain available.
-Swift and Kotlin host checks covered account refusal between device writes.
-
-In the Rust check, a signed account held 1 row before a normal close.
-After reopening without verification ports, both the account query and the create returned `NoSession`.
-After a second reopen with the original ports, the same account could read only the original row.
-This check used 1 process. It does not cover a crash, indirect writes or a signed reset.
-
 Do not switch a populated model from `:device` to `:account` by editing its declaration. The current login cannot identify who owns earlier rows. Adding an optional field in the same update does not resolve ownership.
 
 The 7.0 design requires an explicit mapping before conversion. Without one, opening the changed declaration must return `Config(InvalidFormat)` and leave the original database intact. The development build still accepts this change. In a disposable database, the original row was missing after opening the changed declaration with an added field and then reopening the original declaration.
@@ -99,6 +90,29 @@ Both opens accepted the change and returned the original row offline with the sa
 The first open succeeded, so the second could have read a changed file. A retry after refusal remains unverified.
 
 For older databases, identify the writer and its model declarations before migration. An identical table layout cannot establish ownership. A saved login can belong to an account that signed in after the row was created.
+
+### Changing a declared default
+
+On development revision `fa2a32bd6`, changing only an integer default from 1 to 2 lost both stored rows.
+The Rust host test explicitly wrote 1 and 7 to a device-scoped local model without a login.
+It verified both rows after reopening, then used separate copies of the closed database.
+
+With the original declaration, both IDs, values and revisions matched the source.
+With the new default, open succeeded, both ID lookups missed and the full query differed from the expected rows.
+Close succeeded. SQLite found 0 rows in the changed copy and 2 in the control.
+The table SQL and core format matched across all copies. Only the changed copy had a different model fingerprint.
+This test covered one development revision. It did not exercise a released app or a device upgrade.
+
+### Local access without verification ports
+
+Without session verification ports, a direct create on an account or subject model fails with `NoSession`.
+The caller receives no receipt. Device creates on the same database remain available.
+Swift and Kotlin host checks covered account refusal between device writes.
+
+In the Rust check, a signed account held 1 row before a normal close.
+After reopening without verification ports, both the account query and the create returned `NoSession`.
+After a second reopen with the original ports, the same account could read only the original row.
+This check used 1 process. It does not cover a crash, indirect writes or a signed reset.
 
 ### Restoring a signed database
 
