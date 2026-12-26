@@ -5001,3 +5001,58 @@ async fn account_file_reads_without_verification_ports_refuse_stored_and_absent_
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }).await;
 }
+
+/// With a verified active account and no subject selection, a direct read of an absent key is a successful miss on the
+/// account model and `NoSession` on a subject model of the same shape. The stored account row stays readable.
+/// Not covered: stored subject rows, peek, queries, files, a delegated subject, reset, reopen, missing ports, wrappers.
+#[tokio::test(flavor = "multi_thread")]
+async fn signed_account_without_subject_delegation_refuses_an_absent_subject_key() {
+    let (peer, server_key, pin) = Peer::new();
+    within(async {
+        let models: Vec<_> = [("AccountNote", "account"), ("SubjectNote", "subject")].into_iter().map(|(name, scope)| {
+            let mut model = ModelSpec::new(name, vec![FieldSpec::scalar("id", ScalarKind::Id), FieldSpec::scalar("text", ScalarKind::Str)]);
+            model.storage = Storage::Local;
+            let mut declared = serde_json::to_value(model).unwrap();
+            declared["partition"] = scope.into();
+            declared
+        }).collect();
+        let schema = json!({ "models": models }).to_string();
+        let Ok(directory) = tempfile::tempdir() else { panic!("setup: no temporary directory") };
+        let config = Config { path: Some(directory.path().join("subject.sqlite").to_str().unwrap().to_owned()) };
+        let http = Arc::new(SignedPeer::new(peer));
+        let ports = signed_ports(http.clone(), server_key, pin, Arc::new(Vault::default()));
+        let opened = OpenDatabase::new().open_with_clock(config, schema, ports, TestClock::new(1_000), OpenOptions::default(), None).await;
+        let Ok(database) = opened else { panic!("setup: signed open refused") };
+        assert!(database.set_online(true).await.is_ok(), "setup: online switch refused");
+        assert!(database.session_call("signIn".into(), json!({"value":"account"}).to_string()).await.is_ok(), "setup: login refused");
+        let epoch = database.session_epoch();
+        let Ok(receipt) = database.create(epoch, "AccountNote".into(), r#"{"text":"held"}"#.into(), "{}".into()).await else { panic!("setup: account row refused") };
+        let Some(id) = receipt.optimistic_value.map(|row| row.id) else { panic!("setup: create returned no row") };
+        let absent = "no-such-row";
+        assert!(id != absent, "setup: the absent key is the stored key");
+        let stored = |row: Option<WireRow>| row.map(|row| (row.id, row.revision, row.cells));
+        let Ok(kept) = database.read_row(epoch, "AccountNote".into(), id.clone()).await.map(stored) else { panic!("setup: account read refused") };
+        assert!(matches!(&kept, Some((found, _, cells)) if *found == id && *cells == [Cell::Text { value: "held".into() }]), "setup: the stored account value differs");
+        let Ok(before) = database.session_status() else { panic!("setup: status refused") };
+        assert!(before.phase == SessionStanding::Active && before.identity.is_some(), "setup: no active account identity");
+
+        let mut failures = Vec::new();
+        // Categories only: neither a row nor an error is formatted.
+        for (model, wanted) in [("AccountNote", "a miss"), ("SubjectNote", "NoSession"), ("AccountNote", "a miss")] {
+            let outcome = match database.read_row(epoch, model.into(), absent.into()).await {
+                Ok(None) => "a miss",
+                Ok(Some(_)) => "a row",
+                Err(DbError::NoSession { .. }) => "NoSession",
+                Err(_) => "another error",
+            };
+            if database.session_epoch() != epoch { failures.push(format!("{model} absent key: the session epoch changed")); }
+            if outcome != wanted { failures.push(format!("{model} absent key: expected {wanted}, got {outcome}")); }
+        }
+        let after = database.read_row(epoch, "AccountNote".into(), id).await.map(stored);
+        if !matches!(after, Ok(row) if row == kept) { failures.push("account access: the stored row is not returned unchanged".into()); }
+        let same = matches!(database.session_status(), Ok(status) if status.phase == SessionStanding::Active && status.identity == before.identity);
+        if !same { failures.push("account access: the active identity changed".into()); }
+        if database.close_database().await.is_err() { failures.push("close refused".into()); }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }).await;
+}
