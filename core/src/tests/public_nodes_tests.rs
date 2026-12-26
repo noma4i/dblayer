@@ -173,7 +173,7 @@ async fn signed_database(keys: (Peer, String, String)) -> (Arc<SignedPeer>, Arc<
     signed_database_with(keys, Arc::new(Vault::default())).await
 }
 
-fn signed_ports(http: Arc<SignedPeer>, server_key: String, pin: String, credentials: Arc<dyn CredentialStore>) -> OpenPorts {
+pub(super) fn signed_ports(http: Arc<SignedPeer>, server_key: String, pin: String, credentials: Arc<dyn CredentialStore>) -> OpenPorts {
     let session = EncryptedSessionOperation { path: "/sign-in".into(), class: EncryptedOperationClass::Login };
     let endpoints = EncryptedEndpoints { graphql: "/graphql".into(), cable: "/cable".into(), logout: "/logout".into(), bootstrap: "/bootstrap".into(), session_operations: [("signIn".into(), session)].into() };
     let encrypted = EncryptedConfig { origin: "https://peer.test".into(), server_key, pin, endpoints, protocol_label: "test".into(), cable_purpose: "test".into(), cable_channel: "test".into() };
