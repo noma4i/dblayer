@@ -5056,3 +5056,69 @@ async fn signed_account_without_subject_delegation_refuses_an_absent_subject_key
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }).await;
 }
+
+/// A signed login on a fresh file holds no verified delegation: a local create on a `subject` model gives `NoSession`
+/// and no receipt. Under the same login an `account` row saved before the attempt stays, and a new one saves after it.
+/// No subject read is made, so neither the absence of a subject row nor any disk effect of the attempt is claimed.
+/// Not covered: verified delegation, reopen, reset, other subject writes, native wrappers. V813 owns no ports, no login.
+#[tokio::test(flavor = "multi_thread")]
+async fn signed_login_without_delegation_refuses_a_local_subject_create_and_keeps_account_writes() {
+    let (peer, server_key, pin) = Peer::new();
+    within(async {
+        let models: Vec<_> = [("AccountNote", "account"), ("SubjectNote", "subject")].into_iter().map(|(name, scope)| {
+            let mut model = ModelSpec::new(name, vec![FieldSpec::scalar("id", ScalarKind::Id), FieldSpec::scalar("text", ScalarKind::Str)]);
+            model.storage = Storage::Local;
+            let mut declared = serde_json::to_value(model).unwrap();
+            declared["partition"] = scope.into();
+            declared
+        }).collect();
+        let directory = tempfile::tempdir().unwrap();
+        let config = Config { path: Some(directory.path().join("delegation.sqlite").to_str().unwrap().to_owned()) };
+        let http = Arc::new(SignedPeer::new(peer));
+        let ports = signed_ports(http.clone(), server_key, pin, Arc::new(Vault::default()));
+        let database = OpenDatabase::new().open_with_clock(config, json!({ "models": models }).to_string(), ports, TestClock::new(1_000), OpenOptions::default(), None).await.expect("setup: signed open refused");
+        database.set_online(true).await.expect("setup: online switch refused");
+        database.session_call("signIn".into(), json!({"value":"account"}).to_string()).await.expect("setup: login refused");
+        let status = database.session_status().expect("setup: status refused");
+        assert!(status.phase == SessionStanding::Active && status.identity.is_some(), "setup: the login gave no verified access");
+        let epoch = database.session_epoch();
+        let create = |model: &str, text: &str| database.create(epoch, model.into(), json!({ "text": text }).to_string(), "{}".into());
+        let read = |id: String| database.read_row(epoch, "AccountNote".into(), id);
+        let cells = |text: &str| vec![Cell::Text { value: text.into() }];
+        let first = create("AccountNote", "before").await.expect("setup: account create refused").optimistic_value.expect("setup: account create returned no row");
+        let kept = read(first.id.clone()).await.expect("setup: account read refused").map(|row| (row.id, row.revision, row.cells));
+        assert!(matches!(&kept, Some((id, _, found)) if *id == first.id && *found == cells("before")), "setup: the account control reads back as {kept:?}");
+
+        let mut failures = Vec::new();
+        match create("SubjectNote", "subject").await {
+            Err(DbError::NoSession { .. }) => {}
+            // A receipt is what the call returned. It is no evidence of what was persisted.
+            Ok(receipt) => failures.push(format!("subject create: expected NoSession, got a receipt (with an optimistic row: {})", receipt.optimistic_value.is_some())),
+            Err(error) => failures.push(format!("subject create: expected NoSession, got {error:?}")),
+        }
+        match read(first.id.clone()).await.map(|row| row.map(|row| (row.id, row.revision, row.cells))) {
+            Ok(seen) if seen == kept => {}
+            seen => failures.push(format!("first account row after the subject create: expected {kept:?}, got {seen:?}")),
+        }
+        match create("AccountNote", "after").await.map(|receipt| receipt.optimistic_value) {
+            Ok(Some(row)) => {
+                if row.id == first.id { failures.push("account create after the subject create: it reused the first row id".into()); }
+                match read(row.id.clone()).await.map(|found| found.map(|found| (found.id, found.cells))) {
+                    Ok(Some((id, found))) if id == row.id && found == cells("after") => {}
+                    seen => failures.push(format!("account readback after the subject create: {seen:?}")),
+                }
+            }
+            Ok(None) => failures.push("account create after the subject create: a receipt without a row".into()),
+            Err(error) => failures.push(format!("account create after the subject create: {error:?}")),
+        }
+        match read(first.id).await.map(|row| row.map(|row| (row.id, row.revision, row.cells))) {
+            Ok(seen) if seen == kept => {}
+            seen => failures.push(format!("first account row after the second account create: expected {kept:?}, got {seen:?}")),
+        }
+        let same_login = matches!(database.session_status(), Ok(now) if now.phase == SessionStanding::Active && now.identity == status.identity);
+        if !same_login || database.session_epoch() != epoch { failures.push("the login or its epoch changed during the creates".into()); }
+        if let Err(error) = database.close_database().await { failures.push(format!("close: {error:?}")); }
+        if !http.faults.lock().unwrap().is_empty() { failures.push("the peer received an unexpected request".into()); }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }).await;
+}
