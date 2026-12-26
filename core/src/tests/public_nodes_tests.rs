@@ -12,7 +12,7 @@ use crate::ffi::{ByteProgress, CableEvents, CableOutcome, Cell, Config, Database
 use crate::ffi::{EndCause, QueryOrder, QuerySpec, ReadClaim, ReadRequest, ReadStream, ReadValue};
 use crate::schema::{Coverage, FieldSpec, ModelSpec, NodeRead, RelationSpec, RemoteShape, RemoteSpec, Storage};
 use crate::test_wait::within;
-use crate::transport::TransferIdentity;
+use crate::transport::{SessionCode, TransferIdentity};
 use crate::value::{ScalarKind, SortDirection};
 use serde_json::{json, Value};
 
@@ -689,5 +689,73 @@ async fn saved_login_reopened_without_credential(case: &str, empty: Option<Arc<V
         if !matches!(credentials.get(), Ok(current) if current == secret) { failures.push("preservation: the original store no longer holds the original credential".into()); }
         if progress() != (1, 0, 0) { failures.push("preservation: the peer saw a new or replaced login or an unexpected request".into()); }
         assert!(failures.is_empty(), "port case {case}:\n{}", failures.join("\n"));
+    }).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn explicit_login_over_an_empty_store_is_refused_before_any_attempt() {
+    let keys = Peer::new();
+    let (server_key, pin) = (keys.1.clone(), keys.2.clone());
+    within(async {
+        let credentials = Arc::new(Vault::default());
+        let (http, database, clock, directory) = signed_database_with(keys, credentials.clone()).await;
+        let config = || Config { path: Some(directory.path().join("signed.sqlite").to_str().unwrap().to_owned()) };
+        let ports = |vault: Arc<Vault>| signed_ports(http.clone(), server_key.clone(), pin.clone(), vault);
+        let attempts = || http.attempts.load(Ordering::SeqCst);
+        let progress = || (http.peer.lock().unwrap().contract.last(), http.retired.lock().unwrap().len(), http.faults.lock().unwrap().len());
+        let original = database.session_status().expect("setup: status refused");
+        database.close_database().await.expect("setup: signed close refused");
+        drop(database);
+        assert_eq!(original.phase, SessionStanding::Active, "setup: the first login is not active");
+        // Identities are only tested or compared, never formatted.
+        assert!(original.identity.is_some(), "setup: the first login published no identity");
+        assert_eq!(progress(), (1, 0, 0), "setup: (login cursor, replaced logins, unexpected requests)");
+        let prior = attempts();
+        assert!(prior > 0, "setup: the peer counted no attempt for the first login");
+        // Compared only, never formatted.
+        let secret = credentials.get().expect("setup: credential store refused");
+        assert!(secret.is_some(), "setup: the first login left no credential");
+
+        let empty = Arc::new(Vault::default());
+        let reopened = OpenDatabase::new().open_with_clock(config(), schema(), ports(empty.clone()), clock.clone(), operations(), None).await.expect("setup: reopen over an empty store refused");
+        reopened.set_online(true).await.expect("setup: online switch refused over an empty store");
+        let before = reopened.session_status().expect("setup: status refused over an empty store");
+        assert!(before.phase != SessionStanding::Active, "setup: active account over an empty store");
+        assert!(matches!(empty.get(), Ok(None)), "setup: the store is not empty before the second login");
+        let at_call = attempts();
+        assert_eq!(at_call - prior, 0, "setup: transport attempts during the reopen and online switch, before signIn");
+        // Judged with the login decision below, so a write made by the reopen does not end the test before signIn.
+        let writes = || empty.1.load(Ordering::SeqCst);
+        let setup_writes = writes();
+        let login = reopened.session_call("signIn".into(), json!({"value":"account"}).to_string());
+        // The accepted body is dropped unread, so no secret or identity reaches the output.
+        let decision = match tokio::time::timeout(Duration::from_secs(2), login).await {
+            Err(_) => Err("unanswered"),
+            Ok(Ok(_)) => Err("accepted"),
+            Ok(Err(DbError::Session { code, .. })) => Ok(code),
+            Ok(Err(_)) => Err("another error"),
+        };
+        let at_answer = attempts() - at_call;
+        let staged = !matches!(empty.get(), Ok(None));
+        let status = reopened.session_status().expect("status refused after the second login");
+        let closed = reopened.close_database().await.map_err(|_| "close refused");
+        drop(reopened);
+        let after_close = attempts() - at_call;
+        let store_writes = (setup_writes, writes() - setup_writes);
+        let identity_absent = (before.identity.is_none(), status.identity.is_none());
+        // Asserted before the preservation open, so a later recovery error cannot hide the login decision.
+        assert_eq!(
+            (decision, at_answer, after_close, staged, status.phase == SessionStanding::Active, identity_absent, store_writes, progress(), closed),
+            (Ok(SessionCode::NoCredential), 0, 0, false, false, (true, true), (0, 0), (1, 0, 0), Ok(())),
+            "primary: (typed session code or other outcome, attempts since signIn at answer, after close, credential in the empty store, active account, identity absent (before, after signIn), empty store writes (reopen and online switch, signIn through close), (cursor, replaced, unexpected), close)"
+        );
+
+        let restored = OpenDatabase::new().open_with_clock(config(), schema(), ports(credentials.clone()), clock.clone(), operations(), None).await.expect("preservation: signed reopen refused");
+        restored.set_online(false).await.expect("preservation: offline switch refused");
+        let recovered = restored.session_status().expect("preservation: status refused");
+        restored.close_database().await.expect("preservation: close refused");
+        assert!(recovered.phase == SessionStanding::Active && recovered.identity == original.identity, "preservation: the original account did not reopen");
+        assert!(matches!(credentials.get(), Ok(current) if current == secret), "preservation: the original credential changed");
+        assert_eq!((attempts() - prior, progress()), (0, (1, 0, 0)), "preservation: the restored open used the transport or a login");
     }).await;
 }

@@ -176,11 +176,12 @@ impl SignedPeer {
     }
 }
 
+/// The second field counts `set` and `clear` calls, also those that leave the store as it was.
 #[derive(Default)]
-pub(super) struct Vault(Mutex<Option<String>>);
+pub(super) struct Vault(Mutex<Option<String>>, pub AtomicUsize);
 
 impl CredentialStore for Vault {
     fn get(&self) -> Result<Option<String>, DbError> { Ok(self.0.lock().unwrap().clone()) }
-    fn set(&self, credential: String) -> Result<(), DbError> { *self.0.lock().unwrap() = Some(credential); Ok(()) }
-    fn clear(&self) -> Result<(), DbError> { *self.0.lock().unwrap() = None; Ok(()) }
+    fn set(&self, credential: String) -> Result<(), DbError> { self.1.fetch_add(1, Ordering::SeqCst); *self.0.lock().unwrap() = Some(credential); Ok(()) }
+    fn clear(&self) -> Result<(), DbError> { self.1.fetch_add(1, Ordering::SeqCst); *self.0.lock().unwrap() = None; Ok(()) }
 }
