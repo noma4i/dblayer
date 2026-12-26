@@ -8,7 +8,12 @@ Use this 7.0 design alongside [database and observation lifetimes](design-7.md).
 
 Without an active account, creating an account or subject row must fail with `NoSession`. Device writes remain available.
 The development build returned an account receipt without session ports on Swift and Kotlin hosts.
-That receipt does not establish whether the database stored the row. Keep account writes disabled in this configuration during evaluation.
+In a separate Rust check, a signed account held 1 row before a normal close.
+We reopened the same file without verification ports. Reading the account returned `NoSession`.
+Creating a row in the same model then returned a receipt.
+After we closed and reopened with the original ports, the same account could read both rows.
+This check used 1 process. It did not simulate a crash.
+Keep account writes disabled in this configuration during evaluation.
 
 Do not switch a populated model from `:device` to `:account` by editing its declaration. The current login cannot identify who owns earlier rows. Adding an optional field in the same update does not resolve ownership.
 
