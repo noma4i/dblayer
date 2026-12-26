@@ -630,6 +630,59 @@ async fn account_list_asked_with_the_ending_epoch_ends_without_successor_rows() 
     }).await;
 }
 
+/// V805: two claimed account lists each take an initial snapshot with the same row. One reader is released ahead of an
+/// account reset, the other behind it, and behind their snapshots neither is pulled again until both are released. The
+/// earlier transition wins on each: `Closed` once, then nothing, for the first and `SessionEnded` once, then nothing, for
+/// the second. Two inputs, each with its own database, differ only in which reader is pulled first: a queue of causes
+/// shared by the streams passes when the pulls follow the releases. A list asked with the old epoch behind the reset shows
+/// before the later release that the epoch is over and the database is open: a closed database answers `Closed`.
+/// Not covered: a pull between the reset and the later release, interleaved pulls of the two readers behind their first
+/// ones, and a release queued behind an unfinished call.
+#[tokio::test(flavor = "multi_thread")]
+async fn account_list_reader_released_behind_a_reset_keeps_session_ended_for_one_pull() {
+    let inputs = [(false, Peer::new()), (true, Peer::new())];
+    within(async {
+        let mut observed = Vec::new();
+        for (later_first, keys) in inputs {
+            let (http, database, _clock, _directory) = signed_database(keys).await;
+            let old = database.session_epoch();
+            http.generation.store(7, Ordering::SeqCst);
+            database.nodes(old, "Note".into(), "byIds".into(), vec!["1".into()]).await.expect("setup: account read refused");
+            let (earlier, earlier_reader) = note_list(&database, old).await;
+            let (later, later_reader) = note_list(&database, old).await;
+            let mut readers = [(&earlier, earlier_reader), (&later, later_reader)];
+            for (stream, reader) in readers {
+                let held = bounded("account value", stream.pull(reader)).await;
+                assert!(matches!(&held, Ok(Some(ReadValue::Snapshot { rows, state, .. })) if state.error.is_none() && notes(rows.clone()) == [note("1", 7)]), "setup: an account list gave {held:?}");
+            }
+
+            earlier.release_reader(earlier_reader);
+            database.session_reset().await.expect("setup: reset refused");
+            let (probe, probe_reader) = note_list(&database, old).await;
+            let probed = bounded("old epoch probe", probe.pull(probe_reader)).await;
+            later.release_reader(later_reader);
+
+            if later_first { readers.reverse(); }
+            let mut pulls = Vec::new();
+            for (stream, reader) in readers {
+                pulls.push((bounded("first pull", stream.pull(reader)).await, bounded("second pull", stream.pull(reader)).await));
+            }
+            if later_first { pulls.reverse(); }
+            database.close_database().await.unwrap();
+            let faults = http.faults.lock().unwrap().clone();
+            observed.push((faults, probed, pulls));
+        }
+
+        let ended = |cause| Ok(Some(ReadValue::Ended { cause }));
+        let expected = (Vec::<Value>::new(), ended(EndCause::SessionEnded), vec![(ended(EndCause::Closed), Ok(None)), (ended(EndCause::SessionEnded), Ok(None))]);
+        assert_eq!(
+            observed,
+            [expected.clone(), expected],
+            "[pulls in release order, later release pulled first]: (peer faults, old epoch probe before the later release, pulls of [the reader released ahead of the reset, the reader released behind it])"
+        );
+    }).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn anonymous_public_nodes_survive_offline_reopen() {
     within(async {
