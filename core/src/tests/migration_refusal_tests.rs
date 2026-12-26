@@ -71,14 +71,13 @@ async fn unmapped_local_type_change_refuses_open_and_preserves_original_row() {
 async fn unmapped_local_partition_change_refuses_open_and_preserves_device_row() {
     within(async {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("notes.sqlite");
-        let control_path = directory.path().join("control.sqlite");
         let owner = OpenDatabase::new();
-        let schema = |partition: &str| {
-            let fields = vec![
+        let schema = |partition: &str, added: bool| {
+            let mut fields = vec![
                 FieldSpec::scalar("id", ScalarKind::Id),
                 FieldSpec::scalar("text", ScalarKind::Str),
             ];
+            if added { fields.push(FieldSpec::scalar("subtitle", ScalarKind::Str).nullable()); }
             let mut model = ModelSpec::new("Note", fields);
             model.storage = Storage::Local;
             let mut declared = serde_json::to_value(model).unwrap();
@@ -89,51 +88,58 @@ async fn unmapped_local_partition_change_refuses_open_and_preserves_device_row()
             let config = Config { path: Some(path.to_str().unwrap().to_owned()) };
             owner.open(config, models, OpenOptions::default(), OpenPorts::default(), None)
         };
-        let original = schema("device");
-        let target = schema("account");
+        let original = schema("device", false);
+        let mut divergences = Vec::new();
 
-        // The second open meets an existing file: the account declaration itself is acceptable.
-        for attempt in 1..=2 {
-            let control = open(&control_path, target.clone()).await
-                .unwrap_or_else(|error| panic!("target alone, open {attempt}: {error:?}"));
-            control.close_database().await.unwrap();
-        }
-
-        let source = open(&path, original.clone()).await.unwrap();
-        let created = source.create(
-            source.session_epoch(),
-            "Note".into(),
-            r#"{"text":"device only"}"#.into(),
-            "{}".into(),
-        ).await.unwrap();
-        let id = created.optimistic_value.unwrap().id;
-        source.close_database().await.unwrap();
-
-        let reopened = open(&path, original.clone()).await.unwrap();
-        let before = reopened.read_row(
-            reopened.session_epoch(), "Note".into(), id.clone(),
-        ).await.unwrap().unwrap();
-        assert_eq!(before.id, id);
-        assert_eq!(before.cells, [Cell::Text { value: "device only".into() }]);
-        reopened.close_database().await.unwrap();
-
-        match open(&path, target).await {
-            Err(DbError::Config { code: ConfigCode::InvalidFormat, .. }) => {}
-            Err(error) => panic!("expected Config(InvalidFormat), got {error:?}"),
-            Ok(database) => {
-                database.close_database().await.unwrap();
-                panic!("accepted an unmapped local partition change from device to account");
+        for (name, added) in [("identical layout", false), ("added field", true)] {
+            let path = directory.path().join(format!("{name}.sqlite"));
+            let control_path = directory.path().join(format!("{name} control.sqlite"));
+            let target = schema("account", added);
+            // The second open meets an existing file: the account declaration itself is acceptable.
+            for attempt in 1..=2 {
+                let control = open(&control_path, target.clone()).await
+                    .unwrap_or_else(|error| panic!("{name}: target alone, open {attempt}: {error:?}"));
+                control.close_database().await.unwrap();
             }
-        }
 
-        let recovered = open(&path, original).await.unwrap();
-        let after = recovered.read_row(
-            recovered.session_epoch(), "Note".into(), id.clone(),
-        ).await.unwrap().expect("refused upgrade lost the original row");
-        assert_eq!(after.id, before.id);
-        assert_eq!(after.cells, before.cells);
-        assert_eq!(after.revision, before.revision);
-        recovered.close_database().await.unwrap();
+            let source = open(&path, original.clone()).await.unwrap();
+            let created = source.create(source.session_epoch(), "Note".into(), r#"{"text":"device only"}"#.into(), "{}".into()).await.unwrap();
+            let id = created.optimistic_value.unwrap().id;
+            source.close_database().await.unwrap();
+            let reopened = open(&path, original.clone()).await.unwrap();
+            let before = reopened.read_row(reopened.session_epoch(), "Note".into(), id.clone()).await.unwrap().unwrap();
+            assert_eq!(before.id, id, "{name}");
+            assert_eq!(before.cells, [Cell::Text { value: "device only".into() }], "{name}");
+            reopened.close_database().await.unwrap();
+
+            for attempt in 1..=2 {
+                match open(&path, target.clone()).await {
+                    Err(DbError::Config { code: ConfigCode::InvalidFormat, .. }) => {}
+                    Err(error) => divergences.push(format!("{name}: open {attempt}: expected Config(InvalidFormat), got {error:?}")),
+                    Ok(database) => {
+                        database.close_database().await.unwrap();
+                        divergences.push(format!("{name}: open {attempt}: accepted an unmapped change from device to account"));
+                        break;
+                    }
+                }
+            }
+
+            let lost = match open(&path, original.clone()).await {
+                Err(error) => Some(format!("original declaration failed to open: {error:?}")),
+                Ok(recovered) => {
+                    let after = recovered.read_row(recovered.session_epoch(), "Note".into(), id.clone()).await;
+                    recovered.close_database().await.unwrap();
+                    match after {
+                        Err(error) => Some(format!("original row read failed: {error:?}")),
+                        Ok(None) => Some("original row is absent".into()),
+                        Ok(Some(row)) => ((&row.id, &row.cells, row.revision) != (&before.id, &before.cells, before.revision))
+                            .then(|| format!("original row changed: id {}, cells {:?}, revision {}", row.id, row.cells, row.revision)),
+                    }
+                }
+            };
+            divergences.extend(lost.map(|lost| format!("{name}: {lost}")));
+        }
+        assert!(divergences.is_empty(), "{}", divergences.join("\n"));
     }).await;
 }
 
