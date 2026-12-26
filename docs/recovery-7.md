@@ -6,6 +6,10 @@ Use this 7.0 design alongside [database and observation lifetimes](design-7.md).
 
 ### Local ownership changes
 
+Without an active account, creating an account or subject row must fail with `NoSession`. Device writes remain available.
+The development build returned an account receipt without session ports on Swift and Kotlin hosts.
+That receipt does not establish whether the database stored the row. Keep account writes disabled in this configuration during evaluation.
+
 Do not switch a populated model from `:device` to `:account` by editing its declaration. The current login cannot identify who owns earlier rows. Adding an optional field in the same update does not resolve ownership.
 
 The 7.0 design requires an explicit mapping before conversion. Without one, opening the changed declaration must return `Config(InvalidFormat)` and leave the original database intact. The development build still accepts this change. In a disposable database, the original row was missing after opening the changed declaration with an added field and then reopening the original declaration.
