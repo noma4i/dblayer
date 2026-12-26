@@ -10,6 +10,8 @@ Do not switch a populated model from `:device` to `:account` by editing its decl
 
 The 7.0 design requires an explicit mapping before conversion. Without one, opening the changed declaration must return `Config(InvalidFormat)` and leave the original database intact. The development build still accepts this change. In a disposable database, the original row was missing after opening the changed declaration with an added field and then reopening the original declaration.
 
+With the same fields, a diagnostic read under the account declaration returned the device row without a login. With the added field, that read returned no row before the target closed. Keep both changes out of deployed schemas. An empty result cannot establish that access was refused.
+
 ## Opening an existing file
 
 When migrating from 6.x, remove matches on `RecreateReason.UnreadableFile` and handle a storage failure at open. Regenerate both clients from the same revision.
