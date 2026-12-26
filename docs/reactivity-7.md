@@ -12,6 +12,8 @@ For a change stream, Rust records a position among Store writes. The stream excl
 
 Cancelling a pending subscription withdraws it without waiting for an unused earlier handle. A close that won first leaves Closed. A declaration already refused at admission keeps Invalid. The first valid reader can consume that result once.
 
+A pending reader claim reserves the subscription. A second claim fails with Invalid. If the first caller leaves before receiving a reader number, a new caller can claim the subscription. The claim completes only after admission or termination. Closing the database releases the waiting caller even when an earlier ordered handle remains unused.
+
 ## When a reader falls behind
 
 A change stream starts at registration. A later reader receives no earlier changes. Each nonempty batch gets one position, even when it contains several rows.
