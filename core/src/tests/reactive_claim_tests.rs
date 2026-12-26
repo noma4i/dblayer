@@ -49,6 +49,44 @@ async fn state_iterator_outlives_the_ordered_handle_that_subscribed_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn completed_subscription_does_not_hold_back_a_later_ordered_call_while_its_handle_is_retained() {
+    within(async {
+        let notes = open_notes().await;
+        let first = notes.database.in_order();
+        let stream = first.subscribe_values(first.session_epoch(), ReadRequest::List { query: notes.query.clone() });
+        let later = notes.database.in_order();
+        let mut edit = Box::pin(later.update(later.session_epoch(), "Note".into(), notes.id.clone(), r#"{"text":"edited"}"#.into(), "{}".into()));
+        match tokio::time::timeout(std::time::Duration::from_secs(1), &mut edit).await {
+            Ok(answer) => { answer.expect("the later ordered update was refused"); }
+            Err(_) => {
+                drop(first);
+                let released = tokio::time::timeout(std::time::Duration::from_secs(1), edit).await.map(|answer| answer.map(|_| ()));
+                panic!("the later ordered update stayed pending for 1 s while the first ordered handle was retained; the same update after dropping that handle (a timeout here is inconclusive): {released:?}");
+            }
+        }
+
+        let edited = vec![(notes.id.clone(), vec![Cell::Text { value: "edited".into() }])];
+        let read = notes.database.read_row(notes.database.session_epoch(), "Note".into(), notes.id.clone());
+        let stored = tokio::time::timeout(std::time::Duration::from_secs(1), read).await.expect("the independent read did not complete").unwrap();
+        assert_eq!(stored.map(|row| contents(&[row])), Some(edited.clone()), "the later ordered edit is absent from an independent read");
+
+        let claim = claim_within(&stream).await;
+        let Ok(ReadClaim::Claimed { reader }) = claim else { panic!("first claim after the later edit: {claim:?}") };
+        let initial = bounded("initial pull", stream.pull(reader)).await;
+        let Ok(Some(ReadValue::Snapshot { revision, rows, .. })) = initial else { panic!("no complete initial value: {initial:?}") };
+        let kept = vec![(notes.id.clone(), vec![Cell::Text { value: "kept".into() }])];
+        assert!(contents(&rows) == kept || contents(&rows) == edited, "the first value is neither version of the row: {rows:?}");
+        if contents(&rows) != edited {
+            let next = tokio::time::timeout(std::time::Duration::from_secs(1), stream.pull(reader)).await.map_err(|_| "pull timed out");
+            let delivered = advance(&next, revision, &rows).map(|(_, rows)| contents(&rows));
+            assert_eq!(delivered, Some(edited), "the later ordered edit did not reach the stream after revision {revision}: {next:?}");
+        }
+        notes.database.close_database().await.unwrap();
+        drop(first);
+    }).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn state_iterator_keeps_an_acquisition_for_its_first_claimant_until_abandoned() {
     within(async {
         let notes = open_notes().await;
