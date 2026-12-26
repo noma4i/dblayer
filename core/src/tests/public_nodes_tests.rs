@@ -842,6 +842,10 @@ async fn saved_login_reopened_without_credential(case: &str, empty: Option<Arc<V
         // Compared only, never formatted.
         let secret = credentials.get().expect("setup: credential store refused");
         assert!(secret.is_some(), "setup: the login left no credential");
+        // Each count holds `set` and `clear` together, and a store can read the same after a write.
+        let writes = || (credentials.1.load(Ordering::SeqCst), empty.as_ref().map(|vault| vault.1.load(Ordering::SeqCst)));
+        let delta = |from: (usize, Option<usize>), to: (usize, Option<usize>)| (to.0 - from.0, to.1.zip(from.1).map(|(to, from)| to - from));
+        let baseline = writes();
 
         let owner = OpenDatabase::new();
         let middle = empty.as_ref().map_or_else(OpenPorts::default, |vault| signed_ports(http.clone(), server_key.clone(), pin.clone(), vault.clone()));
@@ -858,6 +862,10 @@ async fn saved_login_reopened_without_credential(case: &str, empty: Option<Arc<V
         reopened.close_database().await.expect("the reopened database must close normally");
         drop((reopened, owner));
         let during_middle = attempts() - prior;
+        let at_middle = writes();
+        let middle_writes = delta(baseline, at_middle);
+        let middle_kept = matches!(credentials.get(), Ok(current) if current == secret);
+        eprintln!("V751 {case}, through middle close: store writes (original, empty) {middle_writes:?}");
 
         let owner = OpenDatabase::new();
         let restored = owner.open_with_clock(config(), schema, ports(), clock.clone(), OpenOptions::default(), None).await.expect("preservation: signed reopen refused");
@@ -866,8 +874,15 @@ async fn saved_login_reopened_without_credential(case: &str, empty: Option<Arc<V
         let preserved = restored.read_row(restored.session_epoch(), "AccountNote".into(), account).await.map(stored);
         let preserved_device = restored.read_row(restored.session_epoch(), "DeviceNote".into(), device).await.map(stored);
         restored.close_database().await.expect("the restored database must close normally");
+        drop((restored, owner));
+        let restore_writes = delta(at_middle, writes());
+        eprintln!("V751 {case}, restored open through close: store writes (original, empty) {restore_writes:?}");
 
         let mut failures = Vec::new();
+        let unwritten = (0, empty.as_ref().map(|_| 0));
+        if middle_writes != unwritten { failures.push(format!("effects: store writes through the middle close (original, empty): {middle_writes:?}")); }
+        if !middle_kept { failures.push("preservation: the original credential differs before the ports are restored".into()); }
+        if restore_writes != unwritten { failures.push(format!("effects: store writes from the restored open through its close (original, empty): {restore_writes:?}")); }
         match restricted {
             Err(DbError::NoSession { .. }) => {}
             Ok(row) => failures.push(format!("access: expected NoSession, got a successful {}", if row.is_some() { "row" } else { "miss" })),
