@@ -1914,7 +1914,10 @@ fn shared_note_model() -> ModelSpec { serde_json::from_value(serde_json::from_st
 /// A signed database over the cable with note 1 stored and a registered events reader of `Tag`.
 struct CableStand { http: Arc<SignedPeer>, cable: CableTransport, database: Arc<Database>, tags: Arc<ReadStream>, tags_reader: u64, control_socket: usize, control: Value, directory: tempfile::TempDir }
 
-async fn cable_stand((peer, server_key, pin): (Peer, String, String), model: ModelSpec) -> CableStand {
+async fn cable_stand(keys: (Peer, String, String), model: ModelSpec) -> CableStand { cable_stand_on(keys, model, TestClock::new(1_000)).await }
+
+/// `cable_stand` over a clock that the test keeps.
+async fn cable_stand_on((peer, server_key, pin): (Peer, String, String), model: ModelSpec, clock: Arc<TestClock>) -> CableStand {
     // The control: another channel on the same socket, held to the end, so a lost connection cannot pass as a channel that was withdrawn or never granted.
     let mut control = ModelSpec::new("Tag", vec![FieldSpec::scalar("id", ScalarKind::Id)]);
     control.listens = vec![serde_json::from_value(json!({"subscription":"TagEvents"})).unwrap()];
@@ -1927,7 +1930,7 @@ async fn cable_stand((peer, server_key, pin): (Peer, String, String), model: Mod
     options.operations.push(OperationDefinition { name: "NoteEvents".into(), document: NOTE_EVENTS.into() });
     options.operations.push(OperationDefinition { name: "TagEvents".into(), document: TAG_EVENTS.into() });
     let directory = tempfile::tempdir().unwrap();
-    let database = OpenDatabase::new().open_with_clock(Config { path: Some(directory.path().join("cable.sqlite").to_str().unwrap().to_owned()) }, json!({"models":[model, control],"operations":[]}).to_string(), ports, TestClock::new(1_000), options, None).await.expect("database open refused");
+    let database = OpenDatabase::new().open_with_clock(Config { path: Some(directory.path().join("cable.sqlite").to_str().unwrap().to_owned()) }, json!({"models":[model, control],"operations":[]}).to_string(), ports, clock, options, None).await.expect("database open refused");
     database.set_online(true).await.unwrap();
     database.session_call("signIn".into(), json!({"value":"account"}).to_string()).await.expect("setup: login refused");
     database.nodes(database.session_epoch(), "Note".into(), "byIds".into(), vec!["1".into()]).await.expect("setup: seed refused");
@@ -2881,4 +2884,181 @@ async fn confirmed_change_commits_after_an_earlier_change_that_awaits_confirmati
         let sent = |kind: &str, id: &Value| (control_socket, kind.to_owned(), id.clone());
         assert_eq!(frames, [sent("subscribe", &control["id"]), sent("subscribe", &target["id"]), sent("pong", &Value::Null)], "the client frames up to the cut");
     }).await;
+}
+
+/// A Note events subscribe that the peer left unconfirmed, sent 5 s after the socket opened on a clock that now stands.
+struct WithheldAttempt { stand: CableStand, clock: Arc<TestClock>, events: Arc<ReadStream>, events_reader: u64, target: Value }
+
+async fn withheld_attempt(keys: (Peer, String, String)) -> WithheldAttempt {
+    let mut model = shared_note_model();
+    model.relations[0].updates = vec![serde_json::from_value(json!({"subscription":"NoteEvents"})).unwrap()];
+    let clock = TestClock::new(1_000);
+    let stand = cable_stand_on(keys, model, clock.clone()).await;
+    let cable = &stand.cable;
+    clock.advance(5_000);
+    cable.withhold_confirmation(NOTE_EVENTS);
+    let from = cable.journal().entries.len();
+    let events = stand.database.subscribe_values(stand.database.session_epoch(), ReadRequest::Events { model: "Note".into() });
+    let ReadClaim::Claimed { reader: events_reader } = events.claim_reader().await else { panic!("setup: the Note events claim was refused") };
+    // No pull here: when the local Ready arrives is a separate obligation, and the dispatch cut does not wait for it.
+    let (socket, target) = cable.sent_after(from, |frame| subscribes(frame, NOTE_EVENTS)).await.expect("setup: no target subscribe");
+    assert_distinct_channel_ids(&stand.control, &target);
+    assert_eq!(socket, stand.control_socket, "setup: one socket for both channels");
+    // An earlier subscribe of the same document would be a confirmed channel that the new reader shares, with no deadline left.
+    let entries = cable.journal().entries;
+    assert!(!entries[..from].iter().any(|entry| matches!(entry, Entry::Sent(_, frame) if subscribes(frame, NOTE_EVENTS))), "setup: a Note subscribe left before the demand; {entries:?}");
+    assert_eq!(cable.unconfirmed(), Some(target["id"].clone()), "setup: the peer confirmed the target; {entries:?}");
+    // The pong follows a later input of the feed: the step that sent the subscribe, and armed its timers, is over.
+    ping_round_trip(cable, socket, 1).await;
+    assert_eq!(held_channels(&stand.database).await, 2, "setup: the target lease is not held");
+    WithheldAttempt { stand, clock, events, events_reader, target }
+}
+
+async fn ping_round_trip(cable: &CableTransport, socket: usize, ts: u64) {
+    let from = cable.journal().entries.len();
+    cable.push(socket, json!({"t":"ping","ts":ts}));
+    let pong = cable.sent_after(from, |frame| frame["t"] == "pong" && frame["ts"] == ts).await;
+    assert!(pong.is_some(), "setup: no pong {ts}; journal {:?}", cable.journal().entries);
+}
+
+/// V780: an attempt left without confirmation on a healthy socket expires 10 s after its dispatch. Two runs, each with its
+/// own database, because a silent journal does not show that an attempt is still live.
+///
+/// Expiry: no unsubscribe is journaled 1 ms before the limit, and at the limit the exact id is withdrawn with no further
+/// input from the peer or the app. The confirmed control keeps its channel and delivers on the same socket, with the
+/// journal read through that delivery.
+///
+/// On-time confirmation: 1 ms before the limit the peer confirms the withheld id and sends a Note change, which the Note
+/// reader receives. Past the limit no unsubscribe of that id is journaled and a second change is received. An attempt
+/// retired early, with its unsubscribe sent later, passes the silent cut of the expiry run and drops both frames here.
+/// The Note reader is pulled only after that confirmation, `Ready` first. Nothing is claimed about `Ready` before it.
+/// This run is awaited first, so a failure of the expiry run stands behind a passed control.
+///
+/// The socket opens 5 s before the dispatch on this clock, so a 10 s term counted from the open ends early. Each cut is
+/// two ping round trips behind the clock step and rests on the scheduling of this runtime for scheduled inputs of the
+/// feed, not on schedulers in general: `advance` queues a wake to each owner before it returns (`runtime/threaded.rs`,
+/// `on_advance`), and an owner takes a batch, appends every due input behind it and drains both before it takes the next
+/// batch. So the first ping may share that batch and pass a due input, the second cannot, and the one ordered writer puts
+/// every frame sealed earlier before its pong. A deadline kept outside the schedule of the owner, or a retirement that
+/// waits for a later input, is not ordered by this.
+///
+/// Clock evidence: a client ping carries the clock value that sent it. A subscribe carries none, and a retry that left
+/// with no timer after the journal length was read looks the same as a timed one. So a Note subscribe counts in the 25 s
+/// step only after the withdrawal at the limit, which itself followed a clock step. It is accepted there because a retry
+/// that leaves first restarts the keepalive term. Without that withdrawal only the stamped ping counts.
+///
+/// Not covered: native send time, a stuck sender, the gap mark, the backoff and its retry, a confirmation after the limit,
+/// a term armed by the demand instead of the dispatch, since both share one clock value here.
+#[tokio::test(flavor = "multi_thread")]
+async fn unconfirmed_subscription_is_withdrawn_ten_seconds_after_its_dispatch() {
+    let (expiry, confirmation) = (Peer::new(), Peer::new());
+    // Not started here: a future does nothing until it is awaited, at the end.
+    let expiry_run = within(async {
+        let WithheldAttempt { stand, clock, events: _events, events_reader: _, target } = withheld_attempt(expiry).await;
+        let CableStand { http, cable, database, tags, tags_reader, control_socket, control, directory: _directory } = stand;
+        let round_trip = |ts: u64| ping_round_trip(&cable, control_socket, ts);
+        let withdraws = |frame: &Value| frame["t"] == "unsubscribe" && frame["id"] == target["id"];
+
+        clock.advance(9_999);
+        round_trip(2).await;
+        round_trip(3).await;
+        let before_limit = cable.journal();
+
+        clock.advance(1);
+        // Awaited before any other input, so that no later frame can be what makes the feed look at its deadline.
+        let withdrawn = cable.sent_after(before_limit.entries.len(), withdraws).await;
+        round_trip(4).await;
+        round_trip(5).await;
+        let at_limit = cable.journal(); // Before the close, which withdraws on its own.
+        cable.push(control_socket, json!({"t":"next","id":control["id"],"result":{"data":{"tagChanged":{"__typename":"Tag","id":"t1"}}}}));
+        let control_event = bounded("control after the limit", tags.pull(tags_reader)).await;
+        // The peer sends on a channel that the client may have withdrawn, so the delivery alone does not show that the
+        // control is held. This pong follows every frame sealed up to the handling of that delivery.
+        round_trip(6).await;
+        let through_control = cable.journal();
+        let channels = held_channels(&database).await;
+
+        // The keepalive term of the socket, counted from the last pong, ends at 41 s of this clock.
+        let before_timer = cable.journal().entries.len();
+        clock.advance(25_000);
+        let timed = cable.sent_after(before_timer, |frame| (frame["t"] == "ping" && frame["ts"] == 41_000) || (withdrawn.is_some() && subscribes(frame, NOTE_EVENTS))).await;
+        let trace = cable.journal();
+        database.close_database().await.unwrap();
+
+        let evidence = format!("channels {channels}; control {control_event:?}; timed {timed:?}; cut at the limit {:?}; whole journal {:?}", at_limit.entries, trace.entries);
+        assert_eq!(*http.faults.lock().unwrap(), Vec::<Value>::new(), "setup: the peer received an unexpected request; {evidence}");
+        assert!(!trace.dropped, "the journal dropped evidence; {evidence}");
+        assert!(timed.as_ref().is_some_and(|(socket, _)| *socket == control_socket), "setup: the clock does not drive a timer of the feed on the first socket; {evidence}");
+        let early = before_limit.entries.iter().any(|entry| matches!(entry, Entry::Sent(_, frame) if withdraws(frame)));
+        assert!(!early, "an unsubscribe of the attempt was sent before 10 s; {evidence}");
+        assert!(withdrawn.is_some(), "no unsubscribe of the unconfirmed attempt at 10 s; {evidence}");
+        let lifecycle = |cut: &super::cable_peer::Journal| cut.entries.iter().filter(|entry| !matches!(entry, Entry::Sent(..))).cloned().collect::<Vec<_>>();
+        let frames = |cut: &super::cable_peer::Journal| cut.entries.iter().filter_map(|entry| match entry { Entry::Sent(socket, frame) => Some((*socket, frame["t"].as_str().unwrap_or_default().to_owned(), frame["id"].clone())), _ => None }).collect::<Vec<_>>();
+        let sent = |kind: &str, id: &Value| (control_socket, kind.to_owned(), id.clone());
+        let pong = sent("pong", &Value::Null);
+        let mut expected = vec![sent("subscribe", &control["id"]), sent("subscribe", &target["id"]), pong.clone(), pong.clone(), pong.clone(), sent("unsubscribe", &target["id"]), pong.clone(), pong.clone()];
+        assert_eq!(lifecycle(&at_limit), [Entry::Opened(control_socket)], "one socket, open up to the cut; {evidence}");
+        assert_eq!(frames(&at_limit), expected, "the client frames up to the cut; {evidence}");
+        expected.push(pong);
+        assert_eq!(lifecycle(&through_control), [Entry::Opened(control_socket)], "the first socket, open through the control delivery; {evidence}");
+        assert_eq!(frames(&through_control), expected, "the client frames through the control delivery; {evidence}");
+        assert_eq!(lifecycle(&trace), [Entry::Opened(control_socket)], "setup: the timer step stays on the first socket; {evidence}");
+        assert!(matches!(&control_event, Ok(Some(ReadValue::Event { id, .. })) if id == "t1"), "no control delivery after the limit; {evidence}");
+        assert_eq!(channels, 2, "the demand of both readers after the expiry; {evidence}");
+    });
+
+    within(async {
+        let WithheldAttempt { stand, clock, events, events_reader, target } = withheld_attempt(confirmation).await;
+        let CableStand { http, cable, database, control_socket, control, directory: _directory, .. } = stand;
+        let round_trip = |ts: u64| ping_round_trip(&cable, control_socket, ts);
+        let change = |text: &str, rank: i64| json!({"t":"next","id":target["id"],"result":{"data":{"noteChanged":{"__typename":"Note","id":"1","text":text,"rank":rank}}}});
+        let received = || { let events = events.clone(); async move {
+            match bounded("Note event", events.pull(events_reader)).await {
+                Ok(Some(ReadValue::Event { id, after, .. })) => Ok((id, after.map(|row| row.cells))),
+                other => Err(format!("{other:?}")),
+            }
+        } };
+        let event = |text: &str, rank: i64| Ok::<_, String>(("1".to_owned(), Some(vec![Cell::Text { value: text.into() }, Cell::Int { value: rank }])));
+
+        clock.advance(9_999);
+        round_trip(2).await;
+        round_trip(3).await;
+        cable.push(control_socket, json!({"t":"subscribed","id":target["id"]}));
+        cable.push(control_socket, change("on time", 8));
+        let ready = bounded("Note events registration", events.pull(events_reader)).await;
+        assert!(matches!(ready, Ok(Some(ReadValue::Ready))), "the Note events reader is not ready after the confirmation: {ready:?}; {:?}", cable.journal().entries);
+        let on_time = received().await;
+        assert_eq!(on_time, event("on time", 8), "no delivery for a confirmation 1 ms before the limit; {:?}", cable.journal().entries);
+
+        // 1 s and 1 ms past the term of the dispatch.
+        clock.advance(1_001);
+        round_trip(4).await;
+        round_trip(5).await;
+        cable.push(control_socket, change("survived", 9));
+        let survived = received().await;
+        round_trip(6).await;
+        let channels = held_channels(&database).await;
+        // 25 s behind the last pong, sent at 17 s of this clock: the clock drives a timer of the feed while the channel lives.
+        let before_timer = cable.journal().entries.len();
+        clock.advance(25_000);
+        let timed = cable.sent_after(before_timer, |frame| frame["t"] == "ping" && frame["ts"] == 42_000).await;
+        let trace = cable.journal(); // Before the close, which withdraws on its own.
+        database.close_database().await.unwrap();
+
+        let evidence = format!("survived {survived:?}; channels {channels}; timed {timed:?}; whole journal {:?}", trace.entries);
+        assert_eq!(*http.faults.lock().unwrap(), Vec::<Value>::new(), "setup: the peer received an unexpected request; {evidence}");
+        assert!(!trace.dropped, "the journal dropped evidence; {evidence}");
+        assert!(timed.as_ref().is_some_and(|(socket, _)| *socket == control_socket), "setup: the clock does not drive a timer of the feed on the first socket; {evidence}");
+        assert_eq!(survived, event("survived", 9), "no delivery past the limit on the confirmed attempt; {evidence}");
+        assert_eq!(channels, 2, "the demand of both readers past the limit; {evidence}");
+        assert_eq!(trace.entries.iter().filter(|entry| !matches!(entry, Entry::Sent(..))).collect::<Vec<_>>(), [&Entry::Opened(control_socket)], "one socket, open; {evidence}");
+        let frames = trace.entries.iter().filter_map(|entry| match entry { Entry::Sent(socket, frame) => Some((*socket, frame["t"].as_str().unwrap_or_default().to_owned(), frame["id"].clone())), _ => None }).collect::<Vec<_>>();
+        let sent = |kind: &str, id: &Value| (control_socket, kind.to_owned(), id.clone());
+        let pong = sent("pong", &Value::Null);
+        let mut expected = vec![sent("subscribe", &control["id"]), sent("subscribe", &target["id"])];
+        expected.extend(vec![pong; 6]);
+        expected.push(sent("ping", &Value::Null));
+        assert_eq!(frames, expected, "the client frames: no withdrawal and no new attempt; {evidence}");
+    }).await;
+    expiry_run.await;
 }
