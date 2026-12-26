@@ -92,12 +92,15 @@ async fn deliver(mut wire: mpsc::Receiver<Wire>, events: Arc<dyn CableEvents>, j
 
 /// The signed peer with a cable that reaches the established state.
 #[derive(Clone)]
-pub(super) struct CableTransport { http: Arc<SignedPeer>, pin: String, journal: Arc<watch::Sender<Journal>>, wires: Arc<Mutex<Vec<mpsc::Sender<Wire>>>>, runtime: tokio::runtime::Handle }
+pub(super) struct CableTransport { http: Arc<SignedPeer>, pin: String, journal: Arc<watch::Sender<Journal>>, wires: Arc<Mutex<Vec<mpsc::Sender<Wire>>>>, withheld: Arc<Mutex<Option<String>>>, runtime: tokio::runtime::Handle }
 
 impl CableTransport {
     pub(super) fn new(http: Arc<SignedPeer>, pin: String) -> Self {
-        Self { http, pin, journal: Arc::new(watch::Sender::new(Journal::default())), wires: Default::default(), runtime: tokio::runtime::Handle::current() }
+        Self { http, pin, journal: Arc::new(watch::Sender::new(Journal::default())), wires: Default::default(), withheld: Default::default(), runtime: tokio::runtime::Handle::current() }
     }
+
+    /// Leaves the next subscribe of this document without its `subscribed`. The test answers it, if at all, with `push`.
+    pub(super) fn withhold_confirmation(&self, document: &str) { *self.withheld.lock().unwrap() = Some(document.to_owned()); }
 
     pub(super) fn journal(&self) -> Journal { self.journal.borrow().clone() }
 
@@ -128,7 +131,7 @@ impl CableTransport {
     }
 }
 
-struct CableSocket { http: Arc<SignedPeer>, journal: Arc<watch::Sender<Journal>>, ordinal: usize, wire: mpsc::Sender<Wire>, c2s: Mutex<[u8; 32]> }
+struct CableSocket { http: Arc<SignedPeer>, journal: Arc<watch::Sender<Journal>>, ordinal: usize, wire: mpsc::Sender<Wire>, withheld: Arc<Mutex<Option<String>>>, c2s: Mutex<[u8; 32]> }
 
 impl CableSocket {
     fn queue(&self, item: Wire) { queue(&self.journal, &self.wire, item); }
@@ -161,7 +164,9 @@ impl CableSocket {
         let plain = Aes256Gcm::new_from_slice(&key).unwrap().decrypt(Nonce::from_slice(&decoded(parts[2])), Payload { msg: &sealed, aad: parts[0].as_bytes() }).unwrap();
         let frame: Value = serde_json::from_slice(&plain).unwrap();
         // Queued before the journal shows the subscribe: whoever saw it pushes behind the acknowledgement.
-        if frame["t"] == "subscribe" { self.queue(Wire::Frame(json!({"t":"subscribed","id":frame["id"]}))); }
+        if frame["t"] == "subscribe" && self.withheld.lock().unwrap().take_if(|document| frame["query"] == document.as_str()).is_none() {
+            self.queue(Wire::Frame(json!({"t":"subscribed","id":frame["id"]})));
+        }
         record(&self.journal, Entry::Sent(self.ordinal, frame));
     }
 }
@@ -211,7 +216,7 @@ impl Transport for CableTransport {
         self.runtime.spawn(deliver(queued, events, self.journal.clone()));
         let public = PublicKey::from(&StaticSecret::from(PRIVATE_KEY));
         let challenge = json!({"type":"challenge","v":1,"kid":self.pin,"challenge":URL_SAFE_NO_PAD.encode(CHALLENGE),"x25519":URL_SAFE_NO_PAD.encode(public.as_bytes()),"limits":{"maxFrameBytes":32768,"maxSubscriptions":32}});
-        let socket = CableSocket { http: self.http.clone(), journal: self.journal.clone(), ordinal, wire, c2s: Default::default() };
+        let socket = CableSocket { http: self.http.clone(), journal: self.journal.clone(), ordinal, wire, withheld: self.withheld.clone(), c2s: Default::default() };
         socket.queue(Wire::Challenge(challenge));
         CableOutcome::Open { connection: Arc::new(socket) }
     }

@@ -2432,3 +2432,170 @@ async fn shared_feed_frame_keeps_the_values_of_each_record_of_one_row_in_order()
         assert_eq!(seen, expected, "one event per record in receive order, over one commit of the frame");
     }).await;
 }
+
+/// One pull of a Note events reader. The wording of an invalid end is not compared.
+#[derive(Debug, PartialEq)]
+enum Pulled { Ready, Changed(String, Option<Note>, Option<Note>), Invalid, Cancelled, Over, Other(String) }
+
+#[derive(Debug, PartialEq)]
+struct Refusal {
+    /// The unrelated channel, behind the refusal on the same socket.
+    control: Result<String, String>,
+    /// The pulls of the reader that must answer for the refusal: the refused one, or the successor of the retired one.
+    targeted: Vec<Pulled>,
+    /// Two pulls of the reader cancelled before a successor, after the client received what was held.
+    released: Option<[Pulled; 2]>,
+    stored: Option<Note>,
+    /// Channels held after the successor of the retired attempt received its update.
+    successor_channels: Option<u64>,
+    /// Every client frame up to the cut as (type, first known attempt with its id). A withdrawal of the refused
+    /// attempt after its refusal is left out: the specification neither requires nor forbids it.
+    frames: Vec<(String, &'static str)>,
+    lifecycle: Vec<Entry>,
+    /// HTTP exchanges and handoffs after the seed, read after close.
+    later_requests: (Vec<Exchange>, Vec<&'static str>),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum RefusedAttempt {
+    /// The confirmed attempt of the only reader.
+    Live,
+    /// The released attempt: sent before the peer processes its unsubscribe, received before the successor's confirmation.
+    Retired,
+    /// The successor, by its own id, while its confirmation is withheld.
+    Pending,
+}
+
+/// One permanent scoped refusal of a Note events subscription.
+async fn permanent_refusal(keys: (Peer, String, String), case: RefusedAttempt) -> Refusal {
+    let mut model = shared_note_model();
+    model.relations[0].updates = vec![serde_json::from_value(json!({"subscription":"NoteEvents"})).unwrap()];
+    let CableStand { http, cable, database, tags, tags_reader, control_socket, control, directory: _directory } = cable_stand(keys, model).await;
+    let (seed_exchanges, seed_handoffs) = (http.exchanges.lock().unwrap().len(), http.handoffs.lock().unwrap().len());
+    let note_events = || { let database = database.clone(); async move {
+        let stream = database.subscribe_values(database.session_epoch(), ReadRequest::Events { model: "Note".into() });
+        let ReadClaim::Claimed { reader } = stream.claim_reader().await else { panic!("setup: the Note events claim was refused") };
+        (stream, reader)
+    } };
+    let pull = |stream: Arc<ReadStream>, reader: u64| async move { match bounded("Note event", stream.pull(reader)).await {
+        Ok(Some(ReadValue::Ready)) => Pulled::Ready,
+        Ok(Some(ReadValue::Event { id, before, after, .. })) => Pulled::Changed(id, before.map(|row| (row.id, row.cells)), after.map(|row| (row.id, row.cells))),
+        Ok(Some(ReadValue::Ended { cause: EndCause::Invalid { .. } })) => Pulled::Invalid,
+        Ok(Some(ReadValue::Ended { cause: EndCause::Cancelled })) => Pulled::Cancelled,
+        Ok(None) => Pulled::Over,
+        other => Pulled::Other(format!("{other:?}")),
+    } };
+    let update = |id: &Value, text: &str, rank: i64| json!({"t":"next","id":id,"result":{"data":{"noteChanged":{"__typename":"Note","id":"1","text":text,"rank":rank}}}});
+    let tagged = json!({"t":"next","id":control["id"],"result":{"data":{"tagChanged":{"__typename":"Tag","id":"t1"}}}});
+    let shows = |text: &str, rank: i64| -> Note { ("1".into(), vec![Cell::Text { value: text.into() }, Cell::Int { value: rank }]) };
+
+    let (first, first_reader) = note_events().await;
+    assert_eq!(pull(first.clone(), first_reader).await, Pulled::Ready, "setup: the first reader");
+    let (socket, target) = cable.sent(|frame| subscribes(frame, NOTE_EVENTS)).await.expect("setup: no target subscribe");
+    assert_distinct_channel_ids(&control, &target);
+    assert_eq!(socket, control_socket, "setup: one socket for both channels");
+    cable.push(socket, update(&target["id"], "live", 8));
+    assert_eq!(pull(first.clone(), first_reader).await, Pulled::Changed("1".into(), Some(note("1", 7)), Some(shows("live", 8))), "setup: the target attempt is not live");
+
+    let refusal = |id: &Value| json!({"t":"error","id":id,"code":"REFUSED","retryable":false});
+    let release = (case != RefusedAttempt::Live).then(|| cable.hold(socket));
+    let before_release = cable.journal().entries.len();
+    // The refused id of an attempt still wanted, and the journal index of its refusal.
+    let mut refused = (case == RefusedAttempt::Live).then(|| (target["id"].clone(), before_release));
+    if case != RefusedAttempt::Pending { cable.push(socket, refusal(&target["id"])); }
+    let successor = match release {
+        None => None,
+        Some(release) => {
+            tokio::time::timeout(Duration::from_secs(1), first.cancel()).await.expect("the cancellation was not acknowledged");
+            cable.sent_after(before_release, |frame| frame["t"] == "unsubscribe" && frame["id"] == target["id"]).await.expect("setup: no unsubscribe of the target behind the hold");
+            if case == RefusedAttempt::Pending { cable.withhold_confirmation(NOTE_EVENTS); }
+            let before_successor = cable.journal().entries.len();
+            let (stream, reader) = note_events().await;
+            let (successor_socket, renewed) = cable.sent_after(before_successor, |frame| subscribes(frame, NOTE_EVENTS)).await.expect("setup: no successor subscribe");
+            assert_eq!(successor_socket, socket, "setup: the successor left the socket");
+            // The subscribe on the wire shows its registration. Its reader is first pulled behind the control event.
+            if case == RefusedAttempt::Pending {
+                refused = Some((renewed["id"].clone(), cable.journal().entries.len()));
+                cable.push(socket, refusal(&renewed["id"]));
+            }
+            Some((stream, reader, renewed, release))
+        }
+    };
+    // The wire holds the refusal, the successor's confirmation unless it is withheld, then this control event.
+    cable.push(control_socket, tagged);
+    let (targeted_stream, targeted_reader, renewed, released) = match successor {
+        None => (first.clone(), first_reader, None, None),
+        Some((stream, reader, renewed, release)) => {
+            release.send(()).expect("setup: the delivery ended while held");
+            (stream, reader, Some(renewed), Some((first.clone(), first_reader)))
+        }
+    };
+    let control_event = match bounded("control behind the refusal", tags.pull(tags_reader)).await {
+        Ok(Some(ReadValue::Event { id, .. })) => Ok(id),
+        other => Err(format!("{other:?}")),
+    };
+    let released = match released { Some((stream, reader)) => Some([pull(stream.clone(), reader).await, pull(stream, reader).await]), None => None };
+    let mut targeted = Vec::new();
+    let mut successor_channels = None;
+    if let (RefusedAttempt::Retired, Some(renewed)) = (case, &renewed) {
+        cable.push(socket, update(&renewed["id"], "current", 10));
+        for _ in 0..2 { targeted.push(pull(targeted_stream.clone(), targeted_reader).await); }
+        successor_channels = Some(held_channels(&database).await);
+    } else {
+        let mut next = pull(targeted_stream.clone(), targeted_reader).await;
+        // A registration acknowledgement still unaccepted may precede the terminal once. The terminal may also outrank it.
+        if case == RefusedAttempt::Pending && next == Pulled::Ready { next = pull(targeted_stream.clone(), targeted_reader).await; }
+        targeted.extend([next, pull(targeted_stream.clone(), targeted_reader).await]);
+    }
+    let stored = database.read_row(database.session_epoch(), "Note".into(), "1".into()).await.expect("stored read refused").map(|row| (row.id, row.cells));
+    let cut = cable.journal(); // Before the close, which withdraws on its own.
+    database.close_database().await.unwrap();
+
+    assert_eq!(*http.faults.lock().unwrap(), Vec::<Value>::new(), "setup: the peer received an unexpected request");
+    assert!(!cut.dropped, "the journal dropped evidence");
+    let attempts = [("control", Some(&control)), ("target", Some(&target)), ("renewed", renewed.as_ref())];
+    let frames = cut.entries.iter().enumerate().filter_map(|(at, entry)| {
+        let Entry::Sent(_, frame) = entry else { return None };
+        if refused.as_ref().is_some_and(|(id, from)| at >= *from && frame["t"] == "unsubscribe" && frame["id"] == *id) { return None; }
+        let name = attempts.iter().find(|(_, attempt)| attempt.is_some_and(|attempt| attempt["id"] == frame["id"])).map_or("unknown", |(name, _)| *name);
+        Some((frame["t"].as_str().unwrap_or("untyped").to_owned(), name))
+    }).collect();
+    let lifecycle = cut.entries.iter().filter(|entry| !matches!(entry, Entry::Sent(..))).cloned().collect();
+    // Read after the close, so a later request cannot escape.
+    let later_requests = (http.exchanges.lock().unwrap().split_off(seed_exchanges), http.handoffs.lock().unwrap().split_off(seed_handoffs));
+    Refusal { control: control_event, targeted, released, stored, successor_channels, frames, lifecycle, later_requests }
+}
+
+/// V777: a permanent refusal ends the reader of the attempt it names, confirmed or still awaiting confirmation. A
+/// refusal of a released attempt leaves the equal successor subscribed and delivering on the same socket.
+#[tokio::test(flavor = "multi_thread")]
+async fn delayed_permanent_refusal_of_a_released_subscription_leaves_its_successor_usable() {
+    let keys = [Peer::new(), Peer::new(), Peer::new()];
+    within(async {
+        let [live_keys, pending_keys, retired_keys] = keys;
+        let live = permanent_refusal(live_keys, RefusedAttempt::Live).await;
+        let pending = permanent_refusal(pending_keys, RefusedAttempt::Pending).await;
+        let retired = permanent_refusal(retired_keys, RefusedAttempt::Retired).await;
+        let shows = |text: &str, rank: i64| -> Note { ("1".into(), vec![Cell::Text { value: text.into() }, Cell::Int { value: rank }]) };
+        let frames: Vec<(String, &'static str)> = [("subscribe", "control"), ("subscribe", "target"), ("unsubscribe", "target"), ("subscribe", "renewed")].map(|(kind, name)| (kind.to_string(), name)).to_vec();
+        let ended = |released: Option<[Pulled; 2]>, frames: &[(String, &'static str)]| Refusal {
+            control: Ok("t1".into()),
+            targeted: vec![Pulled::Invalid, Pulled::Over],
+            released,
+            stored: Some(shows("live", 8)),
+            successor_channels: None,
+            frames: frames.to_vec(),
+            lifecycle: vec![Entry::Opened(0)],
+            later_requests: (Vec::new(), Vec::new()),
+        };
+        let expected_live = ended(None, &frames[..2]);
+        let expected_pending = ended(Some([Pulled::Cancelled, Pulled::Over]), &frames);
+        let expected_retired = Refusal {
+            targeted: vec![Pulled::Ready, Pulled::Changed("1".into(), Some(shows("live", 8)), Some(shows("current", 10)))],
+            stored: Some(shows("current", 10)),
+            successor_channels: Some(2),
+            ..ended(Some([Pulled::Cancelled, Pulled::Over]), &frames)
+        };
+        assert_eq!([live, pending, retired], [expected_live, expected_pending, expected_retired], "(refusal of the confirmed attempt, of the awaiting successor, delayed refusal of the released attempt)");
+    }).await;
+}
