@@ -18,7 +18,11 @@ For older databases, identify the writer and its model declarations before migra
 
 ### Restoring a signed database
 
-Keep the original credential store attached. A saved account reference alone grants no access. Opening without session ports blocks direct account and subject reads. In the offline account check, reopening with the original ports restored the same active identity, row and revision.
+Keep the original credential store attached. A saved account reference alone grants no access. Opening without session ports blocks direct account and subject row reads. In the offline account check, reopening with the original ports restored the same active identity, row and revision.
+
+The 7.0 design applies the same rule to attachment metadata and URLs. While signed out, expect `NoSession` for private attachments even when the row or attachment is absent. Device attachments remain independent. A successful miss means an authorized lookup found no attachment.
+
+**The development build fails this attachment check.** In a disposable database reopened without verification ports, the Rust calls returned metadata and a URL for a saved account attachment. Both calls returned a successful miss for an absent key. The check did not open the returned private URL. Keep the original ports configured.
 
 Without session ports the database withholds the saved identity at open and after a refused read. It leaves the saved login available for a later signed open.
 
