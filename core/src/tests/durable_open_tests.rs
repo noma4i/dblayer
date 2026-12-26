@@ -490,10 +490,15 @@ async fn malformed_local_partition_is_refused_before_any_file() {
         // A valid object ahead of the same entry: a check of the first entry alone passes this list.
         let mut lead = object.clone();
         lead.insert("key".into(), "Lead".into());
-        let pair = open("pair", serde_json::json!({"models": [lead, object]}).to_string()).await.unwrap_or_else(|error| panic!("setup: the two-object control must open: {error:?}"));
+        let valid = serde_json::json!({"models": [lead, object]}).to_string();
+        let pair = open("pair", valid.clone()).await.unwrap_or_else(|error| panic!("setup: the two-object control must open: {error:?}"));
         pair.close_database().await.unwrap();
         assert!(directory.path().join("pair/notes.sqlite").is_file(), "setup: the two-object control must store on disk");
         let trailing = serde_json::json!({"models": [lead, values]}).to_string();
+        // Still an object, and the pair control opens: only the missing member can refuse this list.
+        let mut bare = object.clone();
+        assert!(bare.remove("partition").is_some(), "setup: the second model must have declared a partition to omit");
+        let unowned = serde_json::json!({"models": [lead, bare]}).to_string();
 
         let mut failures = Vec::new();
         let named = [
@@ -508,7 +513,7 @@ async fn malformed_local_partition_is_refused_before_any_file() {
             ("array", r#""partition":["account"]"#),
         ]
         .map(|(case, members)| (case, descriptor(members)));
-        for (case, text) in named.into_iter().chain([("positional", positional), ("positional-after-object", trailing)]) {
+        for (case, text) in named.into_iter().chain([("positional", positional), ("positional-after-object", trailing), ("absent-after-object", unowned)]) {
             match open(case, text).await {
                 Ok(database) => {
                     database.close_database().await.unwrap();
@@ -519,6 +524,11 @@ async fn malformed_local_partition_is_refused_before_any_file() {
             }
             let left: Vec<_> = std::fs::read_dir(directory.path().join(case)).unwrap().map(|entry| entry.unwrap().file_name()).collect();
             if !left.is_empty() { failures.push(format!("{case}: left {left:?} in the destination directory")); }
+            // A held opening slot also answers Invalid: the next verdict counts only if this opener still opens.
+            match open(&format!("{case}-after"), valid.clone()).await {
+                Ok(database) => database.close_database().await.unwrap(),
+                Err(error) => failures.push(format!("{case}: the same opener then refused the valid pair: {error:?}")),
+            }
         }
         assert!(failures.is_empty(), "malformed local partition:\n{}", failures.join("\n"));
     }).await;
