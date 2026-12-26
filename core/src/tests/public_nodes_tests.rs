@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use super::numbered_peer::Peer;
 use super::reactive_end_tests::bounded;
-use super::signed_nodes_peer::{Exchange, SignedPeer, Vault};
+use super::signed_nodes_peer::{Exchange, LockedPort, SignedPeer, Vault};
 use crate::ffi::{CredentialStore, DbError, EncryptedConfig, EncryptedEndpoints, EncryptedOperationClass, EncryptedSessionOperation, TestClock, WireRow};
 use crate::ffi::{ByteProgress, CableEvents, CableOutcome, Cell, Config, Database, HttpRequest, OpenDatabase, OpenOptions, OpenPorts, OperationDefinition, PutFile, PutTarget, RawFailure, RawOutcome, SessionStanding, Transport};
 use crate::ffi::{EndCause, QueryOrder, QuerySpec, ReadClaim, ReadRequest, ReadStream, ReadValue};
@@ -689,6 +689,73 @@ async fn saved_login_reopened_without_credential(case: &str, empty: Option<Arc<V
         if !matches!(credentials.get(), Ok(current) if current == secret) { failures.push("preservation: the original store no longer holds the original credential".into()); }
         if progress() != (1, 0, 0) { failures.push("preservation: the peer saw a new or replaced login or an unexpected request".into()); }
         assert!(failures.is_empty(), "port case {case}:\n{}", failures.join("\n"));
+    }).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn saved_login_withheld_by_a_failing_store_is_active_after_foreground_then_explicit_sign_in() {
+    let (peer, server_key, pin) = Peer::new();
+    within(async {
+        let mut model = ModelSpec::new("AccountNote", vec![FieldSpec::scalar("id", ScalarKind::Id), FieldSpec::scalar("text", ScalarKind::Str)]);
+        model.storage = Storage::Local;
+        let mut model = serde_json::to_value(model).unwrap();
+        model["partition"] = "account".into();
+        let schema = json!({ "models": [model] }).to_string();
+        let directory = tempfile::tempdir().unwrap();
+        let config = || Config { path: Some(directory.path().join("retry.sqlite").to_str().unwrap().to_owned()) };
+        let stored = |row: Option<WireRow>| row.map(|row| (row.id, row.revision, row.cells));
+        let http = Arc::new(SignedPeer::new(peer));
+        let vault = Arc::new(Vault::default());
+        let ports = |credentials: Arc<dyn CredentialStore>| signed_ports(http.clone(), server_key.clone(), pin.clone(), credentials);
+        let clock = TestClock::new(1_000);
+        let database = OpenDatabase::new().open_with_clock(config(), schema.clone(), ports(vault.clone()), clock.clone(), OpenOptions::default(), None).await.expect("setup: signed open refused");
+        database.set_online(true).await.expect("setup: online switch refused");
+        database.session_call("signIn".into(), json!({"value":"account"}).to_string()).await.expect("setup: login refused");
+        let written = database.create(database.session_epoch(), "AccountNote".into(), r#"{"text":"held"}"#.into(), "{}".into()).await.expect("setup: local row refused");
+        let id = written.optimistic_value.expect("setup: local create returned no row").id;
+        let kept = stored(database.read_row(database.session_epoch(), "AccountNote".into(), id.clone()).await.expect("setup: authorized read refused"));
+        let original = database.session_status().expect("setup: status refused");
+        database.close_database().await.expect("setup: signed close refused");
+        drop(database);
+        assert!(original.phase == SessionStanding::Active && original.identity.is_some() && kept.is_some(), "setup: no saved active account with its row");
+        let (attempts, writes) = (http.attempts.load(Ordering::SeqCst), vault.1.load(Ordering::SeqCst));
+        // Compared only, never formatted.
+        let secret = vault.get().expect("setup: credential store refused");
+        assert!(secret.is_some(), "setup: no saved key after the first close");
+        let port = Arc::new(LockedPort::new(vault.clone()));
+        let reopened = OpenDatabase::new().open_with_clock(config(), schema, ports(port.clone()), clock, OpenOptions::default(), None).await.expect("setup: reopen over a failing store refused");
+        let at_open = reopened.session_status().expect("setup: status refused at open");
+        reopened.set_online(false).await.expect("setup: offline switch refused");
+        let held = reopened.session_status().expect("setup: status refused over a failing store");
+        let refused = matches!(reopened.read_row(held.epoch, "AccountNote".into(), id.clone()).await, Err(DbError::NoSession { .. }));
+        assert!(port.failed.load(Ordering::SeqCst) > 0, "setup: the port failed no read");
+        let sink = reopened.online_sink().expect("setup: signal sink refused");
+        let token = sink.register_foreground();
+        sink.enter_background(token);
+        let mut answered = port.unlock();
+        assert!(answered.try_recv().is_err(), "setup: the store was read before the foreground");
+        sink.enter_foreground(token);
+        // Trace: foreground, the port signal of its read, then an explicit signIn. `within` bounds both waits.
+        // The signIn body is dropped unread, so no secret or identity reaches the output.
+        answered.await.expect("setup: read signal lost");
+        let login = reopened.session_call("signIn".into(), json!({"value":"account"}).to_string()).await;
+        let already = matches!(login, Err(DbError::Session { code: SessionCode::AlreadyAuthenticated, .. }));
+        let after = reopened.session_status().expect("outcome: status refused after the foreground");
+        let restored = reopened.read_row(after.epoch, "AccountNote".into(), id).await;
+        reopened.close_database().await.expect("the reopened database must close normally");
+
+        let mut failures = Vec::new();
+        if at_open.phase == SessionStanding::Active || at_open.identity.is_some() { failures.push("withheld: an account or identity is published at open"); }
+        if held.phase == SessionStanding::Active || held.identity.is_some() { failures.push("withheld: an account or identity is published after the offline switch"); }
+        if !refused { failures.push("withheld: the account read is not refused with NoSession"); }
+        if !already { failures.push("restored: the explicit signIn is not refused as AlreadyAuthenticated"); }
+        if !matches!(vault.get(), Ok(current) if current == secret) { failures.push("effects: the original key changed"); }
+        if after.phase != SessionStanding::Active || after.identity != original.identity { failures.push("restored: the original account is not active"); }
+        if after.epoch <= held.epoch { failures.push("restored: no new access epoch"); }
+        if !matches!(restored.map(stored), Ok(row) if row == kept) { failures.push("restored: the original row or its revision is not readable at the new epoch"); }
+        let progress = (http.peer.lock().unwrap().contract.last(), http.retired.lock().unwrap().len(), http.faults.lock().unwrap().len());
+        if (http.attempts.load(Ordering::SeqCst), vault.1.load(Ordering::SeqCst), progress) != (attempts, writes, (1, 0, 0)) { failures.push("effects: a transport attempt, store write or login replacement followed the first close"); }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }).await;
 }
 

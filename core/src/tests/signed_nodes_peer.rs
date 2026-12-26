@@ -1,6 +1,6 @@
 //! Sealed transport of a signed `nodes` read. It records each answered document without key material.
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
@@ -184,4 +184,32 @@ impl CredentialStore for Vault {
     fn get(&self) -> Result<Option<String>, DbError> { Ok(self.0.lock().unwrap().clone()) }
     fn set(&self, credential: String) -> Result<(), DbError> { self.1.fetch_add(1, Ordering::SeqCst); *self.0.lock().unwrap() = Some(credential); Ok(()) }
     fn clear(&self) -> Result<(), DbError> { self.1.fetch_add(1, Ordering::SeqCst); *self.0.lock().unwrap() = None; Ok(()) }
+}
+
+/// A vault whose reads fail until `unlock`. The receiver of `unlock` fires at the first read the vault then answers.
+pub(super) struct LockedPort { vault: Arc<Vault>, open: AtomicBool, pub failed: AtomicUsize, answered: Mutex<Option<oneshot::Sender<()>>> }
+
+impl LockedPort {
+    pub(super) fn new(vault: Arc<Vault>) -> Self { Self { vault, open: Default::default(), failed: Default::default(), answered: Default::default() } }
+
+    pub(super) fn unlock(&self) -> oneshot::Receiver<()> {
+        let (answered, answer) = oneshot::channel();
+        *self.answered.lock().unwrap() = Some(answered);
+        self.open.store(true, Ordering::SeqCst);
+        answer
+    }
+}
+
+impl CredentialStore for LockedPort {
+    fn get(&self) -> Result<Option<String>, DbError> {
+        if !self.open.load(Ordering::SeqCst) {
+            self.failed.fetch_add(1, Ordering::SeqCst);
+            return Err(DbError::Storage { detail: "the store is unavailable".into() });
+        }
+        let read = self.vault.get();
+        if let Some(answered) = self.answered.lock().unwrap().take() { let _ = answered.send(()); }
+        read
+    }
+    fn set(&self, credential: String) -> Result<(), DbError> { self.vault.set(credential) }
+    fn clear(&self) -> Result<(), DbError> { self.vault.clear() }
 }
