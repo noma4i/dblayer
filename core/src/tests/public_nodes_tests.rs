@@ -900,6 +900,24 @@ async fn unavailable_store_without_a_retry(operation: &'static str) -> (&'static
     }).await
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn call_admitted_during_a_credential_retry_is_decided_by_the_result_of_that_read() {
+    // The two runs of an operation differ only in what the held read answers at its release. All four close before any is judged.
+    let mut failures = Vec::new();
+    for operation in ["signIn", "register"] {
+        for restored in [false, true] {
+            let (witness, effects, seen) = call_during_a_held_retry(operation, restored).await;
+            let (answer, account) = if restored { ("AlreadyAuthenticated", "original account") } else { ("storage", "withheld") };
+            let expected = (false, answer.to_owned(), account, 0, true, (1, 0, 0), "closed");
+            let run = format!("{operation}, original key {restored}");
+            if !matches!(witness, "barrier" | "transport") { failures.push(format!("{run}: inconclusive, no witness of admission during the read: {witness}")); }
+            if seen != expected { failures.push(format!("{run}: (answered while held, outcome, account, key reads after the held one, key unchanged, peer progress, close) {seen:?}, expected {expected:?}")); }
+            if effects != [(0, 0); 3] { failures.push(format!("{run}: prohibited (transport attempts, store writes) while held, at answer, after close: {effects:?}")); }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 type HeldRun = (&'static str, [(usize, usize); 3], (bool, String, &'static str, usize, bool, (i64, usize, usize), &'static str));
 
 /// `signIn`, or `register`, a Sessionless command of the same pending slot, over a saved login while one retry read of its key is held.
