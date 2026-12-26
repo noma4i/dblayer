@@ -58,6 +58,18 @@ For example, 6.61.0 can write zero when it imports a pending request from 6.60.0
 That zero does not prove that the request never changed sequence.
 Keep a separate record of requests observed by the test server. Never supply that record to the converter.
 
+In a 6.60.0 host check, the public queue showed the same `Pending` status and 1 attempt in three cases.
+
+| Create before the offline observation | Requests received by the test server through close |
+| --- | --- |
+| Accepted offline | 0 |
+| One lost reply | 1 |
+| Hash miss followed by a full document and a lost reply | 2 |
+
+The full document used the same sequence and a different request ID in that release.
+In a separate timed retry, both requests used the same ID and sequence. The queue showed 2 attempts.
+Do not use the displayed attempt count to calculate remaining sends during an upgrade.
+
 Stop other writers, including extensions and background jobs, before conversion. Keep the source database, its journals and attachment directory together.
 If validation fails, preserve the source. After activation, open only the new location. Running the previous app against the converted database can lose new edits.
 
