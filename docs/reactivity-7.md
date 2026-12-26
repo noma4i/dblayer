@@ -22,7 +22,14 @@ Suppose a screen watches tag events while two notes remain cached. The shared fe
 
 The next eligible read can refresh the changed note. Closing the tag screen releases its channel interest and preserves the invalidation. A passive note reader grants no permission to fetch. If one frame changes both models, the tag event must expose the committed changes to both.
 
-Two Rust host checks expose gaps on the development branch. With no note reader, a lookup returned the previous value in both record orders. With a passive reader, the request log attributed a refresh to the event. That label alone cannot establish whether the send preceded the lookup.
+An unused subscription can declare a delay for its own updates. That delay cannot split a shared frame or postpone one of its rows.
+
+If a frame changes a note from 7 to 90 and then to 91, a live event reader receives both transitions.
+The first event carries 7 and 90. The second carries 90 and 91. The next change starts from 91.
+Only the final value becomes visible in storage. A failed transaction publishes no changes.
+Use event positions for delivery order. Event rows have no revision information. Compare stored row revisions to check a shared commit.
+
+Rust host checks expose gaps on the development branch. With no note reader, a lookup returned the previous value in both record orders. With a passive reader, the request log attributed a refresh to the event. That label alone cannot establish whether the send preceded the lookup.
 
 ## When an ordered subscription starts
 
