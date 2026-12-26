@@ -2009,10 +2009,8 @@ const CHANGE_FEED: &str = "subscription ChangeFeed { changes { area id kind } }"
 /// The stored Notes 1 and 2 before any later lookup, their later node reads, and every exchange of the run.
 type Routed = ([Option<Note>; 2], [Option<Note>; 2], Vec<Exchange>);
 
-/// Stores Notes 1 and 2, then delivers the change frames, each a list of (area, id), on the feed that only the events
-/// reader of `holder` keeps. The first record of the holder is observed before anything else is read. With the holder
-/// `Tag`, Note has no reader of any kind and does not declare the feed.
-async fn routed_over_the_held_channel((peer, server_key, pin): (Peer, String, String), holder: &str, frames: &[&[(&str, &str)]]) -> Routed {
+/// Note and Tag, both named by the change records of one feed, which only Tag declares.
+fn feed_models() -> [ModelSpec; 2] {
     let mut model = shared_note_model();
     model.changes = vec![serde_json::from_value(json!({"area":"notes","relation":"byId","parameter":null})).unwrap()];
     // Tag shares no association and no area with Note. Its declared change names a remote read that nothing opens.
@@ -2022,17 +2020,25 @@ async fn routed_over_the_held_channel((peer, server_key, pin): (Peer, String, St
     tag.relations.push(all);
     tag.changes = vec![serde_json::from_value(json!({"area":"tags","relation":"all","parameter":null})).unwrap()];
     tag.change_feed = Some(crate::schema::ChangeFeed { subscription: "ChangeFeed".into(), root: "changes".into(), area: "area".into(), kind: "kind".into(), id: "id".into() });
+    [model, tag]
+}
+
+/// A signed database whose change feed is held by the registered events reader of one model.
+struct HeldFeed { http: Arc<SignedPeer>, cable: CableTransport, database: Arc<Database>, clock: Arc<TestClock>, events: Arc<ReadStream>, events_reader: u64, socket: usize, feed: Value, directory: tempfile::TempDir }
+
+async fn held_feed((peer, server_key, pin): (Peer, String, String), models: [ModelSpec; 2], document: &str, holder: &str) -> HeldFeed {
     let http = Arc::new(SignedPeer::new(peer));
     http.generation.store(7, Ordering::SeqCst);
     let cable = CableTransport::new(http.clone(), pin.clone());
     let mut ports = signed_ports(http.clone(), server_key, pin, Arc::new(Vault::default()));
     ports.executor = Some(Arc::new(cable.clone()));
     let mut options = operations();
-    options.operations.push(OperationDefinition { name: "ChangeFeed".into(), document: CHANGE_FEED.into() });
+    options.operations.push(OperationDefinition { name: "ChangeFeed".into(), document: document.into() });
     options.operations.push(OperationDefinition { name: "Tags".into(), document: "query Tags { tags { __typename id } }".into() });
+    options.operations.push(OperationDefinition { name: "NoteEvents".into(), document: NOTE_EVENTS.into() });
     let directory = tempfile::tempdir().unwrap();
     let clock = TestClock::new(1_000);
-    let database = OpenDatabase::new().open_with_clock(Config { path: Some(directory.path().join("routed.sqlite").to_str().unwrap().to_owned()) }, json!({"models":[model, tag],"operations":[]}).to_string(), ports, clock.clone(), options, None).await.expect("database open refused");
+    let database = OpenDatabase::new().open_with_clock(Config { path: Some(directory.path().join("routed.sqlite").to_str().unwrap().to_owned()) }, json!({"models":models,"operations":[]}).to_string(), ports, clock.clone(), options, None).await.expect("database open refused");
     database.set_online(true).await.unwrap();
     database.session_call("signIn".into(), json!({"value":"account"}).to_string()).await.expect("setup: login refused");
 
@@ -2040,7 +2046,25 @@ async fn routed_over_the_held_channel((peer, server_key, pin): (Peer, String, St
     let ReadClaim::Claimed { reader: events_reader } = events.claim_reader().await else { panic!("setup: the {holder} claim was refused") };
     let ready = bounded("holder registration", events.pull(events_reader)).await;
     assert!(matches!(ready, Ok(Some(ReadValue::Ready))), "setup: the {holder} reader is not ready: {ready:?}");
-    let (socket, feed) = cable.sent(|frame| subscribes(frame, CHANGE_FEED)).await.expect("setup: no change feed subscribe");
+    let (socket, feed) = cable.sent(|frame| subscribes(frame, document)).await.expect("setup: no change feed subscribe");
+    HeldFeed { http, cable, database, clock, events, events_reader, socket, feed, directory }
+}
+
+/// The run used one socket and sent nothing on it but the subscribe of the feed.
+fn assert_only_the_feed(http: &SignedPeer, cut: &super::cable_peer::Journal, feed: &Value) {
+    assert_eq!(*http.faults.lock().unwrap(), Vec::<Value>::new(), "setup: the peer received an unexpected request");
+    assert!(!cut.dropped, "the journal dropped evidence");
+    let lifecycle = cut.entries.iter().filter(|entry| !matches!(entry, Entry::Sent(..))).collect::<Vec<_>>();
+    assert_eq!(lifecycle, [&Entry::Opened(0)], "setup: one socket and no gap");
+    let sent = cut.entries.iter().filter_map(|entry| match entry { Entry::Sent(_, frame) => Some((frame["t"].clone(), frame["id"].clone())), _ => None }).collect::<Vec<_>>();
+    assert_eq!(sent, [(json!("subscribe"), feed["id"].clone())], "setup: one subscription for the whole run");
+}
+
+/// Stores Notes 1 and 2, then delivers the change frames, each a list of (area, id), on the feed that only the events
+/// reader of `holder` keeps. The first record of the holder is observed before anything else is read. With the holder
+/// `Tag`, Note has no reader of any kind and does not declare the feed.
+async fn routed_over_the_held_channel(keys: (Peer, String, String), holder: &str, frames: &[&[(&str, &str)]]) -> Routed {
+    let HeldFeed { http, cable, database, clock, events, events_reader, socket, feed, directory: _directory } = held_feed(keys, feed_models(), CHANGE_FEED, holder).await;
     let lookup = |id: &'static str| { let database = database.clone(); async move {
         database.node(database.session_epoch(), "Note".into(), "byId".into(), id.into(), false).await.expect("node read refused").map(|row| (row.id, row.cells))
     } };
@@ -2079,12 +2103,7 @@ async fn routed_over_the_held_channel((peer, server_key, pin): (Peer, String, St
     let cut = cable.journal(); // Before the close, which withdraws on its own.
     database.close_database().await.unwrap();
 
-    assert_eq!(*http.faults.lock().unwrap(), Vec::<Value>::new(), "setup: the peer received an unexpected request");
-    assert!(!cut.dropped, "the journal dropped evidence");
-    let lifecycle = cut.entries.iter().filter(|entry| !matches!(entry, Entry::Sent(..))).collect::<Vec<_>>();
-    assert_eq!(lifecycle, [&Entry::Opened(0)], "setup: one socket and no gap");
-    let sent = cut.entries.iter().filter_map(|entry| match entry { Entry::Sent(_, frame) => Some((frame["t"].clone(), frame["id"].clone())), _ => None }).collect::<Vec<_>>();
-    assert_eq!(sent, [(json!("subscribe"), feed["id"].clone())], "setup: one subscription for the whole run");
+    assert_only_the_feed(&http, &cut, &feed);
     // Read after the close, so a later request cannot escape.
     let exchanges = http.exchanges.lock().unwrap().clone();
     (prior, later, exchanges)
@@ -2113,5 +2132,175 @@ async fn shared_feed_change_invalidates_only_its_key_of_a_model_without_a_reader
         let diagnostic = routed_over_the_held_channel(own_reader, "Note", &[&[("notes", "1")]]).await;
         eprintln!("diagnostic, Note Events holds: {diagnostic:?}");
         assert_eq!(seen, (kept, first.clone(), first, second), "(Tag change only; Note 1 then Tag in one frame; Tag then Note 1 in one frame; Note 2 frame then Tag frame), each (stored Notes 1 and 2, their later reads, every exchange)");
+    }).await;
+}
+
+const VALUE_FEED: &str = "subscription ChangeFeed { changes { area id kind note { __typename id text rank } tag { __typename id label } } }";
+
+/// What one run shows at its first public event.
+#[derive(Debug, PartialEq)]
+struct SiblingCut {
+    /// The area, kind, id and row after of the first event. Any other result of the pull is kept as text.
+    event: Result<(String, String, String, Option<Note>), String>,
+    holder: Option<Note>,
+    target: Option<Note>,
+    /// Both rows carry one committed revision.
+    one_revision: bool,
+    /// The holder carries a later revision than the seeded Note.
+    holder_after_seed: bool,
+    later_exchanges: Vec<Exchange>,
+    later_handoffs: Vec<&'static str>,
+}
+
+/// One shared frame, the holder first. Note declares `NoteEvents` with this debounce, and nothing requests it.
+async fn sibling_cut(keys: (Peer, String, String), debounce: Option<&str>) -> SiblingCut {
+    let [mut model, mut tag] = feed_models();
+    model.listens = vec![serde_json::from_value(json!({"subscription":"NoteEvents","debounce":debounce})).unwrap()];
+    model.changes[0].payload = Some("note".into());
+    tag.fields.push(FieldSpec::scalar("label", ScalarKind::Str));
+    tag.storage = Storage::Disk;
+    tag.changes[0].payload = Some("tag".into());
+    let HeldFeed { http, cable, database, clock: _clock, events, events_reader, socket, feed, directory: _directory } = held_feed(keys, [model, tag], VALUE_FEED, "Tag").await;
+    let stored = |model: &'static str, id: &'static str| { let database = database.clone(); async move {
+        database.read_row(database.session_epoch(), model.into(), id.into()).await.expect("stored read refused")
+    } };
+    database.node(database.session_epoch(), "Note".into(), "byId".into(), "1".into(), false).await.expect("setup: seed refused");
+    let prior = stored("Note", "1").await.expect("setup: Note 1 is not stored");
+    assert_eq!((prior.id.clone(), prior.cells.clone()), note("1", 7), "setup: the stored Note");
+    assert_eq!(stored("Tag", "t1").await, None, "setup: the stored Tag");
+    let (seed_exchanges, seed_handoffs) = (http.exchanges.lock().unwrap().len(), http.handoffs.lock().unwrap().len());
+
+    // No read of the peer answers with these values.
+    let changes = json!([
+        {"area":"tags","id":"t1","kind":"updated","note":null,"tag":{"__typename":"Tag","id":"t1","label":"first"}},
+        {"area":"notes","id":"1","kind":"updated","note":{"__typename":"Note","id":"1","text":"pushed","rank":90},"tag":null},
+    ]);
+    cable.push(socket, json!({"t":"next","id":feed["id"],"result":{"data":{"changes":changes}}}));
+    let first = bounded("change of the holder", events.pull(events_reader)).await;
+    // The first calls after the event: the public observation cut.
+    let target = stored("Note", "1").await;
+    let holder = stored("Tag", "t1").await;
+    let cut = cable.journal(); // Before the close, which withdraws on its own.
+    database.close_database().await.unwrap();
+
+    assert_only_the_feed(&http, &cut, &feed);
+    let event = match first {
+        Ok(Some(ReadValue::Event { area, kind, id, after, .. })) => Ok((area, kind, id, after.map(|row| (row.id, row.cells)))),
+        other => Err(format!("{other:?}")),
+    };
+    let one_revision = matches!((&target, &holder), (Some(target), Some(holder)) if target.revision == holder.revision);
+    let holder_after_seed = holder.as_ref().is_some_and(|holder| holder.revision > prior.revision);
+    // Read after the close, so a later request cannot escape.
+    let later_exchanges = http.exchanges.lock().unwrap().split_off(seed_exchanges);
+    let later_handoffs = http.handoffs.lock().unwrap().split_off(seed_handoffs);
+    SiblingCut { event, holder: holder.map(|row| (row.id, row.cells)), target: target.map(|row| (row.id, row.cells)), one_revision, holder_after_seed, later_exchanges, later_handoffs }
+}
+
+/// V773: at the first event of a shared frame, a later sibling already has its values, from the commit of the holder.
+/// The target has no reader. A debounce on its own subscription, never requested, changes nothing. The clock does not
+/// move. The event carries no revision, so this does not fix the instant of its publication.
+#[tokio::test(flavor = "multi_thread")]
+async fn shared_feed_frame_commits_every_sibling_value_before_the_first_event() {
+    let keys = [Peer::new(), Peer::new()];
+    within(async {
+        let [delayed_keys, undelayed_keys] = keys;
+        let delayed = sibling_cut(delayed_keys, Some("1.second")).await;
+        let undelayed = sibling_cut(undelayed_keys, None).await;
+
+        let tag = ("t1".to_string(), vec![Cell::Text { value: "first".into() }]);
+        let expected = || SiblingCut {
+            event: Ok(("tags".into(), "updated".into(), "t1".into(), Some(tag.clone()))),
+            holder: Some(tag.clone()),
+            target: Some(("1".into(), vec![Cell::Text { value: "pushed".into() }, Cell::Int { value: 90 }])),
+            one_revision: true,
+            holder_after_seed: true,
+            later_exchanges: Vec::new(),
+            later_handoffs: Vec::new(),
+        };
+        assert_eq!([delayed, undelayed], [expected(), expected()], "(Note declares a 1 s debounce, Note declares none), each at the first event of one frame");
+    }).await;
+}
+
+/// V774: each record of a shared frame has its own event, in receive order, and a repeated key chains through its
+/// intermediate value. The whole frame is one commit, seen at the first event. The next frame's event follows the chain.
+/// The frames alone supply these values. Event rows carry no revision, so this does not fix the instant of publication.
+#[tokio::test(flavor = "multi_thread")]
+async fn shared_feed_frame_keeps_the_values_of_each_record_of_one_row_in_order() {
+    /// The position, area, kind, id and rows before and after of one event. Any other result of a pull is kept as text.
+    type Change = Result<(u64, String, String, String, Note, Note), String>;
+    #[derive(Debug, PartialEq)]
+    struct Seen {
+        /// Three records of the first frame, then the one record of the next frame.
+        changes: [Change; 4],
+        /// Stored Notes 1 and 2 right after the first event.
+        first_cut: [Option<Note>; 2],
+        /// At that cut both rows carry one revision.
+        one_revision: bool,
+        /// At that cut each row carries a later revision than its seed.
+        after_seed: bool,
+        next_stored: Option<Note>,
+        later_exchanges: Vec<Exchange>,
+        later_handoffs: Vec<&'static str>,
+    }
+
+    let keys = Peer::new();
+    within(async {
+        let [mut model, tag] = feed_models();
+        model.changes[0].payload = Some("note".into());
+        let HeldFeed { http, cable, database, clock: _clock, events, events_reader, socket, feed, directory: _directory } = held_feed(keys, [model, tag], VALUE_FEED, "Note").await;
+        let stored = |id: &'static str| { let database = database.clone(); async move {
+            database.read_row(database.session_epoch(), "Note".into(), id.into()).await.expect("stored read refused")
+        } };
+        let mut seed_revisions = Vec::new();
+        for id in ["1", "2"] {
+            database.node(database.session_epoch(), "Note".into(), "byId".into(), id.into(), false).await.expect("setup: seed refused");
+            let row = stored(id).await.expect("setup: the Note is not stored");
+            assert_eq!((row.id.clone(), row.cells.clone()), note(id, 7), "setup: the stored Note");
+            seed_revisions.push(row.revision);
+        }
+        let (seed_exchanges, seed_handoffs) = (http.exchanges.lock().unwrap().len(), http.handoffs.lock().unwrap().len());
+
+        // No read of the peer answers with these values. The ranks of the first frame neither rise nor fall.
+        let change = |id: &str, generation: i64| json!({"area":"notes","id":id,"kind":"updated","note":{"__typename":"Note","id":id,"text":format!("{id}-{generation}"),"rank":generation},"tag":null});
+        let push = |changes: Value| cable.push(socket, json!({"t":"next","id":feed["id"],"result":{"data":{"changes":changes}}}));
+        let pull = || { let events = events.clone(); async move {
+            match bounded("change", events.pull(events_reader)).await {
+                Ok(Some(ReadValue::Event { position, area, kind, id, before: Some(before), after: Some(after) })) => Ok((position, area, kind, id, (before.id, before.cells), (after.id, after.cells))),
+                other => Err(format!("{other:?}")),
+            }
+        } };
+        push(json!([change("1", 91), change("2", 40), change("1", 90)]));
+        let first = pull().await;
+        // The first calls after the first event: the public observation cut.
+        let cut_rows = [stored("1").await, stored("2").await];
+        let second = pull().await;
+        let third = pull().await;
+        push(json!([change("1", 92)]));
+        let fourth = pull().await;
+        let next_stored = stored("1").await;
+        let cut = cable.journal(); // Before the close, which withdraws on its own.
+        database.close_database().await.unwrap();
+
+        assert_only_the_feed(&http, &cut, &feed);
+        let one_revision = matches!(&cut_rows, [Some(one), Some(two)] if one.revision == two.revision);
+        let after_seed = cut_rows.iter().zip(&seed_revisions).all(|(row, seed)| row.as_ref().is_some_and(|row| row.revision > *seed));
+        let public = |row: Option<WireRow>| row.map(|row| (row.id, row.cells));
+        // Read after the close, so a later request cannot escape.
+        let later_exchanges = http.exchanges.lock().unwrap().split_off(seed_exchanges);
+        let later_handoffs = http.handoffs.lock().unwrap().split_off(seed_handoffs);
+        let seen = Seen { changes: [first, second, third, fourth], first_cut: cut_rows.map(public), one_revision, after_seed, next_stored: public(next_stored), later_exchanges, later_handoffs };
+
+        let start = seen.changes[0].as_ref().map_or(1, |first| first.0);
+        let event = |offset: u64, id: &str, before: i64, after: i64| -> Change { Ok((start + offset, "notes".into(), "updated".into(), id.into(), note(id, before), note(id, after))) };
+        let expected = Seen {
+            changes: [event(0, "1", 7, 91), event(1, "2", 7, 40), event(2, "1", 91, 90), event(3, "1", 90, 92)],
+            first_cut: [Some(note("1", 90)), Some(note("2", 40))],
+            one_revision: true,
+            after_seed: true,
+            next_stored: Some(note("1", 92)),
+            later_exchanges: Vec::new(),
+            later_handoffs: Vec::new(),
+        };
+        assert_eq!(seen, expected, "one event per record in receive order, over one commit of the frame");
     }).await;
 }
