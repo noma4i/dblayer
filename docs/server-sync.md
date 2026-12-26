@@ -641,8 +641,8 @@ The core sends a GraphQL read as its SHA-256 hash first, without the document. T
 The second answer is final: a second `PERSISTED_QUERY_NOT_FOUND` goes to your app and the core sends no third request. Swift and Kotlin code does not change: the generated operations behave as before and return the answer of the last send.
 
 - A query is sent again as a new request: new request id, new response key. The server reports the miss before it records the request id, so nothing is spent.
-- A request with a sequence (mutation, call, the final mutation of an upload) goes first with the hash alone. If the server does not know the document, the core sends the full document under the same number and a new request id. Each pair keeps its bytes after a retry, a release and a restart.
-- An answer without `sequence` (for example `PERSISTED_QUERY_NOT_FOUND` or `INVALID_INPUT`, which the server answers before it checks the sequence) did not spend the number: the core removes the pending request, returns the answer and sends the next call under the same number. An [unresolved](#recover-a-queued-mutation) request stays pending instead.
+- A numbered mutation, call or final upload mutation starts with the hash alone. In 7.0, a verified document miss selects the full document for the [next permitted send](recovery-7.md#document-fallback). Both forms keep the same sequence, request ID, response key, credential and variables. Each send uses a fresh envelope.
+- A refusal such as `INVALID_INPUT` without a sequence leaves the number unspent for that attempt. If no earlier attempt has an uncertain outcome, the core releases the number for the next call. An [unresolved](#recover-a-queued-mutation) request stays pending instead.
 
 The server registry fills itself. The first read of a document after the app is installed (or after the server lost the registry) costs 2 requests: the miss and the send with the document, which the server stores. Every later read of that document, from any device, is one hash-only request. If the server registers the documents in advance through its deployment tooling, there are no misses and every read is one hash-only request.
 
