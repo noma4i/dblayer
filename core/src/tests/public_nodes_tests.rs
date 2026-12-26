@@ -1,15 +1,19 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
+use std::time::Duration;
 
 use super::numbered_peer::Peer;
+use super::reactive_end_tests::bounded;
 use super::signed_nodes_peer::{Exchange, SignedPeer, Vault};
-use crate::ffi::{DbError, EncryptedConfig, EncryptedEndpoints, EncryptedOperationClass, EncryptedSessionOperation, TestClock, WireRow};
+use crate::ffi::{CredentialStore, DbError, EncryptedConfig, EncryptedEndpoints, EncryptedOperationClass, EncryptedSessionOperation, TestClock, WireRow};
 use crate::ffi::{ByteProgress, CableEvents, CableOutcome, Cell, Config, Database, HttpRequest, OpenDatabase, OpenOptions, OpenPorts, OperationDefinition, PutFile, PutTarget, RawFailure, RawOutcome, SessionStanding, Transport};
+use crate::ffi::{EndCause, QueryOrder, QuerySpec, ReadClaim, ReadRequest, ReadStream, ReadValue};
 use crate::schema::{Coverage, FieldSpec, ModelSpec, NodeRead, RelationSpec, RemoteShape, RemoteSpec, Storage};
 use crate::test_wait::within;
 use crate::transport::TransferIdentity;
-use crate::value::ScalarKind;
+use crate::value::{ScalarKind, SortDirection};
 use serde_json::{json, Value};
 
 const DOCUMENT: &str = "query NoteNodes($ids: [ID!]!) { nodes(ids: $ids) { __typename ... on Note { id text rank } } }";
@@ -116,12 +120,16 @@ async fn stored_notes(database: &Database) -> Vec<Option<(i64, Note)>> {
 fn contents(rows: &[Option<(i64, Note)>]) -> Vec<Option<Note>> { rows.iter().map(|row| row.as_ref().map(|(_, note)| note.clone())).collect() }
 
 /// An online, signed-in database over the sealed peer. The directory keeps its file alive.
-async fn signed_database((peer, server_key, pin): (Peer, String, String)) -> (Arc<SignedPeer>, Arc<Database>, Arc<TestClock>, tempfile::TempDir) {
+async fn signed_database(keys: (Peer, String, String)) -> (Arc<SignedPeer>, Arc<Database>, Arc<TestClock>, tempfile::TempDir) {
+    signed_database_with(keys, Arc::new(Vault::default())).await
+}
+
+async fn signed_database_with((peer, server_key, pin): (Peer, String, String), credentials: Arc<dyn CredentialStore>) -> (Arc<SignedPeer>, Arc<Database>, Arc<TestClock>, tempfile::TempDir) {
     let http = Arc::new(SignedPeer::new(peer));
     let session = EncryptedSessionOperation { path: "/sign-in".into(), class: EncryptedOperationClass::Login };
     let endpoints = EncryptedEndpoints { graphql: "/graphql".into(), cable: "/cable".into(), logout: "/logout".into(), bootstrap: "/bootstrap".into(), session_operations: [("signIn".into(), session)].into() };
     let encrypted = EncryptedConfig { origin: "https://peer.test".into(), server_key, pin, endpoints, protocol_label: "test".into(), cable_purpose: "test".into(), cable_channel: "test".into() };
-    let ports = OpenPorts { encrypted: Some(encrypted), credentials: Some(Arc::new(Vault::default())), executor: Some(http.clone()), ..Default::default() };
+    let ports = OpenPorts { encrypted: Some(encrypted), credentials: Some(credentials), executor: Some(http.clone()), ..Default::default() };
     let options = operations();
     let directory = tempfile::tempdir().unwrap();
     let config = Config { path: Some(directory.path().join("signed.sqlite").to_str().unwrap().to_owned()) };
@@ -446,6 +454,77 @@ async fn refused_nodes_exchange_is_reused_inside_1000_ms_and_asked_again_after_i
             "((answer, (admissions, handoffs)) 999 ms after the reply, the same 1000 ms after it)"
         );
         assert_eq!(sent, [6, 8].map(|generation| exchange(&["1", "2", "3"], generation, &[])));
+    }).await;
+}
+
+/// Holds one armed `clear` until the test drops its release sender. `expired` records a wait that ended without that release.
+#[derive(Default)]
+struct HeldClear { vault: Vault, armed: Mutex<Option<(tokio::sync::oneshot::Sender<()>, std::sync::mpsc::Receiver<()>)>>, expired: AtomicBool }
+
+impl CredentialStore for HeldClear {
+    fn get(&self) -> Result<Option<String>, DbError> { self.vault.get() }
+    fn set(&self, credential: String) -> Result<(), DbError> { self.vault.set(credential) }
+    fn clear(&self) -> Result<(), DbError> {
+        let armed = self.armed.lock().unwrap().take();
+        if let Some((entered, release)) = armed {
+            let _ = entered.send(());
+            if release.recv_timeout(Duration::from_secs(5)) != Err(RecvTimeoutError::Disconnected) { self.expired.store(true, Ordering::SeqCst); }
+        }
+        self.vault.clear()
+    }
+}
+
+/// A claimed reader of every account note asked with `epoch`.
+async fn note_list(database: &Database, epoch: u64) -> (Arc<ReadStream>, u64) {
+    let query = QuerySpec { model: "Note".into(), relation: None, params_json: "{}".into(), conditions: Vec::new(), order: vec![QueryOrder { field: "id".into(), direction: SortDirection::Asc }], limit: None, offset: None, refresh_on_connect: false };
+    let stream = database.subscribe_values(epoch, ReadRequest::List { query });
+    let claim = tokio::time::timeout(Duration::from_secs(1), stream.claim_reader()).await.expect("setup: list claim timed out");
+    let ReadClaim::Claimed { reader } = claim else { panic!("setup: list was not claimed: {claim:?}") };
+    (stream, reader)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn account_list_asked_with_the_ending_epoch_ends_without_successor_rows() {
+    let keys = Peer::new();
+    within(async {
+        let credentials = Arc::new(HeldClear::default());
+        let (http, database, _clock, _directory) = signed_database_with(keys, credentials.clone()).await;
+        let old = database.session_epoch();
+        let (witness, witness_reader) = note_list(&database, old).await;
+        let initial = bounded("witness value", witness.pull(witness_reader)).await;
+        assert!(matches!(&initial, Ok(Some(ReadValue::Snapshot { state, .. })) if state.error.is_none()), "setup: the old account list gave {initial:?}");
+
+        let (entered, entry) = tokio::sync::oneshot::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        *credentials.armed.lock().unwrap() = Some((entered, released));
+        let resetting = database.clone();
+        let reset = tokio::spawn(async move { resetting.session_reset().await });
+        tokio::time::timeout(Duration::from_secs(1), entry).await.expect("setup: reset did not reach clear").expect("setup: clear signal lost");
+        let ended = Ok(Some(ReadValue::Ended { cause: EndCause::SessionEnded }));
+        assert_eq!(bounded("witness end", witness.pull(witness_reader)).await, ended, "setup: the older list did not end while clear was held");
+        let (retained, reader) = note_list(&database, old).await;
+        drop(release);
+        tokio::time::timeout(Duration::from_secs(1), reset).await.expect("setup: reset did not finish").unwrap().expect("setup: reset refused");
+
+        database.session_call("signIn".into(), json!({"value":"account"}).to_string()).await.expect("setup: second login refused");
+        let fresh = database.session_epoch();
+        assert_ne!(fresh, old, "setup: the epoch did not change");
+        http.generation.store(7, Ordering::SeqCst);
+        let committed = database.nodes(fresh, "Note".into(), "byIds".into(), vec!["2".into()]).await.map(notes);
+        let (live, live_reader) = note_list(&database, fresh).await;
+        let listed = bounded("fresh list", live.pull(live_reader)).await;
+        let first = bounded("first retained pull", retained.pull(reader)).await;
+        let second = bounded("second retained pull", retained.pull(reader)).await;
+        database.close_database().await.unwrap();
+
+        assert!(!credentials.expired.load(Ordering::SeqCst), "setup: clear left before its release");
+        assert_eq!(*http.faults.lock().unwrap(), Vec::<Value>::new(), "setup: the peer received an unexpected request");
+        let replaced = http.retired.lock().unwrap().iter().map(|(_, login)| login.last()).collect::<Vec<_>>();
+        assert_eq!((replaced, http.peer.lock().unwrap().contract.last()), (vec![1], 1), "setup: (cursors of replaced logins, cursor of the successor)");
+        assert_eq!(*http.exchanges.lock().unwrap(), [exchange(&["2"], 7, &[])], "setup: the signed nodes exchange of the successor");
+        assert_eq!(committed.expect("setup: fresh read refused"), [note("2", 7)]);
+        assert!(matches!(&listed, Ok(Some(ReadValue::Snapshot { rows, state, .. })) if state.error.is_none() && notes(rows.clone()) == [note("2", 7)]), "setup: the fresh list gave {listed:?}");
+        assert_eq!((first, second), (ended, Ok(None)), "(first, second pull) of the list asked with the ending epoch; a row 2-7 is a successor leak");
     }).await;
 }
 
