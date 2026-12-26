@@ -1566,3 +1566,95 @@ async fn time_refusal_of_the_last_allowed_create_sends_no_corrected_copy() { cre
 /// V763: one send earlier a corrected copy is allowed. It takes the last send, and nothing may follow it.
 #[tokio::test(flavor = "multi_thread")]
 async fn time_refusal_below_the_ceiling_is_corrected_inside_the_allowance() { create_refused_for_time(DURABLE_SENDS - 1).await }
+
+/// V768: after an explicit reset the successor login finds no old account row, by ID or in the full selection.
+/// The device row keeps its ID and cells after reset, after reopen before login and after login.
+/// Same input, peer and slot only: no proof of one server account or of physical erasure.
+#[tokio::test(flavor = "multi_thread")]
+async fn signed_account_reset_hides_the_local_account_row_from_the_successor_and_keeps_the_device_row() {
+    let (peer, server_key, pin) = Peer::new();
+    within(async {
+        let models: Vec<_> = [("DeviceNote", "device"), ("AccountNote", "account")].into_iter().map(|(name, scope)| {
+            let mut model = ModelSpec::new(name, vec![FieldSpec::scalar("id", ScalarKind::Id), FieldSpec::scalar("text", ScalarKind::Str)]);
+            model.storage = Storage::Local;
+            let mut declared = serde_json::to_value(model).unwrap();
+            declared["partition"] = scope.into();
+            declared
+        }).collect();
+        let schema = json!({ "models": models }).to_string();
+        let directory = tempfile::tempdir().unwrap();
+        let config = || Config { path: Some(directory.path().join("mixed.sqlite").to_str().unwrap().to_owned()) };
+        let http = Arc::new(SignedPeer::new(peer));
+        let vault = Arc::new(Vault::default());
+        let ports = || signed_ports(http.clone(), server_key.clone(), pin.clone(), vault.clone());
+        let clock = TestClock::new(1_000);
+        let open = || async { OpenDatabase::new().open_with_clock(config(), schema.clone(), ports(), clock.clone(), OpenOptions::default(), None).await.expect("setup: signed open refused") };
+        let sign_in = |database: Arc<Database>| async move {
+            database.set_online(true).await.expect("setup: online switch refused");
+            database.session_call("signIn".into(), json!({"value":"account"}).to_string()).await.expect("setup: login refused");
+        };
+        let row = |row: Option<WireRow>| row.map(|row| (row.id, row.cells));
+        // The variant name only: a detail string may carry more than the verdict needs.
+        let kind = |error: DbError| format!("{error:?}").split([' ', '(']).next().unwrap_or_default().to_owned();
+        // A direct lookup by ID in the current epoch. Ok(None) is a miss, Err is a refusal.
+        let read = |database: Arc<Database>, model: &str, id: &str| { let (model, id) = (model.to_owned(), id.to_owned()); async move { database.read_row(database.session_epoch(), model, id).await.map(row).map_err(kind) } };
+        let text = |value: &str| vec![Cell::Text { value: value.into() }];
+        let account_query = || QuerySpec { model: "AccountNote".into(), relation: None, params_json: "{}".into(), conditions: Vec::new(), order: vec![QueryOrder { field: "id".into(), direction: SortDirection::Asc }], limit: None, offset: None, refresh_on_connect: false };
+        let selected = |rows: Vec<WireRow>| rows.into_iter().map(|row| (row.id, row.cells)).collect::<Vec<_>>();
+
+        let database = open().await;
+        sign_in(database.clone()).await;
+        let mut ids = Vec::new();
+        for (model, value) in [("DeviceNote", "device held"), ("AccountNote", "account held")] {
+            let written = database.create(database.session_epoch(), model.into(), json!({"text":value}).to_string(), "{}".into()).await.expect("setup: local row refused");
+            ids.push(written.optimistic_value.expect("setup: local create returned no row").id);
+        }
+        let [device, account]: [String; 2] = ids.try_into().unwrap();
+        database.close_database().await.expect("setup: first close refused");
+        drop(database);
+
+        let database = open().await;
+        let status = database.session_status().expect("setup: status refused");
+        assert!(status.phase == SessionStanding::Active && status.identity.is_some(), "setup: the reopen has no verified access");
+        let kept_device = read(database.clone(), "DeviceNote", &device).await;
+        assert_eq!(kept_device, Ok(Some((device.clone(), text("device held")))), "setup: the device row before reset");
+        let held = database.read_query(database.session_epoch(), account_query()).await.expect("setup: account selection refused");
+        assert_eq!(selected(held), [(account.clone(), text("account held"))], "setup: the account selection before reset");
+        assert_eq!(read(database.clone(), "AccountNote", &account).await, Ok(Some((account.clone(), text("account held")))), "setup: the account row by ID before reset");
+        database.session_reset().await.expect("setup: reset refused");
+        // Each device observation is also printed at once, so a later refused setup step cannot hide it.
+        let after_reset = read(database.clone(), "DeviceNote", &device).await;
+        eprintln!("device after reset: {after_reset:?}");
+        database.close_database().await.expect("setup: close after reset refused");
+        drop(database);
+
+        let database = open().await;
+        let before_login = read(database.clone(), "DeviceNote", &device).await;
+        eprintln!("device after reopen, before login: {before_login:?}");
+        sign_in(database.clone()).await;
+        let status = database.session_status().expect("setup: status refused after the second login");
+        assert!(status.phase == SessionStanding::Active && status.identity.is_some(), "setup: the second login gave no verified access");
+        let after_login = read(database.clone(), "DeviceNote", &device).await;
+        let direct = read(database.clone(), "AccountNote", &account).await;
+        let epoch = database.session_epoch();
+        let before = database.read_query(epoch, account_query()).await.map(selected).map_err(kind);
+        let created = database.create(epoch, "AccountNote".into(), json!({"text":"account fresh"}).to_string(), "{}".into()).await
+            .map(|receipt| receipt.optimistic_value.map(|value| value.id)).map_err(kind);
+        let after = database.read_query(epoch, account_query()).await.map(selected).map_err(kind);
+        let closed = database.close_database().await.map_err(kind);
+
+        let mut failures = Vec::new();
+        for (stage, seen) in [("after reset", after_reset), ("after reopen, before login", before_login), ("after login", after_login)] {
+            if seen != kept_device { failures.push(format!("device {stage}: expected {kept_device:?}, got {seen:?}")); }
+        }
+        if direct != Ok(None) { failures.push(format!("old account row by ID before the new record: expected a miss, got {direct:?}")); }
+        if before != Ok(Vec::new()) { failures.push(format!("account before the new record: expected an empty selection, got {before:?}")); }
+        let fresh = created.clone().ok().flatten().map(|id| (id, text("account fresh")));
+        if fresh.is_none() { failures.push(format!("account access: the new record was refused: {created:?}")); }
+        if !matches!(&after, Ok(rows) if rows.iter().eq(fresh.iter())) { failures.push(format!("account after the new record: expected only {fresh:?}, got {after:?}")); }
+        if closed.is_err() { failures.push(format!("last close: {closed:?}")); }
+        let peer_seen = (http.faults.lock().unwrap().len(), http.retired.lock().unwrap().len(), http.peer.lock().unwrap().contract.last());
+        if peer_seen != (0, 1, 1) { failures.push(format!("setup: (unexpected requests, replaced logins, successor cursor) = {peer_seen:?}")); }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }).await;
+}
