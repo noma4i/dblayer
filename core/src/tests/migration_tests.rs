@@ -1,5 +1,5 @@
 use crate::ffi::{Cell, Config, OpenDatabase, OpenOptions, OpenPorts};
-use crate::schema::{FieldSpec, ModelSpec, Storage};
+use crate::schema::{FieldSpec, ModelSpec, Partition, Storage};
 use crate::test_wait::within;
 use crate::value::ScalarKind;
 
@@ -12,6 +12,7 @@ async fn adding_a_nullable_field_preserves_an_accepted_local_row() {
         let open = |fields| {
             let mut model = ModelSpec::new("Note", fields);
             model.storage = Storage::Local;
+            model.partition = Some(Partition::Device);
             let schema = serde_json::json!({"models": [model]}).to_string();
             let config = Config { path: Some(path.to_str().unwrap().to_owned()) };
             owner.open(config, schema, OpenOptions::default(), OpenPorts::default(), None)

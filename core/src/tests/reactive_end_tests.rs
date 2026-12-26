@@ -1,5 +1,5 @@
 use crate::ffi::{Cell, Config, Database, EndCause, OpenDatabase, OpenOptions, OpenPorts, QueryOrder, QuerySpec, ReadClaim, ReadRequest, ReadStream, ReadValue, RowEdit, WireRow};
-use crate::schema::{FieldSpec, ModelSpec, Storage};
+use crate::schema::{FieldSpec, ModelSpec, Partition, Storage};
 use crate::test_wait::within;
 use crate::value::{ScalarKind, SortDirection};
 use std::sync::Arc;
@@ -17,6 +17,7 @@ pub(super) async fn open_notes() -> Notes {
     let path = directory.path().join("notes.sqlite").to_str().unwrap().to_owned();
     let mut model = ModelSpec::new("Note", vec![FieldSpec::scalar("id", ScalarKind::Id), FieldSpec::scalar("text", ScalarKind::Str)]);
     model.storage = Storage::Local;
+    model.partition = Some(Partition::Device);
     let schema = serde_json::json!({"models": [model]}).to_string();
     let owner = OpenDatabase::new();
     let database = owner.open(Config { path: Some(path) }, schema, OpenOptions::default(), OpenPorts::default(), None).await.unwrap();

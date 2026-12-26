@@ -1,6 +1,6 @@
 use super::reactive_end_tests::{advance, after_wakes, bounded, contents, open_notes, poll_with, Wakes};
 use crate::ffi::{Cell, Config, Database, EndCause, OpenDatabase, OpenOptions, OpenPorts, QueryOrder, QuerySpec, ReadClaim, ReadRequest, ReadStream, ReadValue};
-use crate::schema::{FieldSpec, ModelSpec, Storage};
+use crate::schema::{FieldSpec, ModelSpec, Partition, Storage};
 use crate::test_wait::within;
 use crate::value::{ScalarKind, SortDirection};
 use std::sync::Arc;
@@ -29,6 +29,7 @@ async fn database_value_clone_serves_a_root_subscription_after_the_caller_drops_
         let path = directory.path().join("notes.sqlite").to_str().unwrap().to_owned();
         let mut model = ModelSpec::new("Note", vec![FieldSpec::scalar("id", ScalarKind::Id), FieldSpec::scalar("text", ScalarKind::Str)]);
         model.storage = Storage::Local;
+        model.partition = Some(Partition::Device);
         let schema = serde_json::json!({"models": [model]}).to_string();
         // Everything the caller got from opening ends with this block; only the value clone and the row id leave it.
         let (value, id) = {

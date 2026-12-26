@@ -1,6 +1,6 @@
 use super::reactive_end_tests::{bounded, open_notes, Notes};
 use crate::ffi::{Config, Database, DbError, EndCause, OnlineSink,OpenDatabase, OpenOptions, OpenPorts, PlatformObserver, QueryOrder, QuerySpec, ReadClaim, ReadRequest, ReadStream, ReadValue};
-use crate::schema::{FieldSpec, ModelSpec, Storage};
+use crate::schema::{FieldSpec, ModelSpec, Partition, Storage};
 use crate::test_wait::within;
 use crate::value::{ScalarKind, SortDirection};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -148,6 +148,7 @@ async fn same_opener_open_during_observer_stop_is_closed_and_leaves_both_candida
         let entries = || std::fs::read_dir(candidates.path()).unwrap().map(|entry| entry.unwrap().file_name()).collect::<Vec<_>>();
         let mut model = ModelSpec::new("Note", vec![FieldSpec::scalar("id", ScalarKind::Id), FieldSpec::scalar("text", ScalarKind::Str)]);
         model.storage = Storage::Local;
+        model.partition = Some(Partition::Device);
         let schema = serde_json::json!({"models": [model]}).to_string();
         let (entered, stopping) = tokio::sync::oneshot::channel();
         let (release, held) = std::sync::mpsc::channel::<()>();
@@ -220,6 +221,7 @@ async fn state_iterator_subscribed_while_the_observer_stops_ends_as_closed_witho
         let path = directory.path().join("notes.sqlite").to_str().unwrap().to_owned();
         let mut model = ModelSpec::new("Note", vec![FieldSpec::scalar("id", ScalarKind::Id), FieldSpec::scalar("text", ScalarKind::Str)]);
         model.storage = Storage::Local;
+        model.partition = Some(Partition::Device);
         let (entered, stopping) = tokio::sync::oneshot::channel();
         let (release, held) = std::sync::mpsc::channel::<()>();
         let expired = Arc::new(AtomicBool::new(false));

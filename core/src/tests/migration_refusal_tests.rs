@@ -1,5 +1,5 @@
 use crate::ffi::{Cell, Config, ConfigCode, DbError, OpenDatabase, OpenOptions, OpenPorts};
-use crate::schema::{FieldSpec, ModelSpec, Storage};
+use crate::schema::{FieldSpec, ModelSpec, Partition, Storage};
 use crate::test_wait::within;
 use crate::value::ScalarKind;
 
@@ -17,6 +17,7 @@ async fn unmapped_local_type_change_refuses_open_and_preserves_original_row() {
             ];
             let mut model = ModelSpec::new("Note", fields);
             model.storage = Storage::Local;
+            model.partition = Some(Partition::Device);
             serde_json::json!({"models": [model]}).to_string()
         };
         let open = |path: &std::path::Path, models| {
@@ -167,6 +168,7 @@ async fn unique_key_over_duplicate_local_rows_refuses_open_and_preserves_them() 
             ];
             let mut model = ModelSpec::new("Note", fields);
             model.storage = Storage::Local;
+            model.partition = Some(Partition::Device);
             model.unique_key = unique_key.iter().map(|name| name.to_string()).collect();
             serde_json::json!({"models": [model]}).to_string()
         };
@@ -311,6 +313,7 @@ async fn foreign_file_refuses_open_and_preserves_bytes_and_attachments() {
         ];
         let mut model = ModelSpec::new("Note", fields);
         model.storage = Storage::Local;
+        model.partition = Some(Partition::Device);
         let models = serde_json::json!({"models": [model]}).to_string();
         let owner = OpenDatabase::new();
         let open = |path: &std::path::Path| {
@@ -357,6 +360,7 @@ async fn foreign_database_refuses_open_and_preserves_schema_rows_and_neighbors()
         let fields = vec![FieldSpec::scalar("id", ScalarKind::Id), FieldSpec::scalar("text", ScalarKind::Str)];
         let mut model = ModelSpec::new("Note", fields);
         model.storage = Storage::Local;
+        model.partition = Some(Partition::Device);
         let models = serde_json::json!({"models": [model]}).to_string();
         let owner = OpenDatabase::new();
         let open = |path: &Path| {
@@ -458,6 +462,7 @@ async fn missing_or_empty_file_beside_attachments_refuses_a_fresh_database() {
         let fields = vec![FieldSpec::scalar("id", ScalarKind::Id), FieldSpec::scalar("text", ScalarKind::Str)];
         let mut model = ModelSpec::new("Note", fields);
         model.storage = Storage::Local;
+        model.partition = Some(Partition::Device);
         let models = serde_json::json!({"models": [model]}).to_string();
         let owner = OpenDatabase::new();
         let open = |path: &Path| {
@@ -568,6 +573,7 @@ async fn missing_or_empty_file_beside_recovery_material_refuses_a_fresh_database
         let directory = tempfile::tempdir().unwrap();
         let mut model = ModelSpec::new("Note", vec![FieldSpec::scalar("id", ScalarKind::Id)]);
         model.storage = Storage::Local;
+        model.partition = Some(Partition::Device);
         let models = serde_json::json!({"models": [model]}).to_string();
         let owner = OpenDatabase::new();
         let open = |path: &Path| {

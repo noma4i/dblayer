@@ -26,6 +26,7 @@ async fn pathless_open_refuses_a_durable_local_model() {
         let model = |name: &str, storage| {
             let fields = vec![FieldSpec::scalar("id", ScalarKind::Id), FieldSpec::scalar("text", ScalarKind::Str)];
             let mut model = ModelSpec::new(name, fields);
+            model.partition = (storage == Storage::Local).then_some(Partition::Device);
             model.storage = storage;
             model
         };
@@ -115,6 +116,7 @@ async fn explicit_empty_unique_key_is_refused_leaving_nothing_new_and_absent_key
         let path = file("parent/notes.sqlite");
         let mut model = ModelSpec::new("Note", vec![FieldSpec::scalar("id", ScalarKind::Id), FieldSpec::scalar("text", ScalarKind::Str)]);
         model.storage = Storage::Local;
+        model.partition = Some(Partition::Device);
         let absent = serde_json::json!({"models": [model]});
         assert!(absent["models"][0].get("unique_key").is_none(), "setup: the control descriptor must omit unique_key: {absent}");
         let keyed_by = |key: serde_json::Value| {
@@ -164,6 +166,7 @@ async fn explicit_empty_unique_key_is_refused_leaving_nothing_new_and_absent_key
             FieldSpec::object("blob"),
         ]);
         wide.storage = Storage::Local;
+        wide.partition = Some(Partition::Device);
         let mut typing = FieldSpec::scalar("typing", ScalarKind::Str);
         typing.default = Some(serde_json::json!(""));
         wide.ephemeral = vec![EphemeralSpec::new(typing)];
@@ -370,6 +373,7 @@ async fn device_attachments_keep_their_owner_and_bytes_across_account_reset_and_
         let nullable_file = |name| { let mut field = FieldSpec::file(name); field.nullable = true; field };
         let mut model = ModelSpec::new("Note", vec![FieldSpec::scalar("id", ScalarKind::Id), nullable_file("first"), nullable_file("second")]);
         model.storage = Storage::Local;
+        model.partition = Some(Partition::Device);
         let schema = serde_json::json!({"models": [model]}).to_string();
         let owner = OpenDatabase::new();
         let open = || owner.open(Config { path: Some(path.clone()) }, schema.clone(), OpenOptions::default(), OpenPorts::default(), None);
