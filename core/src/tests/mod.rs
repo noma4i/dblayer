@@ -14,3 +14,4 @@ mod durable_open_tests;
 mod cable_rejection_tests;
 mod cable_send_end_tests;
 mod write_reopen_tests;
+mod scope_shape_tests;
