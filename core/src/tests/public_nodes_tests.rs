@@ -1001,3 +1001,101 @@ async fn call_during_a_held_retry(operation: &'static str, restored: bool) -> He
         (admitted, [held, at_answer, effects()], (answered_early, decision, account, rereads, retained, progress, closed))
     }).await
 }
+
+/// Hands one request to the test and leaves it unanswered until the release sender drops, the core drops the send or 6 s pass.
+struct Unanswered(Mutex<Option<(tokio::sync::oneshot::Sender<String>, tokio::sync::oneshot::Receiver<()>)>>);
+
+fn unanswered() -> (Arc<Unanswered>, tokio::sync::oneshot::Receiver<String>, tokio::sync::oneshot::Sender<()>) {
+    let ((sent, request), (release, released)) = (tokio::sync::oneshot::channel(), tokio::sync::oneshot::channel());
+    (Arc::new(Unanswered(Mutex::new(Some((sent, released))))), request, release)
+}
+
+#[async_trait::async_trait]
+impl Transport for Unanswered {
+    fn app_headers(&self) -> HashMap<String, String> { HashMap::new() }
+    fn rotate_connections(&self) {}
+    async fn send(&self, request: HttpRequest) -> RawOutcome {
+        let first = self.0.lock().unwrap().take();
+        if let Some((sent, released)) = first {
+            let _ = sent.send(request.body);
+            let _ = tokio::time::timeout(Duration::from_secs(6), released).await;
+        }
+        RawOutcome::Failed { failure: RawFailure::deadline() }
+    }
+    async fn open_cable(&self, _: String, _: HashMap<String, String>, _: u64, _: Arc<dyn CableEvents>) -> CableOutcome { CableOutcome::Failed { failure: RawFailure::deadline(), handshake_status: None } }
+    async fn put(&self, _: PutTarget, _: PutFile, _: TransferIdentity, _: Arc<ByteProgress>) -> RawOutcome { RawOutcome::Failed { failure: RawFailure::deadline() } }
+}
+
+async fn close_outcome(database: Arc<Database>) -> &'static str {
+    tokio::time::timeout(Duration::from_secs(2), database.close_database()).await.map_or("close unanswered within 2 s", |closed| if closed.is_ok() { "closed" } else { "close refused" })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn repeated_implicit_enrollment_after_an_unanswered_first_one_is_refused_with_storage_over_a_failing_store() {
+    let (peer, server_key, pin) = Peer::new();
+    within(async {
+        // Opens the sealed requests; it is the transport of the failing-store open only, so its attempts belong to that open.
+        let peer = Arc::new(SignedPeer::new(peer));
+        let directory = tempfile::tempdir().unwrap();
+        let vault = Arc::new(Vault::default());
+        let clock = TestClock::new(1_000);
+        let open = |credentials: Arc<dyn CredentialStore>, executor: Arc<dyn Transport>| {
+            let mut ports = signed_ports(peer.clone(), server_key.clone(), pin.clone(), credentials);
+            ports.executor = Some(executor);
+            ports.encrypted.as_mut().expect("setup: no encrypted config").endpoints.session_operations.insert("enroll".into(), EncryptedSessionOperation { path: "/enroll".into(), class: EncryptedOperationClass::Authenticated });
+            let config = Config { path: Some(directory.path().join("enroll.sqlite").to_str().unwrap().to_owned()) };
+            let clock = clock.clone();
+            async move {
+                let database = OpenDatabase::new().open_with_clock(config, schema(), ports, clock, operations(), None).await.ok()?;
+                database.set_online(true).await.ok()?;
+                Some(database)
+            }
+        };
+        // Sensitive: compared only, never formatted. Errors and bodies are never printed either.
+        let logical = |token: String| { let plain = peer.peer.lock().unwrap().open(&token); ["path", "requestId", "credential", "sequence", "body"].map(|key| plain[key].clone()) };
+        let enroll = |database: Arc<Database>, value: &'static str| async move { database.session_call("enroll".into(), json!({ "value": value }).to_string()).await };
+        let (held, request, release) = unanswered();
+        let database = open(vault.clone(), held).await.expect("setup: first open or online switch refused");
+        let first = tokio::spawn(enroll(database.clone(), "original"));
+        let Ok(Ok(token)) = tokio::time::timeout(Duration::from_secs(2), request).await else { panic!("setup: no first request reached the transport within 2 s") };
+        let original = logical(token);
+        assert!(!first.is_finished(), "setup: the first enrollment was answered before the interruption");
+        assert_eq!(close_outcome(database).await, "closed", "setup: close over the unanswered enrollment");
+        drop(release);
+        assert!(matches!(first.await, Ok(Err(_))), "setup: the interrupted enrollment did not end with an error");
+        let secret = vault.get().ok().flatten();
+        assert!(original[0] == "/enroll" && original[1].as_str().is_some_and(|id| !id.is_empty()), "setup: original path or request id");
+        assert!(secret.as_deref().is_some_and(|secret| !secret.is_empty() && original[2] == secret), "setup: the original credential is not the one in the vault");
+        assert!(original[3] == 1 && original[4] == json!({"value":"original"}), "setup: original sequence or payload");
+        let writes = vault.1.load(Ordering::SeqCst);
+        let kept = || (vault.1.load(Ordering::SeqCst) - writes, vault.get().ok().flatten() == secret);
+        let port = Arc::new(LockedPort::new(vault.clone()));
+        let database = open(port.clone(), peer.clone()).await.expect("setup: open or online switch refused over a failing store");
+        let reads = port.failed.load(Ordering::SeqCst);
+        assert!(reads > 0, "setup: the port failed no read at open");
+        let decision = match tokio::time::timeout(Duration::from_secs(2), enroll(database.clone(), "second")).await {
+            Err(_) => "no outcome within 2 s",
+            Ok(Ok(_)) => "accepted",
+            Ok(Err(DbError::Storage { .. })) => "storage",
+            Ok(Err(_)) => "another error",
+        };
+        let closed = close_outcome(database).await;
+        let refusal = (decision, closed, peer.attempts.load(Ordering::SeqCst), port.failed.load(Ordering::SeqCst) - reads, kept());
+        // Nothing here panics, so a failed recovery cannot hide the second outcome.
+        let (held, request, release) = unanswered();
+        let recovery = match open(vault.clone(), held).await {
+            None => ("open or online switch refused", "not opened"),
+            Some(database) => {
+                let replay = match tokio::time::timeout(Duration::from_secs(2), request).await {
+                    Ok(Ok(token)) if logical(token.clone()) == original => "original request",
+                    Ok(Ok(_)) => "different request",
+                    _ => "no request reached the transport within 2 s",
+                };
+                (replay, close_outcome(database).await)
+            }
+        };
+        drop(release);
+        assert_eq!((refusal, recovery, kept()), (("storage", "closed", 0, 0, (0, true)), ("original request", "closed"), (0, true)),
+            "(second enroll: outcome, close, transport attempts, store reads from the call through close, (store writes, key unchanged)), (healthy reopen: replay, close), (final store writes, key unchanged)");
+    }).await;
+}
