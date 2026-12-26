@@ -1888,6 +1888,7 @@ async fn time_refusal_below_the_ceiling_is_corrected_inside_the_allowance() { cr
 
 /// V768: after an explicit reset the successor login finds no old account row, by ID or in the full selection.
 /// The device row keeps its ID and cells after reset, after reopen before login and after login.
+/// After reset and after reopen before login no account or identity is active and the credential store is empty.
 /// Same input, peer and slot only: no proof of one server account or of physical erasure.
 #[tokio::test(flavor = "multi_thread")]
 async fn signed_account_reset_hides_the_local_account_row_from_the_successor_and_keeps_the_device_row() {
@@ -1941,6 +1942,13 @@ async fn signed_account_reset_hides_the_local_account_row_from_the_successor_and
         assert_eq!(selected(held), [(account.clone(), text("account held"))], "setup: the account selection before reset");
         assert_eq!(read(database.clone(), "AccountNote", &account).await, Ok(Some((account.clone(), text("account held")))), "setup: the account row by ID before reset");
         database.session_reset().await.expect("setup: reset refused");
+        // Booleans only, so no identity or credential reaches the output: (not active and no identity, empty vault).
+        let signed_out = |database: &Database| (
+            matches!(database.session_status(), Ok(status) if status.phase != SessionStanding::Active && status.identity.is_none()),
+            matches!(vault.get(), Ok(None)),
+        );
+        let out_after_reset = signed_out(&database);
+        eprintln!("(signed out, empty vault) after reset: {out_after_reset:?}");
         // Each device observation is also printed at once, so a later refused setup step cannot hide it.
         let after_reset = read(database.clone(), "DeviceNote", &device).await;
         eprintln!("device after reset: {after_reset:?}");
@@ -1948,6 +1956,8 @@ async fn signed_account_reset_hides_the_local_account_row_from_the_successor_and
         drop(database);
 
         let database = open().await;
+        let out_before_login = signed_out(&database);
+        eprintln!("(signed out, empty vault) after reopen, before login: {out_before_login:?}");
         let before_login = read(database.clone(), "DeviceNote", &device).await;
         eprintln!("device after reopen, before login: {before_login:?}");
         sign_in(database.clone()).await;
@@ -1963,6 +1973,9 @@ async fn signed_account_reset_hides_the_local_account_row_from_the_successor_and
         let closed = database.close_database().await.map_err(kind);
 
         let mut failures = Vec::new();
+        for (stage, seen) in [("after reset", out_after_reset), ("after reopen, before login", out_before_login)] {
+            if seen != (true, true) { failures.push(format!("(signed out, empty vault) {stage}: {seen:?}")); }
+        }
         for (stage, seen) in [("after reset", after_reset), ("after reopen, before login", before_login), ("after login", after_login)] {
             if seen != kept_device { failures.push(format!("device {stage}: expected {kept_device:?}, got {seen:?}")); }
         }
