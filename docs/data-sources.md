@@ -14,6 +14,8 @@ The development reader accepts an explicit `partition` only as the string `devic
 
 Without session ports, direct reads of explicitly scoped account and subject models return `NoSession`. This includes missing IDs, cached misses and empty queries. A saved login cannot authorize a read on its own. Device rows remain readable in this setup.
 
+**Development limitation.** On the 7.0 branch, reopening a signed database without session ports exposed a cached GraphQL row in an offline host check. Keep public and signed data in separate databases until [replica isolation is verified](../PLAN-7.md).
+
 Keep the original credential store attached when reopening a signed database. Connecting an empty store can trigger a reset and prevent later recovery with the original store.
 
 This check cannot establish who owns a stored row. A login alone cannot authorize a delegated profile. Do not change a populated model's partition. Opening the changed declaration can still succeed and a schema change can leave the original row unavailable.
