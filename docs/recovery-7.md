@@ -16,6 +16,13 @@ Keep a separate copy of device data while testing reset.
 
 ### Local ownership changes
 
+**Test schema changes on disposable copies.** A Rust host diagnostic used a temporary local account table after sign-in.
+We reopened the database twice and switched offline before each read. The unchanged schema returned 1 row.
+Adding only a nullable field left the same identity active. The lookup found no row and the query returned an empty list.
+We copied the closed database after each of these 2 checks. The first copy contained 1 row.
+The copy after the schema change contained the new column and 0 rows.
+This separate diagnostic used 1 process and a development database. It did not test a released installation.
+
 Without session verification ports, a direct create on an account or subject model fails with `NoSession`.
 The caller receives no receipt. Device creates on the same database remain available.
 Swift and Kotlin host checks covered account refusal between device writes.
