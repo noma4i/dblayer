@@ -1337,8 +1337,9 @@ async fn queue_identity(database: &Database) -> Vec<(i64, String, String)> {
     queued(database).await.into_iter().map(|one| (one.seq, one.row_id, one.key)).collect()
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn exhausted_numbered_create_stays_parked_after_reopen() {
+/// Parks a signed queued create after its send allowance, reopens the file offline and runs `check` on that open, inside
+/// the same test slot and while the database directory exists.
+async fn after_parked_create_reopen<Check: std::future::Future<Output = ()>>(check: impl FnOnce(Arc<Database>, Arc<LostCreates>, Arc<SignedPeer>, Option<i64>, Vec<(i64, String, String)>) -> Check) {
     let (peer, server_key, pin) = Peer::new();
     within(async {
         let mut model = ModelSpec::new("Draft", vec![FieldSpec::scalar("id", ScalarKind::Id), FieldSpec::scalar("text", ScalarKind::Str)]);
@@ -1401,6 +1402,38 @@ async fn exhausted_numbered_create_stays_parked_after_reopen() {
         assert_eq!(reopened.session_status().expect("setup: status refused").phase, SessionStanding::Active, "setup: restored account");
         // No create above the allowance so far, so `excess` holds no signal of the first open.
         assert_eq!(creates(), DURABLE_SENDS, "setup: a create was sent before the online switch");
+
+        check(reopened, transport.clone(), http.clone(), operation, identity).await;
+    }).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ordinary_retry_keeps_an_exhausted_create_parked_offline() {
+    after_parked_create_reopen(|reopened, transport, http, operation, identity| async move {
+        let before = queued(&reopened).await;
+        assert!(before.len() == 1 && before[0].error.is_some(), "setup: one parked operation with a failure");
+        // The public API names no reason of the block, so the variant of the answer is not asserted.
+        let retried = reopened.retry(reopened.session_epoch(), "Draft".into(), identity[0].1.clone(), None, None);
+        let _answer = tokio::time::timeout(Duration::from_secs(2), retried).await.expect("inconclusive, not a product verdict: no retry answer");
+
+        let after = queued(&reopened).await;
+        let shown = after.iter().map(|one| (Some(one.seq) == operation, one.status, one.attempts as usize)).collect::<Vec<_>>();
+        let failure_kept = after.iter().map(|one| &one.error).eq(before.iter().map(|one| &one.error));
+        let identity_kept = after.iter().map(|one| (one.seq, &one.row_id, &one.key)).eq(identity.iter().map(|(seq, row, key)| (*seq, row, key)));
+        assert_eq!(close_outcome(reopened).await, "closed", "setup: close after the offline retry");
+        let creates = transport.mutations.load(Ordering::SeqCst);
+        let through_close = (creates, transport.sends.load(Ordering::SeqCst) - creates, http.attempts.load(Ordering::SeqCst), transport.one_identity());
+        assert_eq!((shown, failure_kept, identity_kept, through_close), (vec![(true, crate::ffi::OperationQueueStatus::Failed, DURABLE_SENDS)], true, true, (DURABLE_SENDS, 1, 1, true)),
+            "outcome: ((same operation, status, attempts), failure kept, identity kept, (creates, other sends, sends at the peer, one identity) through close)");
+    }).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn exhausted_numbered_create_stays_parked_after_reopen() {
+    after_parked_create_reopen(|reopened, transport, _, _, _| async move {
+        let creates = || transport.mutations.load(Ordering::SeqCst);
+        let others = || transport.sends.load(Ordering::SeqCst) - creates();
+        let sign_in = || json!({"value":"account"}).to_string();
 
         reopened.set_online(true).await.expect("setup: online switch refused after reopen");
         let first = async {
