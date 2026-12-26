@@ -4735,15 +4735,22 @@ async fn signed_reset_keeps_device_attachment_bytes_and_hides_the_account_attach
         let database = open().await;
         assert!(matches!(database.session_status(), Ok(status) if status.phase == SessionStanding::Active && status.identity == original), "setup: the clean reopen lost the saved login");
         let kept = observe(database.clone(), "DeviceNote", warm.clone()).await;
-        assert!(matches!(kept.0, Ok(Some(_))) && kept.1 == Ok(Some(warm_file)), "setup: device row and metadata before reset: {kept:?}");
+        assert!(matches!(&kept.0, Ok(Some((id, _))) if *id == warm) && kept.1 == Ok(Some(warm_file)), "setup: device row and metadata before reset: {kept:?}");
         assert!(held(database.clone(), "DeviceNote", warm.clone()).await == Ok(Some(warm_bytes.clone())), "setup: device bytes before reset");
         assert_eq!(observe(database.clone(), "AccountNote", account.clone()).await.1, Ok(Some(account_file)), "setup: account metadata before reset");
         assert!(held(database.clone(), "AccountNote", account.clone()).await == Ok(Some(account_bytes)), "setup: account bytes before reset");
         let kept_cold = observe(database.clone(), "DeviceNote", cold.clone()).await;
-        assert!(matches!(kept_cold.0, Ok(Some(_))) && kept_cold.1 == Ok(Some(cold_file)), "setup: cold device row and metadata before reset: {kept_cold:?}");
+        assert!(matches!(&kept_cold.0, Ok(Some((id, _))) if *id == cold) && kept_cold.1 == Ok(Some(cold_file)), "setup: cold device row and metadata before reset: {kept_cold:?}");
+        // Booleans only, so no identity or credential reaches the output: (not active and no identity, empty vault).
+        let signed_out = |database: &Database| (
+            matches!(database.session_status(), Ok(status) if status.phase != SessionStanding::Active && status.identity.is_none()),
+            matches!(vault.get(), Ok(None)),
+        );
         let devices = [("device-warm", warm.clone(), kept, warm_bytes), ("device-cold", cold.clone(), kept_cold, cold_bytes)];
         let mut failures = Vec::new();
         database.session_reset().await.expect("setup: reset refused");
+        let seen = signed_out(&database);
+        if seen != (true, true) { diverged(&mut failures, format!("(signed out, empty vault) after reset: {seen:?}")); }
         for (label, id, expected, _) in &devices {
             let seen = observe(database.clone(), "DeviceNote", id.clone()).await;
             if seen != *expected { diverged(&mut failures, format!("{label} after reset: {seen:?}")); }
@@ -4751,6 +4758,8 @@ async fn signed_reset_keeps_device_attachment_bytes_and_hides_the_account_attach
         database.close_database().await.expect("setup: close after reset refused");
         drop(database);
         let database = open().await;
+        let seen = signed_out(&database);
+        if seen != (true, true) { diverged(&mut failures, format!("(signed out, empty vault) after reopen, before login: {seen:?}")); }
         for (label, id, expected, _) in &devices {
             let seen = observe(database.clone(), "DeviceNote", id.clone()).await;
             if seen != *expected { diverged(&mut failures, format!("{label} after reopen, before login: {seen:?}")); }
