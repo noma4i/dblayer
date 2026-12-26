@@ -15,6 +15,15 @@ const DOCUMENT: &str = "query Lookup($id: ID!) { note(id: $id) { id text } }";
 const PRIMARY: &str = "https://a.test/graphql";
 const OTHER_PORT: &str = "https://a.test:8443/graphql";
 const OTHER_HOST: &str = "https://b.test/graphql";
+const PRIMARY_EQUIVALENT: &str = "https://A.TEST:443/tenant/v2/graphql";
+
+// Accepts either wire spelling of host case and default port, keeps the route.
+fn wire_route(url: &str) -> String {
+    let Some((scheme, (authority, path))) = url.split_once("://").and_then(|(scheme, rest)| Some((scheme, rest.split_once('/')?))) else { return url.into() };
+    let (scheme, host) = (scheme.to_ascii_lowercase(), authority.to_ascii_lowercase());
+    let host = if scheme == "https" { host.strip_suffix(":443").unwrap_or(&host) } else { &host };
+    format!("{scheme}://{host}/{path}")
+}
 
 #[derive(Default)]
 struct Endpoint { requests: Mutex<Vec<HttpRequest>>, unexpected: AtomicUsize, held: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<String>)>>, scripted: Mutex<HashMap<String, VecDeque<RawOutcome>>>, applied: Mutex<Vec<String>> }
@@ -42,8 +51,9 @@ impl Transport for Endpoint {
             let text = tokio::time::timeout(Duration::from_secs(5), release).await.expect("response not released").expect("response gate dropped");
             return RawOutcome::response(200, json!({"data":{"note":{"id":"7","text":text}}}).to_string());
         }
-        let text = match request.url.as_str() {
+        let text = match wire_route(&request.url).as_str() {
             PRIMARY => "alpha",
+            "https://a.test/tenant/v2/graphql" => "delta",
             OTHER_PORT => "beta",
             OTHER_HOST => "gamma",
             "https://graphql.test/graphql" => "from server",
@@ -203,9 +213,7 @@ async fn disabling_message_protection_never_permits_cleartext_http() {
 async fn persisted_remote_rows_belong_to_the_graphql_origin() {
     within(async {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("notes.sqlite");
         let owner = OpenDatabase::new();
-        let http = Arc::new(Endpoint::default());
         let mut model = ModelSpec::new("Note", vec![
             FieldSpec::scalar("id", ScalarKind::Id),
             FieldSpec::scalar("text", ScalarKind::Str),
@@ -215,37 +223,52 @@ async fn persisted_remote_rows_belong_to_the_graphql_origin() {
             "name":"Lookup","returns":FieldSpec::raw("Lookup"),
             "lands":[{"model":"Note","root":"note"}]
         }]}).to_string();
-        for (url, seed, expected) in [
-            (PRIMARY, true, "alpha"),
-            (PRIMARY, false, "alpha"),
-            (OTHER_PORT, true, "beta"),
-            (OTHER_PORT, false, "beta"),
-            (PRIMARY, false, "alpha"),
-            (OTHER_HOST, true, "gamma"),
-            (OTHER_HOST, false, "gamma"),
-            (PRIMARY, false, "alpha"),
-            (OTHER_PORT, false, "beta"),
-        ] {
-            let config = Config { path: Some(path.to_str().unwrap().to_owned()) };
-            let ports = OpenPorts { endpoint: Some(url.into()), transport: Some(http.clone()), ..Default::default() };
-            let options = OpenOptions { operations: vec![OperationDefinition { name: "Lookup".into(), document: DOCUMENT.into() }] };
-            let db = owner.open(config, schema.clone(), options, ports, None).await.unwrap();
-            let epoch = db.session_epoch();
-            if seed {
-                let previous = db.read_row(epoch, "Note".into(), "7".into()).await.unwrap();
-                assert!(previous.is_none(), "foreign row at {url}: {previous:?}");
-                db.set_online(true).await.unwrap();
-                db.call(epoch, "Lookup".into(), r#"{"id":"7"}"#.into()).await.unwrap();
+        // Each visit: endpoint, row found on open, row written by a call.
+        let spellings = [
+            (PRIMARY_EQUIVALENT, None, Some("delta")),
+            (PRIMARY, Some("delta"), Some("alpha")),
+            (PRIMARY_EQUIVALENT, Some("alpha"), None),
+        ];
+        let origins = [
+            (PRIMARY, None, Some("alpha")),
+            (PRIMARY, Some("alpha"), None),
+            (OTHER_PORT, None, Some("beta")),
+            (OTHER_PORT, Some("beta"), None),
+            (PRIMARY, Some("alpha"), None),
+            (OTHER_HOST, None, Some("gamma")),
+            (OTHER_HOST, Some("gamma"), None),
+            (PRIMARY, Some("alpha"), None),
+            (OTHER_PORT, Some("beta"), None),
+            (PRIMARY_EQUIVALENT, Some("alpha"), None),
+        ];
+        let note = |text: &str| ("7".to_string(), vec![Cell::Text { value: text.into() }]);
+        for (file, visits) in [("spellings.sqlite", &spellings[..]), ("origins.sqlite", &origins[..])] {
+            let path = directory.path().join(file);
+            let http = Arc::new(Endpoint::default());
+            let mut routes = Vec::new();
+            for &(url, found, written) in visits {
+                let config = Config { path: Some(path.to_str().unwrap().to_owned()) };
+                let ports = OpenPorts { endpoint: Some(url.into()), transport: Some(http.clone()), ..Default::default() };
+                let options = OpenOptions { operations: vec![OperationDefinition { name: "Lookup".into(), document: DOCUMENT.into() }] };
+                let db = owner.open(config, schema.clone(), options, ports, None).await.unwrap();
+                let epoch = db.session_epoch();
+                let mut called = None;
+                if written.is_some() {
+                    let previous = db.read_row(epoch, "Note".into(), "7".into()).await.unwrap().map(|row| (row.id, row.cells));
+                    assert_eq!(previous, found.map(note), "{file}: row on open at {url}");
+                    db.set_online(true).await.unwrap();
+                    called = Some(db.call(epoch, "Lookup".into(), r#"{"id":"7"}"#.into()).await);
+                    routes.push(wire_route(url));
+                }
+                let row = db.read_row(epoch, "Note".into(), "7".into()).await.unwrap().map(|row| (row.id, row.cells));
+                db.close_database().await.unwrap();
+                let sent: Vec<_> = http.requests.lock().unwrap().iter().map(|request| wire_route(&request.url)).collect();
+                assert_eq!(sent, routes, "{file}: missing, misrouted or unexpected request by the visit to {url}");
+                assert!(matches!(called, None | Some(Ok(_))), "{file}: call at {url}: {called:?}");
+                assert_eq!(row, written.or(found).map(note), "{file}: persisted row at {url}");
             }
-            let row = db.read_row(epoch, "Note".into(), "7".into()).await.unwrap();
-            db.close_database().await.unwrap();
-            let row = row.unwrap_or_else(|| panic!("missing persisted row at {url}"));
-            assert_eq!(row.id, "7", "{url}");
-            assert_eq!(row.cells, [Cell::Text { value: expected.into() }], "{url}");
+            assert_eq!(http.unexpected.load(Ordering::SeqCst), 0, "{file}");
         }
-        let requests = http.requests.lock().unwrap();
-        assert_eq!(requests.iter().map(|r| r.url.as_str()).collect::<Vec<_>>(), [PRIMARY, OTHER_PORT, OTHER_HOST]);
-        assert_eq!(http.unexpected.load(Ordering::SeqCst), 0);
     }).await;
 }
 
