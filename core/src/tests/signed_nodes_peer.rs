@@ -187,6 +187,59 @@ impl SignedPeer {
     }
 }
 
+/// Loses every `CreateDraft` before the peer, which opens it without admitting it; everything else reaches the peer.
+/// `sends` counts every call on entry, `mutations` the lost creates. The first `held` creates report themselves and fail
+/// when the test lets them; later ones fail at once and signal `excess`. `active` counts the held calls not yet returned.
+/// Of the payloads only the first request identity is kept, for comparison. It holds a credential: never format it.
+pub(super) struct LostCreates { peer: Arc<SignedPeer>, held: usize, lost: tokio::sync::mpsc::Sender<oneshot::Sender<()>>, first: Mutex<Option<([Value; 3], bool)>>, pub sends: AtomicUsize, pub mutations: AtomicUsize, pub active: AtomicUsize, pub excess: Notify }
+
+impl LostCreates {
+    /// The receiver yields one signal per held call, in the order of their entry.
+    pub(super) fn new(peer: Arc<SignedPeer>, held: usize) -> (Arc<Self>, tokio::sync::mpsc::Receiver<oneshot::Sender<()>>) {
+        let (lost, entries) = tokio::sync::mpsc::channel(1);
+        (Arc::new(Self { peer, held, lost, first: Default::default(), sends: Default::default(), mutations: Default::default(), active: Default::default(), excess: Default::default() }), entries)
+    }
+
+    /// Whether every create so far carried the filled request id, sequence and credential of the first one.
+    pub(super) fn one_identity(&self) -> bool { self.first.lock().unwrap().as_ref().is_some_and(|(_, unchanged)| *unchanged) }
+
+    fn compare(&self, plain: &Value) {
+        let identity = [&plain["requestId"], &plain["sequence"], &plain["credential"]].map(Value::clone);
+        let text = |value: &Value| value.as_str().is_some_and(|text| !text.is_empty());
+        let filled = text(&identity[0]) && identity[1].as_u64().is_some() && text(&identity[2]);
+        let mut first = self.first.lock().unwrap();
+        match first.as_mut() {
+            Some((original, unchanged)) => *unchanged &= *original == identity,
+            None => *first = Some((identity, filled)),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl Transport for LostCreates {
+    fn app_headers(&self) -> HashMap<String, String> { self.peer.app_headers() }
+    fn rotate_connections(&self) {}
+    async fn send(&self, request: HttpRequest) -> RawOutcome {
+        self.sends.fetch_add(1, Ordering::SeqCst);
+        let plain = self.peer.peer.lock().unwrap().open(&request.body);
+        if plain["body"]["operationName"] != "CreateDraft" { return self.peer.send(request).await; }
+        self.compare(&plain);
+        let call = self.mutations.fetch_add(1, Ordering::SeqCst) + 1;
+        if call > self.held {
+            self.excess.notify_one();
+        } else {
+            self.active.fetch_add(1, Ordering::SeqCst);
+            let (proceed, proceeded) = oneshot::channel();
+            let _ = self.lost.send(proceed).await;
+            let _ = tokio::time::timeout(Duration::from_secs(2), proceeded).await;
+            self.active.fetch_sub(1, Ordering::SeqCst);
+        }
+        RawOutcome::Failed { failure: RawFailure::deadline() }
+    }
+    async fn open_cable(&self, url: String, headers: HashMap<String, String>, timeout: u64, events: Arc<dyn CableEvents>) -> CableOutcome { self.peer.open_cable(url, headers, timeout, events).await }
+    async fn put(&self, target: PutTarget, file: PutFile, identity: TransferIdentity, progress: Arc<ByteProgress>) -> RawOutcome { self.peer.put(target, file, identity, progress).await }
+}
+
 /// The second field counts `set` and `clear` calls, also those that leave the store as it was.
 #[derive(Default)]
 pub(super) struct Vault(Mutex<Option<String>>, pub AtomicUsize);
