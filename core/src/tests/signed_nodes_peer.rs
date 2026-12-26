@@ -1,11 +1,12 @@
 //! Sealed transport of a signed `nodes` read. It records each answered document without key material.
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::Duration;
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, Notify};
 
 use super::numbered_peer::{seal, Peer};
 use crate::ffi::{ByteProgress, CableEvents, CableOutcome, CredentialStore, DbError, HttpRequest, PutFile, PutTarget, RawFailure, RawOutcome, Transport};
@@ -19,15 +20,15 @@ pub(super) struct Exchange { pub line: String, pub signed: bool, pub operation: 
 /// Signals of one held reply: the admission to report and the release to await.
 type Hold = (oneshot::Sender<()>, oneshot::Receiver<()>);
 
-pub(super) struct SignedPeer { pub peer: Mutex<Peer>, pub generation: AtomicI64, pub exchanges: Mutex<Vec<Exchange>>, pub faults: Mutex<Vec<Value>>, credential: Mutex<Value>, pub retired: Mutex<Vec<(Value, Contract<String>)>>, issued: Mutex<HashMap<String, Value>>, held: Mutex<Option<Hold>>, pub handoffs: Mutex<Vec<&'static str>>, pub answers: Mutex<Vec<Value>>, pub attempts: AtomicUsize }
+pub(super) struct SignedPeer { pub peer: Mutex<Peer>, pub generation: AtomicI64, pub exchanges: Mutex<Vec<Exchange>>, pub faults: Mutex<Vec<Value>>, credential: Mutex<Value>, pub retired: Mutex<Vec<(Value, Contract<String>)>>, issued: Mutex<HashMap<String, Value>>, held: Mutex<Option<Hold>>, pub handoffs: Mutex<Vec<&'static str>>, pub answers: Mutex<Vec<Value>>, pub attempts: AtomicUsize, pub attempted: Notify }
 
 impl SignedPeer {
     pub(super) fn new(peer: Peer) -> Self {
-        Self { peer: Mutex::new(peer), generation: AtomicI64::new(1), exchanges: Default::default(), faults: Default::default(), credential: Default::default(), retired: Default::default(), issued: Default::default(), held: Default::default(), handoffs: Default::default(), answers: Default::default(), attempts: Default::default() }
+        Self { peer: Mutex::new(peer), generation: AtomicI64::new(1), exchanges: Default::default(), faults: Default::default(), credential: Default::default(), retired: Default::default(), issued: Default::default(), held: Default::default(), handoffs: Default::default(), answers: Default::default(), attempts: Default::default(), attempted: Default::default() }
     }
 
     /// Counts a call at a public transport entry, before anything reads it. No payload is kept.
-    fn attempt(&self) { self.attempts.fetch_add(1, Ordering::SeqCst); }
+    fn attempt(&self) { self.attempts.fetch_add(1, Ordering::SeqCst); self.attempted.notify_one(); }
 
     /// Holds the reply of the next admitted `nodes` exchange. The first signal follows its admission; the reply leaves on the second.
     pub(super) fn hold_next_reply(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
@@ -187,10 +188,17 @@ impl CredentialStore for Vault {
 }
 
 /// A vault whose reads fail until `unlock`. The receiver of `unlock` fires at the first read the vault then answers.
-pub(super) struct LockedPort { vault: Arc<Vault>, open: AtomicBool, pub failed: AtomicUsize, answered: Mutex<Option<oneshot::Sender<()>>> }
+pub(super) struct LockedPort { vault: Arc<Vault>, open: AtomicBool, pub failed: AtomicUsize, answered: Mutex<Option<oneshot::Sender<()>>>, held: Mutex<Option<(oneshot::Sender<()>, mpsc::Receiver<bool>)>>, pub reads: AtomicUsize, pub expired: AtomicBool }
 
 impl LockedPort {
-    pub(super) fn new(vault: Arc<Vault>) -> Self { Self { vault, open: Default::default(), failed: Default::default(), answered: Default::default() } }
+    pub(super) fn new(vault: Arc<Vault>) -> Self { Self { vault, open: Default::default(), failed: Default::default(), answered: Default::default(), held: Default::default(), reads: Default::default(), expired: Default::default() } }
+
+    /// Holds the next read of the locked store. The receiver fires at its entry. `true` on the sender answers it from the vault and unlocks the store; `false` or a drop fails it. `expired` records a wait nothing ended.
+    pub(super) fn hold_next_read(&self) -> (oneshot::Receiver<()>, mpsc::Sender<bool>) {
+        let ((entered, entry), (release, released)) = (oneshot::channel(), mpsc::channel());
+        *self.held.lock().unwrap() = Some((entered, released));
+        (entry, release)
+    }
 
     pub(super) fn unlock(&self) -> oneshot::Receiver<()> {
         let (answered, answer) = oneshot::channel();
@@ -202,7 +210,18 @@ impl LockedPort {
 
 impl CredentialStore for LockedPort {
     fn get(&self) -> Result<Option<String>, DbError> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
         if !self.open.load(Ordering::SeqCst) {
+            let held = self.held.lock().unwrap().take();
+            if let Some((entered, released)) = held {
+                let _ = entered.send(());
+                let verdict = released.recv_timeout(Duration::from_secs(5));
+                if verdict == Err(mpsc::RecvTimeoutError::Timeout) { self.expired.store(true, Ordering::SeqCst); }
+                if verdict == Ok(true) {
+                    self.open.store(true, Ordering::SeqCst);
+                    return self.vault.get();
+                }
+            }
             self.failed.fetch_add(1, Ordering::SeqCst);
             return Err(DbError::Storage { detail: "the store is unavailable".into() });
         }
