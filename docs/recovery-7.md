@@ -90,6 +90,27 @@ Both attempts use the same request ID, sequence, credential, variables and respo
 Each transmission uses a fresh envelope. The application keeps the original receipt.
 Only an authorized change of sequence starts a new numbered pair for that operation.
 
+### Discard after a lost reply
+
+**The development build can lose track of an executed create.** In a host check, the test peer executed the full document after the queue reported `Failed`.
+The database closed before receiving the reply. After an offline reopen, `discard` succeeded and emptied the queue.
+The same loss occurred after the first execution without exhausting retries.
+In both checks the test peer executed the create once. Do not submit a replacement based on that empty queue.
+
+The 7.0 design distinguishes 2 cases after restart.
+
+| Evidence | Required result |
+| --- | --- |
+| The create never left the device and withdrawal wins before dispatch | Discard the queued change without sending it. |
+| The server could have executed the unresolved create | Return `InFlight`. Keep the local change, queue entry and original request together for reconciliation. |
+
+A failed wait ends that wait. It cannot prove that the server rejected the write.
+Keep the original database and credentials available for recovery.
+
+The diagnostic exposed another risk. The transport received a further hash attempt after 40 lost attempts without a recovery command.
+The 7.0 design requires the disputed request to stop at that limit. Reopening grants no extra attempts.
+Explicit recovery resumes the same request with a new bounded allowance.
+
 ## Continue an upload
 
 Attach a readable file to the intended action. A deferred source waits without reading bytes. After restart, supply a missing source when requested. Media preparation belongs to MediaLayer. DBLayer checks the prepared output and streams it in chunks.
