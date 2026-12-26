@@ -84,6 +84,12 @@ These upgrade checks remain open. Do not erase the original credential or create
 In a host check, opening a copy from 6.60.0 changed the database and its journal files.
 One pending create remained visible. Its queue count alone cannot prove that the original request survived.
 
+### Reset and restored copies
+
+The current development build can report reset completion after the credential store fails to clear a secret. A successful reset alone does not prove deletion. The existing credential interface exposes only read, write and clear. It does not report a durable retirement record outside the database.
+
+The 7.0 design requires a retired login to stay inactive after recovery. Verification remains open for a database copy saved before reset while secret deletion is pending. A matching sequence cannot establish that the login is still authorized.
+
 ## Separate acceptance from confirmation
 
 Use a queued action for work that must survive process loss. The database commits typed arguments, dependencies and optimistic edits together. Save the action identity. A visible row alone cannot prove success. Read the receipt for that action. The current row can include later edits.
