@@ -28,6 +28,16 @@ We copied the closed database after each of these 2 checks. The first copy conta
 The copy after the schema change contained the new column and 0 rows.
 This separate diagnostic used 1 process and a development database. It did not test a released installation.
 
+In a Rust host check, a writer built from the 6.55.0 release sources created a synthetic local row.
+Its model declared no scope. The writer checked the row after reopening.
+We copied the closed database with its SQLite sidecar files for each trial.
+The development reader used device scope without a login in both trials.
+With unchanged fields, the query returned 1 row. A separate SQL comparison matched the original ID, revision and text.
+With 1 added nullable field, the database opened successfully but the query returned 0 rows.
+The new column existed and the table was empty. All 3 inspection copies passed SQLite integrity checks.
+An integrity check alone cannot establish that an upgrade preserved application data.
+This check did not establish device ownership or exercise a shipped app, Swift or Kotlin.
+
 In a separate Rust host check, we built the writer from release 6.62.0 sources.
 Its local model declared no scope. The writer verified the synthetic row ID, text and revision after reopening.
 The development reader opened 2 separate copies with device scope and no login.
