@@ -4,6 +4,12 @@ Use this 7.0 design alongside [database and observation lifetimes](design-7.md).
 
 **Upgrade checks remain open.** Keep the original installation intact. The [acceptance checkpoint](../PLAN-7.md#acceptance-checkpoint) records a local row loss during an additive schema change. Opening a file successfully does not prove that its data survived.
 
+### Local ownership changes
+
+Do not switch a populated model from `:device` to `:account` by editing its declaration. The current login cannot identify who owns earlier rows. Adding an optional field in the same update does not resolve ownership.
+
+The 7.0 design requires an explicit mapping before conversion. Without one, opening the changed declaration must return `Config(InvalidFormat)` and leave the original database intact. The development build still accepts this change. In a disposable database, the original row was missing after opening the changed declaration with an added field and then reopening the original declaration.
+
 ## Opening an existing file
 
 When migrating from 6.x, remove matches on `RecreateReason.UnreadableFile` and handle a storage failure at open. Regenerate both clients from the same revision.
