@@ -10,7 +10,15 @@ Do not switch a populated model from `:device` to `:account` by editing its decl
 
 The 7.0 design requires an explicit mapping before conversion. Without one, opening the changed declaration must return `Config(InvalidFormat)` and leave the original database intact. The development build still accepts this change. In a disposable database, the original row was missing after opening the changed declaration with an added field and then reopening the original declaration.
 
-With the same fields, a diagnostic read under the account declaration returned the device row without a login. With the added field, that read returned no row before the target closed. Keep both changes out of deployed schemas. An empty result cannot establish that access was refused.
+The original diagnostic exposed the device row under the account declaration without a login. Direct reads without session ports now return `NoSession`. The conversion risk remains. We compared closed database copies before and after each change. The original table retained its row with identical fields. Adding a field left the table empty before reopening the original declaration.
+
+### Restoring a signed database
+
+Keep the original credential store attached. A saved account reference alone grants no access. Opening without session ports blocks direct account and subject reads. In the offline account check, reopening with the original ports restored the same active identity, row and revision.
+
+A configured store that returns no entry takes a different path. The 6.x rule clears local account data. The 7.0 design requires restricted reads to return `NoSession` while device rows stay readable. Recovery must preserve the original session, rows and pending work.
+
+**The empty-store case remains unsafe in this build.** In a disposable database the device read failed. Restoring the original store left the session inactive and the original credential missing. Do not test this transition on an installed database.
 
 ## Opening an existing file
 
