@@ -2006,6 +2006,82 @@ async fn signed_account_reset_hides_the_local_account_row_from_the_successor_and
     }).await;
 }
 
+/// V842: `peek_row` of a populated device model gives the same row before and after a completed signed reset, with the
+/// ports still installed and no new login. A device miss succeeds; an account peek of an unused key gives `NoSession`.
+/// Not covered: a populated account row, subject models, missing ports, reopen, the Swift and Kotlin wrappers.
+#[tokio::test(flavor = "multi_thread")]
+async fn signed_reset_without_a_new_login_keeps_the_device_peek_and_refuses_an_account_peek_miss() {
+    let (peer, server_key, pin) = Peer::new();
+    within(async {
+        let models: Vec<_> = [("DeviceNote", "device"), ("AccountNote", "account")].into_iter().map(|(name, scope)| {
+            let mut model = ModelSpec::new(name, vec![FieldSpec::scalar("id", ScalarKind::Id), FieldSpec::scalar("text", ScalarKind::Str)]);
+            model.storage = Storage::Local;
+            let mut declared = serde_json::to_value(model).unwrap();
+            declared["partition"] = scope.into();
+            declared
+        }).collect();
+        let schema = json!({ "models": models }).to_string();
+        let directory = tempfile::tempdir().unwrap();
+        let config = Config { path: Some(directory.path().join("peek.sqlite").to_str().unwrap().to_owned()) };
+        let http = Arc::new(SignedPeer::new(peer));
+        let ports = signed_ports(http.clone(), server_key, pin, Arc::new(Vault::default()));
+        let database = OpenDatabase::new().open_with_clock(config, schema, ports, TestClock::new(1_000), OpenOptions::default(), None).await.expect("setup: signed open refused");
+        database.set_online(true).await.expect("setup: online switch refused");
+        database.session_call("signIn".into(), json!({"value":"account"}).to_string()).await.expect("setup: login refused");
+        let epoch = database.session_epoch();
+        let mut ids = Vec::new();
+        for text in ["device held", "device other"] {
+            let written = database.create(epoch, "DeviceNote".into(), json!({"text":text}).to_string(), "{}".into()).await.expect("setup: device row refused");
+            ids.push(written.optimistic_value.expect("setup: local create returned no row").id);
+        }
+        let [held, other]: [String; 2] = ids.try_into().unwrap();
+        assert_ne!(held, other, "setup: the two device keys are not distinct");
+        let stored = |row: Option<WireRow>| row.map(|row| (row.id, row.revision, row.cells));
+        let mut before = Vec::new();
+        for (id, text) in [(&held, "device held"), (&other, "device other")] {
+            let row = stored(database.read_row(epoch, "DeviceNote".into(), id.clone()).await.expect("setup: device read refused"));
+            assert!(matches!(&row, Some((found, _, cells)) if found == id && *cells == [Cell::Text { value: text.into() }]), "setup: the stored device row is {row:?}");
+            before.push(row);
+        }
+
+        let mut failures = Vec::new();
+        match database.peek_row(epoch, "DeviceNote".into(), held.clone()).await.map(stored) {
+            Ok(seen) if seen == before[0] => {}
+            seen => failures.push(format!("device peek, signed in: expected {:?}, got {seen:?}", before[0])),
+        }
+        match database.peek_row(epoch, "AccountNote".into(), "absent".into()).await {
+            Ok(None) => {}
+            seen => failures.push(format!("account peek miss, signed in: expected a successful miss, got {:?}", seen.map(stored))),
+        }
+        let status = database.session_status().expect("setup: status refused");
+        assert!(status.phase == SessionStanding::Active && status.identity.is_some(), "setup: no verified access before the reset");
+        database.session_reset().await.expect("setup: reset refused");
+        let out = matches!(database.session_status(), Ok(status) if status.phase != SessionStanding::Active && status.identity.is_none());
+        assert!(out, "setup: the reset did not leave the database signed out");
+        let later = database.session_epoch();
+        assert_ne!(later, epoch, "setup: the reset did not change the epoch");
+
+        match database.peek_row(later, "DeviceNote".into(), held).await.map(stored) {
+            Ok(seen) if seen == before[0] => {}
+            seen => failures.push(format!("device peek, after reset: expected {:?}, got {seen:?}", before[0])),
+        }
+        match database.peek_row(later, "AccountNote".into(), "absent".into()).await {
+            Err(DbError::NoSession { .. }) => {}
+            seen => failures.push(format!("account peek miss, after reset: expected NoSession, got {:?}", seen.map(stored))),
+        }
+        match database.peek_row(later, "DeviceNote".into(), other).await.map(stored) {
+            Ok(seen) if seen == before[1] => {}
+            seen => failures.push(format!("second device peek, after the refusal: expected {:?}, got {seen:?}", before[1])),
+        }
+        match database.peek_row(later, "DeviceNote".into(), "absent".into()).await {
+            Ok(None) => {}
+            seen => failures.push(format!("device peek miss, after the refusal: expected a successful miss, got {:?}", seen.map(stored))),
+        }
+        if let Err(error) = database.close_database().await { failures.push(format!("close: {error:?}")); }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }).await;
+}
+
 /// V812: on the handle that completed an explicit reset, with the signed ports installed and no new login, a
 /// device-local create at the current epoch is accepted and a new device list shows exactly its row, there and after a
 /// reopen of the file. An account-scoped create asked with the current epoch gives `NoSession`. No login appears.
