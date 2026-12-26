@@ -899,3 +899,87 @@ async fn unavailable_store_without_a_retry(operation: &'static str) -> (&'static
         (operation, decision, at_answer, effects(), rereads, retained, closed)
     }).await
 }
+
+type HeldRun = (&'static str, [(usize, usize); 3], (bool, String, &'static str, usize, bool, (i64, usize, usize), &'static str));
+
+/// `signIn`, or `register`, a Sessionless command of the same pending slot, over a saved login while one retry read of its key is held.
+async fn call_during_a_held_retry(operation: &'static str, restored: bool) -> HeldRun {
+    let keys = Peer::new();
+    let (server_key, pin) = (keys.1.clone(), keys.2.clone());
+    within(async {
+        let vault = Arc::new(Vault::default());
+        let (http, database, clock, directory) = signed_database_with(keys, vault.clone()).await;
+        let original = database.session_status().expect("setup: status refused");
+        database.close_database().await.expect("setup: signed close refused");
+        drop(database);
+        assert!(original.phase == SessionStanding::Active && original.identity.is_some(), "setup: the first login is not active");
+        // Compared only, never formatted.
+        let secret = vault.get().expect("setup: credential store refused");
+        assert!(secret.is_some(), "setup: no saved key after the first close");
+        let (attempts, writes) = (http.attempts.load(Ordering::SeqCst), vault.1.load(Ordering::SeqCst));
+        let effects = || (http.attempts.load(Ordering::SeqCst) - attempts, vault.1.load(Ordering::SeqCst) - writes);
+        let port = Arc::new(LockedPort::new(vault.clone()));
+        let mut ports = signed_ports(http.clone(), server_key, pin, port.clone());
+        let declared = EncryptedSessionOperation { path: "/register".into(), class: EncryptedOperationClass::Sessionless };
+        ports.encrypted.as_mut().expect("setup: no encrypted config").endpoints.session_operations.insert("register".into(), declared);
+        let config = Config { path: Some(directory.path().join("signed.sqlite").to_str().unwrap().to_owned()) };
+        let reopened = OpenDatabase::new().open_with_clock(config, schema(), ports, clock, operations(), None).await.expect("setup: reopen over a failing store refused");
+        reopened.set_online(true).await.expect("setup: online switch refused over a failing store");
+        assert!(port.failed.load(Ordering::SeqCst) > 0, "setup: the port failed no read at open");
+
+        let sink = reopened.online_sink().expect("setup: signal sink refused");
+        let token = sink.register_foreground();
+        sink.enter_background(token);
+        let (mut entry, release) = port.hold_next_read();
+        assert!(entry.try_recv().is_err(), "setup: the store was read before the foreground");
+        sink.enter_foreground(token);
+        entry.await.expect("setup: retry read signal lost");
+        let reads = port.reads.load(Ordering::SeqCst);
+
+        // Places are taken in this order, so the barrier enters its owner only after the call did. Its answer proves admission, nothing about publication.
+        let (caller, witness) = (reopened.in_order(), reopened.in_order());
+        let mut call = std::pin::pin!(caller.session_call(operation.into(), json!({"value":"account"}).to_string()));
+        let mut barrier = std::pin::pin!(witness.session_call("unregistered".into(), "{}".into()));
+        let mut early = None;
+        // A started exchange can queue the barrier, so its transport entry is a witness of its own. The first login may have left a stored permit.
+        let marker = async {
+            loop {
+                tokio::select! {
+                    biased;
+                    answer = &mut call, if early.is_none() => early = Some(answer),
+                    _ = http.attempted.notified() => if effects().0 > 0 { break "transport" },
+                    answer = &mut barrier => break if matches!(answer, Err(DbError::Invalid { .. })) { "barrier" } else { "another barrier answer" },
+                }
+            }
+        };
+        let admitted = tokio::time::timeout(Duration::from_secs(2), marker).await.unwrap_or("barrier unanswered");
+        let (answered_early, held) = (early.is_some(), effects());
+        release.send(restored).expect("setup: the held read is gone");
+        // A safety bound: a correct answer needs no later signal. The accepted body and the error detail are dropped unread.
+        let answer = match early {
+            Some(answer) => Some(answer),
+            None => tokio::time::timeout(Duration::from_secs(2), &mut call).await.ok(),
+        };
+        let decision = match answer {
+            None => "unanswered".to_owned(),
+            Some(Ok(_)) => "accepted".to_owned(),
+            Some(Err(DbError::Storage { .. })) => "storage".to_owned(),
+            Some(Err(DbError::Session { code, .. })) => format!("{code:?}"),
+            Some(Err(_)) => "another error".to_owned(),
+        };
+        let at_answer = effects();
+        let status = reopened.session_status().expect("outcome: status refused after the answer");
+        let account = match (status.phase == SessionStanding::Active, status.identity) {
+            (true, identity) if identity == original.identity => "original account",
+            (false, None) => "withheld",
+            _ => "another account state",
+        };
+        let closing = tokio::time::timeout(Duration::from_secs(2), reopened.close_database()).await;
+        let closed = closing.map_or("unanswered", |result| if result.is_ok() { "closed" } else { "refused" });
+        assert!(!port.expired.load(Ordering::SeqCst), "setup: the held read left before its release");
+        let rereads = port.reads.load(Ordering::SeqCst) - reads;
+        let retained = matches!(vault.get(), Ok(current) if current == secret);
+        let progress = (http.peer.lock().unwrap().contract.last(), http.retired.lock().unwrap().len(), http.faults.lock().unwrap().len());
+        (admitted, [held, at_answer, effects()], (answered_early, decision, account, rereads, retained, progress, closed))
+    }).await
+}
