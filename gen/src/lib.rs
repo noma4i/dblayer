@@ -209,6 +209,7 @@ fn parse_tree(sources: &[&str]) -> Result<parser::Parsed, Vec<(usize, ParseError
     let mut scalar_nodes = Vec::new();
     let mut change_nodes = Vec::new();
     let mut upload_nodes = Vec::new();
+    let mut source_calls = Vec::new();
     let mut errors = Vec::new();
     for (file, source) in sources.iter().enumerate() {
         match lexer::lex(source).and_then(|tokens| parser::parse(&tokens, file)) {
@@ -218,14 +219,18 @@ fn parse_tree(sources: &[&str]) -> Result<parser::Parsed, Vec<(usize, ParseError
                 scalar_nodes.extend(parsed.scalars);
                 change_nodes.extend(parsed.changes);
                 upload_nodes.extend(parsed.uploads);
+                source_calls.extend(parsed.sources);
             }
             Err(error) => errors.push((file, error)),
         }
     }
+    if let Err(found) = decl::check_sources(&source_calls) {
+        errors.extend(found);
+    }
     if !errors.is_empty() {
         return Err(errors);
     }
-    Ok(parser::Parsed { models: nodes, changes: change_nodes, operations: operation_nodes, scalars: scalar_nodes, uploads: upload_nodes })
+    Ok(parser::Parsed { models: nodes, changes: change_nodes, operations: operation_nodes, scalars: scalar_nodes, uploads: upload_nodes, sources: source_calls })
 }
 
 fn build_declarations(declared_models: &[decl::ModelDecl], calls: &[decl::CallDecl]) -> Result<Declarations, Vec<(usize, ParseError)>> {

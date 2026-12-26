@@ -88,6 +88,8 @@ pub struct Parsed {
     pub operations: Vec<OperationNode>,
     pub scalars: Vec<ScalarNode>,
     pub uploads: Vec<UploadsNode>,
+    /// `source` lines with their file index.
+    pub sources: Vec<(usize, Call)>,
 }
 
 struct Reader<'a> {
@@ -162,7 +164,7 @@ fn describe(kind: &Kind) -> String {
 
 pub fn parse(tokens: &[Token], file: usize) -> Result<Parsed, ParseError> {
     let mut reader = Reader { tokens, index: 0 };
-    let mut parsed = Parsed { models: Vec::new(), changes: Vec::new(), operations: Vec::new(), scalars: Vec::new(), uploads: Vec::new() };
+    let mut parsed = Parsed { models: Vec::new(), changes: Vec::new(), operations: Vec::new(), scalars: Vec::new(), uploads: Vec::new(), sources: Vec::new() };
     loop {
         reader.skip_newlines();
         if reader.peek().is_none() {
@@ -177,6 +179,8 @@ pub fn parse(tokens: &[Token], file: usize) -> Result<Parsed, ParseError> {
             parsed.changes.push(ChangesNode { file, call });
         } else if call.word == "uploads" {
             parsed.uploads.push(uploads_from(call, file)?);
+        } else if call.word == "source" {
+            parsed.sources.push((file, call));
         } else {
             parsed.models.push(model_from(call, file)?);
         }
@@ -224,7 +228,7 @@ fn operation_from(call: Call, file: usize) -> Result<OperationNode, ParseError> 
 fn model_from(call: Call, file: usize) -> Result<ModelNode, ParseError> {
     let at = |message: String| ParseError::new(call.line, call.column, message);
     if call.word != "model" {
-        return Err(at(format!("expected `model`, `operation`, `scalar`, `changes` or `uploads`, found `{}`", call.word)));
+        return Err(at(format!("expected `model`, `operation`, `scalar`, `changes`, `uploads` or `source`, found `{}`", call.word)));
     }
     let name = match call.args.as_slice() {
         [Node { item: Value::Const(name), .. }] => name.clone(),

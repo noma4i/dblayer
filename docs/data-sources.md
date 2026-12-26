@@ -2,8 +2,10 @@
 
 This guide describes the 7.0 design. The declarations below target 7.0. For the released 6.x syntax, see [Describing models](models.md).
 
-**Compiler status.** The development compiler rejects the top-level `source` declaration, the model option `source:` and `storage: :replica`.
-The named-source examples below cannot compile yet. Removing the source also removes the information needed to distinguish public and private data.
+**Compiler status.** The generator accepts unused declarations such as `source :catalog, adapter: :rest, auth: :none`.
+Put the name before both options. Choose `:graphql` or `:rest` and `:none` or `:bearer`. Each name must be unique across all input files.
+The declaration alone selects no endpoint or credentials. The compiler still rejects model option `source:` and `storage: :replica`.
+Examples that bind a model cannot compile yet. Removing the binding loses the distinction between public and private data.
 
 The 7.0 design checks every declaration, including unused sources. An unused GraphQL declaration beside a local model needs no schema or query.
 Binding a model or operation to GraphQL requires the pinned schema for that source.
@@ -70,7 +72,7 @@ end
 
 In the 7.0 design, a memory model without a source defaults to the device partition.
 A valid unused GraphQL declaration with bearer authentication needs no schema or query in this case.
-It leaves the published models and operations unchanged. The development compiler still rejects the declaration.
+It leaves the published models and operations unchanged.
 The development compiler accepts the declaration without a partition but rejects an explicit `partition: :device`.
 Omitting the option lets the declaration compile. That check alone does not establish which rows a reader can access.
 

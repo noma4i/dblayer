@@ -2,6 +2,8 @@
 
 **7.0 has not passed candidate acceptance.** See the [checkpoint and remaining checks](PLAN-7.md#acceptance-checkpoint) before using this branch. Keep installed databases on the released version.
 
+The generator validates [unused source declarations](docs/data-sources.md). Binding a model to a named source remains unsupported.
+
 At open, the development reader requires a JSON object for each compiled model and checks explicit [local partition values](docs/data-sources.md). Without session ports it withholds the saved identity and refuses direct reads and creates on account and subject models. Read checks include [local attachment metadata and URLs](docs/recovery-7.md#restoring-a-signed-database). Keep scoped models out of deployed schemas until account isolation and upgrade checks pass.
 
 For numbered GraphQL writes, [document fallback](docs/recovery-7.md#document-fallback) keeps the original request identity.

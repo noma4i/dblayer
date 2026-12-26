@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- Validate unused GraphQL and REST source declarations across files.
+
 ### Fixed
 
 - Refuse direct writes to restricted local models without session verification ports.

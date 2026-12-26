@@ -401,6 +401,42 @@ fn changes(cx: &mut Cx, call: &Call) -> Option<ChangesDecl> {
     Some(ChangesDecl { pos: line.pos, subscription: name?, from: from?, area: area?, kind: kind?, id: id? })
 }
 
+/// Every `source` line of the unit is checked, used or not. No declaration refers to a source yet,
+/// so a source adds nothing to the lowered models and operations.
+pub(crate) fn check_sources(sources: &[(usize, Call)]) -> Result<(), Vec<Found>> {
+    let mut errors = Vec::new();
+    let mut names = std::collections::HashSet::new();
+    for (file, call) in sources {
+        let mut cx = Cx { file: *file, errors: &mut errors, schema: None, memory: false };
+        let mut line = Line::of(call);
+        no_block(&mut cx, call);
+        if let Some((arg, extra)) = line.args.split_first() {
+            if line.options.first().is_some_and(|pair| (pair.line, pair.column) < (arg.line, arg.column)) {
+                cx.fail(at(arg), "the source name comes before its options");
+            }
+            if let Some(name) = symbol(&mut cx, arg, "the source name") {
+                if !names.insert(name.clone()) {
+                    cx.fail(at(arg), format!("source `{name}` is declared twice"));
+                }
+            }
+            for other in extra {
+                cx.fail(at(other), "`source` takes one name");
+            }
+        } else {
+            cx.fail(line.pos, "`source` needs a name like `source :catalog`");
+        }
+        for (key, supported) in [("adapter", ["graphql", "rest"]), ("auth", ["none", "bearer"])] {
+            let found = line.opt(&mut cx, key);
+            let Some(pair) = require(&mut cx, &line, key, found) else { continue };
+            if !matches!(&pair.value.item, Value::Symbol(value) if supported.contains(&value.as_str())) {
+                cx.fail(at(&pair.value), format!("`{key}` must be `:{}` or `:{}`", supported[0], supported[1]));
+            }
+        }
+        line.finish(&mut cx);
+    }
+    if errors.is_empty() { Ok(()) } else { Err(errors) }
+}
+
 pub(crate) fn lower_calls(nodes: &[OperationNode], errors: &mut Vec<Found>) -> Vec<CallDecl> {
     let mut found = Vec::new();
     for node in nodes {
