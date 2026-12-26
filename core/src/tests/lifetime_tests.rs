@@ -1,5 +1,6 @@
 use super::reactive_end_tests::{after_wakes, open_notes, poll_with, Wakes};
-use crate::ffi::{Config, DbError, OnlineSink, OpenDatabase, OpenOptions, OpenPorts, PlatformObserver};
+use crate::ffi::{CloudApplication, CloudBackend, CloudConfig, CloudOutbound, CloudPort, CloudSendResult, CloudSignals, CloudWireScope};
+use crate::ffi::{Config, Database, DbError, OnlineSink, OpenDatabase, OpenOptions, OpenPorts, PlatformObserver};
 use crate::test_wait::within;
 use std::{io::Read, path::Path, process::Stdio, task::Waker, time::Duration};
 use std::sync::{atomic::{AtomicBool, AtomicUsize, Ordering}, mpsc, Arc, Mutex};
@@ -129,6 +130,135 @@ async fn abandon_a_started_open(directory: &Path) {
     drop(owner);
     assert!(!expired, "inconclusive: the start gate expired before the test released it");
     assert_eq!(stops, 1, "stop entries of the started observer of an abandoned open");
+}
+
+/// Holds the account observation that an open waits for before it installs the platform observer.
+struct HeldCloud {
+    entered: Mutex<Option<oneshot::Sender<()>>>,
+    release: Mutex<Option<oneshot::Receiver<()>>>,
+    expired: Arc<AtomicBool>,
+    entries: Arc<ObserverEntries>,
+}
+
+#[async_trait::async_trait]
+impl CloudPort for HeldCloud {
+    async fn observe(&self, _signals: Arc<CloudSignals>) {
+        self.entered.lock().unwrap().take().expect("the cloud observation started twice").send(()).unwrap();
+        let release = self.release.lock().unwrap().take().expect("the cloud observation has one gate");
+        // The test releases the gate or drops its sender. The library may instead cancel this future, so only the bound marks a gate nobody opened.
+        if tokio::time::timeout(Duration::from_secs(5), release).await.is_err() {
+            self.expired.store(true, Ordering::SeqCst);
+        }
+        // The final return point: nothing of this callback runs after it.
+        self.entries.returned.store(true, Ordering::SeqCst);
+    }
+    async fn unobserve(&self) {}
+    async fn start(&self, _scope: CloudWireScope, _progress: Option<Vec<u8>>, _signals: Arc<CloudSignals>) -> Result<(), DbError> { Ok(()) }
+    async fn stop(&self, _generation: u64) {}
+    async fn send(&self, _scope: CloudWireScope, _records: Vec<CloudOutbound>) -> Result<Vec<CloudSendResult>, DbError> { Ok(Vec::new()) }
+}
+
+#[derive(Default)]
+struct ObserverEntries { starts: AtomicUsize, stops: AtomicUsize, returned: AtomicBool, start_saw_return: AtomicBool }
+
+impl ObserverEntries {
+    fn counts(&self) -> (usize, usize) { (self.starts.load(Ordering::SeqCst), self.stops.load(Ordering::SeqCst)) }
+}
+
+/// Counts its entries and reports when the library lets it go: no later entry can happen after that.
+struct CountedObserver { entries: Arc<ObserverEntries>, gone: Mutex<Option<oneshot::Sender<()>>> }
+
+impl PlatformObserver for CountedObserver {
+    fn start(&self, _sink: Arc<OnlineSink>) {
+        self.entries.start_saw_return.store(self.entries.returned.load(Ordering::SeqCst), Ordering::SeqCst);
+        self.entries.starts.fetch_add(1, Ordering::SeqCst);
+    }
+    fn stop(&self) { self.entries.stops.fetch_add(1, Ordering::SeqCst); }
+}
+
+impl Drop for CountedObserver {
+    fn drop(&mut self) {
+        if let Some(gone) = self.gone.lock().unwrap().take() {
+            let _ = gone.send(());
+        }
+    }
+}
+
+struct HeldOpen {
+    attempt: tokio::task::JoinHandle<Result<Arc<Database>, DbError>>,
+    release: oneshot::Sender<()>,
+    expired: Arc<AtomicBool>,
+    entries: Arc<ObserverEntries>,
+    gone: oneshot::Receiver<()>,
+}
+
+/// Opens through `owner` and returns once the open is held in the cloud observation.
+async fn open_held_before_the_observer(owner: &Arc<OpenDatabase>, path: String) -> HeldOpen {
+    let (entered, observing) = oneshot::channel();
+    let (release, gate) = oneshot::channel();
+    let expired = Arc::new(AtomicBool::new(false));
+    let entries = Arc::new(ObserverEntries::default());
+    let cloud = CloudConfig {
+        backend: CloudBackend::CloudKit,
+        application: CloudApplication::Standalone { namespace: "lifetime".into() },
+        port: Arc::new(HeldCloud { entered: Mutex::new(Some(entered)), release: Mutex::new(Some(gate)), expired: expired.clone(), entries: entries.clone() }),
+        initially_enabled: true,
+    };
+    let (let_go, gone) = oneshot::channel();
+    // The library gets the only reference to the observer.
+    let observer = Arc::new(CountedObserver { entries: entries.clone(), gone: Mutex::new(Some(let_go)) });
+    let opener = owner.clone();
+    let attempt = tokio::spawn(async move {
+        opener.open(Config { path: Some(path) }, r#"{"models":[]}"#.into(), OpenOptions::default(), OpenPorts { cloud: Some(cloud), ..OpenPorts::default() }, Some(observer)).await
+    });
+    if tokio::time::timeout(Duration::from_secs(2), observing).await.expect("inconclusive: the cloud observation was not entered").is_err() {
+        let ended = tokio::time::timeout(Duration::from_secs(2), attempt).await.expect("the open neither observed the cloud nor answered");
+        panic!("the open ended before its cloud observation started: {:?}", ended.map(Result::err));
+    }
+    assert!(!attempt.is_finished(), "the open answered while its cloud observation was held");
+    assert_eq!(entries.counts(), (0, 0), "setup: the observer was entered before the held callback returned");
+    HeldOpen { attempt, release, expired, entries, gone }
+}
+
+#[test]
+fn open_cancelled_during_cloud_observation_starts_no_observer() {
+    let (_, name) = concat!(module_path!(), "::open_cancelled_during_cloud_observation_starts_no_observer").split_once("::").unwrap();
+    let selector = [name, "--exact", "--nocapture"];
+    let alone = std::env::args().skip(1).eq(selector);
+    match std::env::var_os(ISOLATED_DIRECTORY).filter(|_| alone) {
+        Some(directory) => tokio::runtime::Runtime::new().unwrap().block_on(within(abandon_an_open_before_its_observer(Path::new(&directory)))),
+        None => pass_in_own_process(selector),
+    }
+}
+
+async fn abandon_an_open_before_its_observer(directory: &Path) {
+    let path = |name: &str| directory.join(name).to_str().unwrap().to_owned();
+    // Held through both counts: dropping the last opener must not stand in for the cleanup of an abandoned caller.
+    let owner = OpenDatabase::new();
+
+    // Control: the same ports and the same order with a caller that stays.
+    let control = open_held_before_the_observer(&owner, path("control.sqlite")).await;
+    control.release.send(()).expect("control: the held callback returned before its release");
+    let database = tokio::time::timeout(Duration::from_secs(2), control.attempt).await.expect("control: the released open did not answer").unwrap().expect("control: the open failed");
+    assert!(!control.expired.load(Ordering::SeqCst), "inconclusive: control: the held callback expired before its release");
+    assert_eq!(control.entries.counts(), (1, 0), "control: observer entries after a successful open");
+    assert!(control.entries.start_saw_return.load(Ordering::SeqCst), "control: the observer started before the held callback reached its return point");
+    tokio::time::timeout(Duration::from_secs(2), database.close_database()).await.expect("control: close did not finish").unwrap();
+    assert_eq!(control.entries.counts(), (1, 1), "control: observer entries at the return of close");
+    drop(database);
+
+    let abandoned = open_held_before_the_observer(&owner, path("abandoned.sqlite")).await;
+    abandoned.attempt.abort();
+    match tokio::time::timeout(Duration::from_secs(2), abandoned.attempt).await.expect("the abandoned open did not end") {
+        Err(error) if error.is_cancelled() => {}
+        other => panic!("inconclusive: the open ended before the caller was abandoned: {:?}", other.map(Result::err)),
+    }
+    // A library that cancels the held callback with its caller has already dropped the gate.
+    let _ = abandoned.release.send(());
+    tokio::time::timeout(Duration::from_secs(3), abandoned.gone).await.expect("the library kept the observer, so the entry counts are not final").unwrap();
+    assert!(!abandoned.expired.load(Ordering::SeqCst), "inconclusive: the held callback expired before its release");
+    assert_eq!(abandoned.entries.counts(), (0, 0), "observer (starts, stops) of an open abandoned before the observer was installed");
+    drop(owner);
 }
 
 #[tokio::test(flavor = "multi_thread")]
