@@ -16,7 +16,9 @@ The original diagnostic exposed the device row under the account declaration wit
 
 Keep the original credential store attached. A saved account reference alone grants no access. Opening without session ports blocks direct account and subject reads. In the offline account check, reopening with the original ports restored the same active identity, row and revision.
 
-**Do not use session status as proof of access in this development build.** Without credential ports, the status check failed both at open and after a refused account read. Restoring access on the same open database after unlocking the credential store remains unverified.
+Without session ports the database withholds the saved identity at open and after a refused read. It leaves the saved login available for a later signed open.
+
+**Do not use session status as proof of access in this development build.** When a configured store temporarily failed, the database exposed session state before verification. Restoring access on the same open database after unlocking the store remains unverified.
 
 A configured store that returns no entry takes a different path. The 6.x rule clears local account data. The 7.0 design requires restricted reads to return `NoSession` while device rows stay readable. Recovery must preserve the original session, rows and pending work.
 

@@ -165,6 +165,8 @@ impl EffectRunner<StoreWriter> for StoreRunner {
             StoreEffect::OpenLifecycle(message) => {
                 store.adopt_generation(Generation::from_value(message.saved_generation));
                 let unusable = matches!(&self.session_open, Some(SessionInput::Open { credential, dropped_pending, secret, .. }) if open_missing_secret(credential, *dropped_pending, secret));
+                // Without credential ports no Session opens, so nothing vouches for the saved identity. The stored rows stay for a later open.
+                let saved_identity = message.saved_identity.filter(|_| self.session_open.is_some());
                 if let Some(open) = self.session_open.take() {
                     wiring.to_session(if unusable { SessionInput::Open { credential: None, pending: None, dropped_pending: false, secret: SecretState::Missing } } else { open });
                 }
@@ -175,7 +177,7 @@ impl EffectRunner<StoreWriter> for StoreRunner {
                 wiring.to_lifecycle(LifecycleInput::Open {
                     saved_epoch: message.saved_epoch,
                     saved_generation: message.saved_generation,
-                    saved_identity: message.saved_identity,
+                    saved_identity,
                     saved_pending_authentication: message.saved_pending_authentication,
                     saved_unowned_pending: message.saved_unowned_pending,
                     reply: wiring.open_reply(),
