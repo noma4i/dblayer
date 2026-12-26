@@ -165,7 +165,18 @@ The 7.0 design preserves device attachments across account changes. Resolve each
 
 The current development build can report reset completion after the credential store fails to clear a secret. A successful reset alone does not prove deletion. The existing credential interface exposes only read, write and clear. It does not report a durable retirement record outside the database.
 
-The 7.0 design requires a retired login to stay inactive after recovery. Verification remains open for a database copy saved before reset while secret deletion is pending. A matching sequence cannot establish that the login is still authorized.
+**The original login was active after restoring an older SQLite file in a Rust host diagnostic.**
+The test used a synthetic numbered credential. Its store refused every clear and received one clear request in total.
+An offline reset reported success and the session no longer showed an identity.
+After close, the diagnostic restored only the SQLite file saved before reset.
+Immediately after reopening, the diagnostic switched offline and checked status once.
+The original identity was active. A local account read returned the original row, including its revision and values.
+In a separate control run, the diagnostic reopened the file left by reset without restoring the old copy.
+The credential store received a second clear request, which also failed. The account stayed inactive and the read returned `NoSession`.
+In both runs, the test transport recorded no attempts from the snapshot check after the first close through the final close.
+
+This single-process check did not exercise bearer credentials, online recovery, platform backup tools, Keychain or Android Keystore.
+The 7.0 design requires a retired login to stay inactive after recovery. A matching sequence cannot establish that the login is still authorized.
 
 ## Separate acceptance from confirmation
 
