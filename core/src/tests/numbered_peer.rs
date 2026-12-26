@@ -41,7 +41,12 @@ impl Peer {
         let request = Request::from_wire("peer", plain);
         match self.contract.admit(&request) {
             Admission::Stored(answer) => Some(answer),
-            Admission::Refused(body) => Some(seal(plain, body)),
+            // A refusal before execution spends no number, so its answer carries none.
+            Admission::Refused(body) => {
+                let mut unspent = plain.clone();
+                unspent["sequence"] = Value::Null;
+                Some(seal(&unspent, body))
+            }
             Admission::TwoBodies => None,
             Admission::Fresh => {
                 let body = fresh(&mut self.contract);
