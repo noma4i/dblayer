@@ -4,6 +4,14 @@ This guide describes the 7.0 design. A selection describes the values a screen n
 
 See the [acceptance checkpoint](../PLAN-7.md#acceptance-checkpoint) before relying on ordered subscriptions, cancellation or overflow handling.
 
+## When an ordered subscription starts
+
+Rust reserves the call order before scheduling work. Keeping a used call handle cannot delay the next operation. Releasing it cannot detach the subscription.
+
+For a change stream, Rust records a position among Store writes. The stream excludes earlier commits even if their notifications arrive late. It includes later commits even before the first reader asks for a value. For example, if A committed before registration and B committed before the first claim, the reader receives Ready followed by B.
+
+Cancelling a pending subscription withdraws it without waiting for an unused earlier handle. A close that won first leaves Closed. A declaration already refused at admission keeps Invalid. The first valid reader can consume that result once.
+
 ## When a reader falls behind
 
 A change stream starts at registration. A later reader receives no earlier changes. Each nonempty batch gets one position, even when it contains several rows.
