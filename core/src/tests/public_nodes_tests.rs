@@ -594,6 +594,14 @@ async fn anonymous_public_nodes_survive_offline_reopen() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn saved_login_without_credential_ports_cannot_authorize_a_local_account_read() {
+    saved_login_reopened_without_credential("absent ports", None).await;
+    saved_login_reopened_without_credential("empty store", Some(Arc::new(Vault::default()))).await;
+}
+
+/// One fresh install: a signed login, a reopen without its credential, then a reopen with the original ports.
+/// The middle open has no ports, or the signed ports over `empty`.
+async fn saved_login_reopened_without_credential(case: &str, empty: Option<Arc<Vault>>) {
+    eprintln!("port case: {case}");
     let keys = Peer::new();
     within(async {
         let models: Vec<_> = [("DeviceNote", "device"), ("AccountNote", "account")].into_iter().map(|(name, scope)| {
@@ -633,33 +641,53 @@ async fn saved_login_without_credential_ports_cannot_authorize_a_local_account_r
         assert_eq!(original.phase, SessionStanding::Active);
         assert!(kept_device.is_some() && kept_account.is_some(), "setup: a written row is missing");
         assert_eq!(progress(), (1, 0, 0), "setup: (login cursor, replaced logins, unexpected requests)");
+        // Compared only, never formatted.
+        let secret = credentials.get().expect("setup: credential store refused");
+        assert!(secret.is_some(), "setup: the login left no credential");
 
         let owner = OpenDatabase::new();
-        let reopened = owner.open_with_clock(config(), schema.clone(), OpenPorts::default(), clock.clone(), OpenOptions::default(), None).await.expect("setup: reopen without session ports refused");
-        reopened.set_online(false).await.expect("setup: offline switch refused without session ports");
+        let middle = empty.as_ref().map_or_else(OpenPorts::default, |vault| signed_ports(http.clone(), server_key.clone(), pin.clone(), vault.clone()));
+        let attempts = || http.attempts.load(Ordering::SeqCst);
+        let prior = attempts();
+        assert!(prior > 0, "setup: the peer counted no attempt for the login");
+        let reopened = owner.open_with_clock(config(), schema.clone(), middle, clock.clone(), OpenOptions::default(), None).await.expect("setup: reopen without a credential refused");
+        let at_open = reopened.session_status();
+        reopened.set_online(false).await.expect("setup: offline switch refused without a credential");
         let epoch = reopened.session_epoch();
         let restricted = reopened.read_row(epoch, "AccountNote".into(), account.clone()).await;
-        let public = reopened.read_row(epoch, "DeviceNote".into(), device).await;
+        let public = reopened.read_row(epoch, "DeviceNote".into(), device.clone()).await;
+        let inactive = reopened.session_status();
         reopened.close_database().await.expect("the reopened database must close normally");
         drop((reopened, owner));
+        let during_middle = attempts() - prior;
 
         let owner = OpenDatabase::new();
         let restored = owner.open_with_clock(config(), schema, ports(), clock.clone(), OpenOptions::default(), None).await.expect("preservation: signed reopen refused");
         restored.set_online(false).await.expect("preservation: offline switch refused");
         let status = restored.session_status();
         let preserved = restored.read_row(restored.session_epoch(), "AccountNote".into(), account).await.map(stored);
+        let preserved_device = restored.read_row(restored.session_epoch(), "DeviceNote".into(), device).await.map(stored);
         restored.close_database().await.expect("the restored database must close normally");
 
         let mut failures = Vec::new();
         match restricted {
             Err(DbError::NoSession { .. }) => {}
             Ok(row) => failures.push(format!("access: expected NoSession, got a successful {}", if row.is_some() { "row" } else { "miss" })),
-            Err(error) => failures.push(format!("access: expected NoSession, got {error:?}")),
+            Err(_) => failures.push("access: expected NoSession, got another error".into()),
         }
-        if !matches!(public.map(stored), Ok(row) if row == kept_device) { failures.push("access: the device row is unusable without session ports".into()); }
+        if !matches!(public.map(stored), Ok(row) if row == kept_device) { failures.push("access: the device row is unusable without a credential".into()); }
+        if let Some(vault) = &empty {
+            for (when, status) in [("at open", at_open), ("after the reads", inactive)] {
+                if !matches!(status, Ok(status) if status.phase != SessionStanding::Active) { failures.push(format!("access: no readable status of an inactive account {when}")); }
+            }
+            if during_middle != 0 { failures.push(format!("access: {during_middle} transport attempts over an empty store")); }
+            if !matches!(vault.get(), Ok(None)) { failures.push("access: a credential appeared in the empty store".into()); }
+        }
         if !matches!(status, Ok(status) if status.phase == SessionStanding::Active && status.identity == original.identity) { failures.push("preservation: the original session is not active".into()); }
-        if !matches!(&preserved, Ok(row) if *row == kept_account) { failures.push(format!("preservation: expected the original account row {kept_account:?}, got {preserved:?}")); }
+        if !matches!(preserved, Ok(row) if row == kept_account) { failures.push("preservation: the original account row or its revision changed".into()); }
+        if !matches!(preserved_device, Ok(row) if row == kept_device) { failures.push("preservation: the original device row or its revision changed".into()); }
+        if !matches!(credentials.get(), Ok(current) if current == secret) { failures.push("preservation: the original store no longer holds the original credential".into()); }
         if progress() != (1, 0, 0) { failures.push("preservation: the peer saw a new or replaced login or an unexpected request".into()); }
-        assert!(failures.is_empty(), "reopen without session ports:\n{}", failures.join("\n"));
+        assert!(failures.is_empty(), "port case {case}:\n{}", failures.join("\n"));
     }).await;
 }

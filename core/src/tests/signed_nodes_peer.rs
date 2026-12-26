@@ -1,6 +1,6 @@
 //! Sealed transport of a signed `nodes` read. It records each answered document without key material.
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
@@ -19,12 +19,15 @@ pub(super) struct Exchange { pub line: String, pub signed: bool, pub operation: 
 /// Signals of one held reply: the admission to report and the release to await.
 type Hold = (oneshot::Sender<()>, oneshot::Receiver<()>);
 
-pub(super) struct SignedPeer { pub peer: Mutex<Peer>, pub generation: AtomicI64, pub exchanges: Mutex<Vec<Exchange>>, pub faults: Mutex<Vec<Value>>, credential: Mutex<Value>, pub retired: Mutex<Vec<(Value, Contract<String>)>>, issued: Mutex<HashMap<String, Value>>, held: Mutex<Option<Hold>>, pub handoffs: Mutex<Vec<&'static str>>, pub answers: Mutex<Vec<Value>> }
+pub(super) struct SignedPeer { pub peer: Mutex<Peer>, pub generation: AtomicI64, pub exchanges: Mutex<Vec<Exchange>>, pub faults: Mutex<Vec<Value>>, credential: Mutex<Value>, pub retired: Mutex<Vec<(Value, Contract<String>)>>, issued: Mutex<HashMap<String, Value>>, held: Mutex<Option<Hold>>, pub handoffs: Mutex<Vec<&'static str>>, pub answers: Mutex<Vec<Value>>, pub attempts: AtomicUsize }
 
 impl SignedPeer {
     pub(super) fn new(peer: Peer) -> Self {
-        Self { peer: Mutex::new(peer), generation: AtomicI64::new(1), exchanges: Default::default(), faults: Default::default(), credential: Default::default(), retired: Default::default(), issued: Default::default(), held: Default::default(), handoffs: Default::default(), answers: Default::default() }
+        Self { peer: Mutex::new(peer), generation: AtomicI64::new(1), exchanges: Default::default(), faults: Default::default(), credential: Default::default(), retired: Default::default(), issued: Default::default(), held: Default::default(), handoffs: Default::default(), answers: Default::default(), attempts: Default::default() }
     }
+
+    /// Counts a call at a public transport entry, before anything reads it. No payload is kept.
+    fn attempt(&self) { self.attempts.fetch_add(1, Ordering::SeqCst); }
 
     /// Holds the reply of the next admitted `nodes` exchange. The first signal follows its admission; the reply leaves on the second.
     pub(super) fn hold_next_reply(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
@@ -84,6 +87,7 @@ impl Transport for SignedPeer {
     fn rotate_connections(&self) {}
 
     async fn send(&self, request: HttpRequest) -> RawOutcome {
+        self.attempt();
         let mut hold = None;
         let outcome = self.answer(request, &mut hold);
         if let Some((admitted, released)) = hold {
@@ -93,8 +97,8 @@ impl Transport for SignedPeer {
         outcome
     }
 
-    async fn open_cable(&self, _: String, _: HashMap<String, String>, _: u64, _: Arc<dyn CableEvents>) -> CableOutcome { CableOutcome::Failed { failure: RawFailure::deadline(), handshake_status: None } }
-    async fn put(&self, _: PutTarget, _: PutFile, _: TransferIdentity, _: Arc<ByteProgress>) -> RawOutcome { RawOutcome::Failed { failure: RawFailure::deadline() } }
+    async fn open_cable(&self, _: String, _: HashMap<String, String>, _: u64, _: Arc<dyn CableEvents>) -> CableOutcome { self.attempt(); CableOutcome::Failed { failure: RawFailure::deadline(), handshake_status: None } }
+    async fn put(&self, _: PutTarget, _: PutFile, _: TransferIdentity, _: Arc<ByteProgress>) -> RawOutcome { self.attempt(); RawOutcome::Failed { failure: RawFailure::deadline() } }
 }
 
 impl SignedPeer {
