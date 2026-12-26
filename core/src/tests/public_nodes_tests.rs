@@ -3839,3 +3839,72 @@ async fn rate_limit_close_before_ready_holds_the_next_socket() {
     })
     .await;
 }
+
+/// The first observation at which the journal showed the replacement socket behind an authenticated `closing`.
+#[derive(Debug, PartialEq)]
+enum Paused { OnStandingClock, BeforePause, AtPause, NotByPause }
+
+/// V792: an established signed socket delivers one admitted change, then the peer sends the authenticated `closing` with
+/// 4429 and `RATE_LIMITED`. That reason carries no JSON delay, so the next socket waits the default pause of 5 s, also
+/// after admitted data. It then subscribes and delivers.
+///
+/// Order: the pull of the change precedes the `closing`. The test does not step the clock before the report of the close.
+/// No database call follows the step to the expiry, so only the clock may bring the socket there.
+///
+/// The report is required to come from the server without a failure, which a refused frame does not give. Its `code` and
+/// `reason` must be those of the `closing`. They are judged together with the delay, behind the delivery, so that neither
+/// failure hides the other.
+///
+/// Limits of the clock: each cut is observed for at most 1 s of real time, so an opening can count at a later cut. A
+/// constant delay of 5 s passes.
+///
+/// Not covered: a `closing` before the confirmation, a native close with its own code or reason behind the `closing` (the
+/// peer only acknowledges the close of the client, and the test does not order that against the report), a second report,
+/// demand or session changes inside the pause, another code or reason, a real network.
+#[tokio::test(flavor = "multi_thread")]
+async fn authenticated_rate_limit_closing_holds_the_next_socket_after_admitted_data() {
+    let keys = Peer::new();
+    within(async {
+        let clock = TestClock::new(1_000);
+        let CableStand { http, cable, database, tags, tags_reader, control_socket, control, directory: _directory } = cable_stand_on(keys, shared_note_model(), clock.clone()).await;
+        let closes = database.subscribe_values(database.session_epoch(), ReadRequest::CableCloses);
+        let ReadClaim::Claimed { reader: closes_reader } = closes.claim_reader().await else { panic!("setup: the closes claim was refused") };
+        let ready = bounded("closes registration", closes.pull(closes_reader)).await;
+        assert!(matches!(ready, Ok(Some(ReadValue::Ready))), "setup: the closes reader is not ready: {ready:?}");
+        assert_eq!((control_socket, held_channels(&database).await), (0, 1), "setup: one channel on the first socket");
+        cable.push(0, json!({"t":"next","id":control["id"],"result":{"data":{"tagChanged":{"__typename":"Tag","id":"t1"}}}}));
+        let admitted = bounded("admitted change", tags.pull(tags_reader)).await;
+        assert!(matches!(&admitted, Ok(Some(ReadValue::Event { id, .. })) if id == "t1"), "setup: no admitted change: {admitted:?}; journal {:?}", cable.journal().entries);
+        ping_round_trip(&cable, 0, 1).await;
+
+        let from = cable.journal().entries.len();
+        let opened = |entry: &Entry| *entry == Entry::Opened(1);
+        cable.push(0, json!({"t":"closing","code":4429,"reason":"RATE_LIMITED"}));
+        let report = bounded("cable close", closes.pull(closes_reader)).await;
+        let Ok(Some(ReadValue::CableClose { event, .. })) = &report else { panic!("setup: no report of the closing: {report:?}; journal {:?}", cable.journal().entries) };
+        assert!(event.initiator == CableCloseInitiator::Server && event.failure.is_none(), "setup: the closing was not taken from the server: {report:?}; journal {:?}", cable.journal().entries);
+        // Printed at once, so that a later failure keeps this observation.
+        eprintln!("V792 report of the authenticated closing: {report:?}");
+        feed_settled(&database).await;
+
+        let replaced = 'observed: {
+            if appears(&cable, from, opened).await { break 'observed Paused::OnStandingClock; }
+            clock.advance(4_999);
+            feed_settled(&database).await;
+            if appears(&cable, from, opened).await { break 'observed Paused::BeforePause; }
+            clock.advance(1);
+            if appears(&cable, from, opened).await { Paused::AtPause } else { Paused::NotByPause }
+        };
+        eprintln!("V792 {replaced:?}; journal {:?}", cable.journal().entries);
+        if replaced != Paused::NotByPause { delivers_on_replacement(&cable, &tags, tags_reader, from, "authenticated limit").await; }
+        let cut = cable.journal(); // Before the close of the database, which ends the socket on its own.
+        database.close_database().await.unwrap();
+
+        assert_eq!(*http.faults.lock().unwrap(), Vec::<Value>::new(), "setup: the peer received an unexpected request");
+        assert!(!cut.dropped, "the journal dropped evidence; {:?}", cut.entries);
+        let sockets = cut.entries.iter().filter(|entry| matches!(entry, Entry::Opened(_))).count();
+        assert_eq!(sockets, if replaced == Paused::NotByPause { 1 } else { 2 }, "one replacement at most; {:?}", cut.entries);
+        assert_eq!((event.code, event.reason.as_deref(), replaced), (Some(4429), Some("RATE_LIMITED"), Paused::AtPause), "(reported code, reported reason, next socket) of an authenticated limit; {:?}", cut.entries);
+    })
+    .await;
+}
