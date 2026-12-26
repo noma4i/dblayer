@@ -1,5 +1,5 @@
 use super::reactive_end_tests::{bounded, open_notes, Notes};
-use crate::ffi::{Config, EndCause, OnlineSink, OpenDatabase, OpenOptions, OpenPorts, PlatformObserver, QueryOrder, QuerySpec, ReadClaim, ReadRequest, ReadStream, ReadValue};
+use crate::ffi::{Config, Database, DbError, EndCause, OnlineSink,OpenDatabase, OpenOptions, OpenPorts, PlatformObserver, QueryOrder, QuerySpec, ReadClaim, ReadRequest, ReadStream, ReadValue};
 use crate::schema::{FieldSpec, ModelSpec, Storage};
 use crate::test_wait::within;
 use crate::value::{ScalarKind, SortDirection};
@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::task::JoinHandle;
 
 /// Reports the entry of `stop` and holds it until the test drops its release sender. `expired` records a wait that ended without that release.
 struct HeldStop {
@@ -113,6 +114,102 @@ async fn state_iterator_keeps_an_undeclared_event_model_invalid_after_cancel_and
             (Ok((true, None)), Ok((true, None))),
             "outcomes [cancelled then closed, closed only] as (first pull is Invalid, second pull)"
         );
+    }).await;
+}
+
+/// The refusal of an open. An admitted open is closed here and reported as a failure.
+async fn refusal(opened: Result<Arc<Database>, DbError>) -> Result<DbError, String> {
+    match opened {
+        Err(refused) => Ok(refused),
+        Ok(intruder) => Err(format!("the open succeeded; its cleanup close: {:?}", tokio::time::timeout(Duration::from_millis(500), intruder.close_database()).await)),
+    }
+}
+
+/// Joins a spawned task within `limit`. A late task is aborted and awaited, and keeps its value if it completed first.
+async fn join_or_abort<T>(task: &mut JoinHandle<T>, limit: Duration) -> Result<T, String> {
+    let joined = match tokio::time::timeout(limit, &mut *task).await {
+        Ok(joined) => joined,
+        Err(_) => {
+            task.abort();
+            tokio::time::timeout(Duration::from_millis(500), task).await.map_err(|_| "the aborted task did not stop")?
+        }
+    };
+    joined.map_err(|failure| format!("task did not complete: {failure}"))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn same_opener_open_during_observer_stop_is_closed_and_leaves_both_candidate_listings_empty() {
+    within(async {
+        let step = Duration::from_secs(1);
+        let directory = tempfile::tempdir().unwrap();
+        let candidates = tempfile::tempdir().unwrap();
+        let path = directory.path().join("notes.sqlite").to_str().unwrap().to_owned();
+        let candidate = candidates.path().join("candidate.sqlite").to_str().unwrap().to_owned();
+        let entries = || std::fs::read_dir(candidates.path()).unwrap().map(|entry| entry.unwrap().file_name()).collect::<Vec<_>>();
+        let mut model = ModelSpec::new("Note", vec![FieldSpec::scalar("id", ScalarKind::Id), FieldSpec::scalar("text", ScalarKind::Str)]);
+        model.storage = Storage::Local;
+        let schema = serde_json::json!({"models": [model]}).to_string();
+        let (entered, stopping) = tokio::sync::oneshot::channel();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let expired = Arc::new(AtomicBool::new(false));
+        let observer = Arc::new(HeldStop { entered: Mutex::new(Some(entered)), release: Mutex::new(held), expired: expired.clone() });
+        let owner = OpenDatabase::new();
+        let database = owner.open(Config { path: Some(path) }, schema.clone(), OpenOptions::default(), OpenPorts::default(), Some(observer)).await.unwrap();
+        database.session_status().expect("setup: the opened database is not ready");
+        let open_candidate = || {
+            let (opener, models, attempted) = (owner.clone(), schema.clone(), candidate.clone());
+            async move { opener.open(Config { path: Some(attempted) }, models, OpenOptions::default(), OpenPorts::default(), None).await }
+        };
+        let in_ready = match tokio::time::timeout(step, open_candidate()).await { Ok(opened) => refusal(opened).await, Err(_) => Err("the open did not complete".to_owned()) };
+        let closer = database.clone();
+        let mut closing = tokio::spawn(async move { closer.close_database().await });
+        let entered = tokio::time::timeout(step, stopping).await;
+        if !matches!(entered, Ok(Ok(()))) {
+            drop(release);
+            panic!("setup: close never asked the observer to stop: {entered:?}; close: {:?}; open in Ready: {in_ready:?}", join_or_abort(&mut closing, step).await);
+        }
+        let mut attempt = tokio::spawn(open_candidate());
+        let during_stop = tokio::time::timeout(step, &mut attempt).await.ok();
+        let completed_while_held = during_stop.is_some();
+        let close_pending = !closing.is_finished();
+        let entries_while_held = entries();
+
+        drop(release);
+        let closed = join_or_abort(&mut closing, step).await;
+        let finished = match during_stop {
+            Some(joined) => joined.map_err(|failure| format!("task did not complete: {failure}")),
+            None => join_or_abort(&mut attempt, step).await,
+        };
+        let outcome = match finished { Ok(opened) => refusal(opened).await, Err(failure) => Err(failure) };
+        let entries_after_close = entries();
+
+        let mut entries_while_reopened = Vec::new();
+        let reuse = if !matches!(closed, Ok(Ok(()))) {
+            Err("not attempted: close was not confirmed".to_owned())
+        } else {
+            match tokio::time::timeout(step, open_candidate()).await {
+                Ok(Ok(next)) => {
+                    let status = next.session_status().map(|_| ());
+                    entries_while_reopened = entries();
+                    let present = entries_while_reopened.contains(&std::ffi::OsString::from("candidate.sqlite"));
+                    let cleanup = tokio::time::timeout(step, next.close_database()).await;
+                    Ok((status, present, matches!(cleanup, Ok(Ok(())))))
+                }
+                Ok(Err(error)) => Err(format!("refused: {error:?}")),
+                Err(_) => Err("did not complete".to_owned()),
+            }
+        };
+
+        let trace = format!("open in Ready: {in_ready:?}; open while stop was held: completed {completed_while_held}, close pending {close_pending}, outcome {outcome:?}; candidate directory then {entries_while_held:?}, after close {entries_after_close:?}, while reopened {entries_while_reopened:?}; close: {closed:?}; same path after close: {reuse:?}");
+        eprintln!("{trace}");
+        assert!(!expired.load(Ordering::SeqCst), "setup: the observer stopped waiting before the test released it; {trace}");
+        assert!(close_pending, "setup: close completed while the observer stop was held; {trace}");
+        assert!(matches!(in_ready, Ok(DbError::Invalid { .. })), "setup: an open on the same opener in Ready must be refused as Invalid; {trace}");
+        assert!(completed_while_held, "the open did not answer while the observer stop was held; {trace}");
+        assert!(matches!(outcome, Ok(DbError::Closed { .. })), "an open during Closing must be refused as Closed; {trace}");
+        assert_eq!((entries_while_held.len(), entries_after_close.len()), (0, 0), "a candidate directory listing had an entry; {trace}");
+        assert!(matches!(closed, Ok(Ok(()))), "close did not complete; {trace}");
+        assert_eq!(reuse, Ok((Ok(()), true, true)), "(session status, candidate file present while reopened, close) of the same path after release; {trace}");
     }).await;
 }
 
