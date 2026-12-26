@@ -344,3 +344,60 @@ async fn device_attachments_keep_their_owner_and_bytes_across_account_reset_and_
         assert!(failures.is_empty(), "attachments after a credential-free session reset:\n{}", failures.join("\n"));
     }).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn malformed_local_partition_is_refused_before_any_file() {
+    within(async {
+        let directory = tempfile::tempdir().unwrap();
+        let mut model = ModelSpec::new("Note", vec![FieldSpec::scalar("id", ScalarKind::Id), FieldSpec::scalar("text", ScalarKind::Str)]);
+        model.storage = Storage::Local;
+        let mut declared = serde_json::to_value(model).unwrap();
+        declared.as_object_mut().unwrap().remove("partition");
+        let base = declared.to_string();
+        // Spliced as text: a parsed JSON map would drop the repeated member before the public reader sees it.
+        let descriptor = |members: &str| {
+            let text = format!(r#"{{"models":[{{{members},{}]}}"#, &base[1..]);
+            serde_json::from_str::<serde_json::Value>(&text).unwrap_or_else(|error| panic!("setup: broken descriptor {text}: {error}"));
+            text
+        };
+        let owner = OpenDatabase::new();
+        let open = |folder: &str, members: &str| {
+            let folder = directory.path().join(folder);
+            std::fs::create_dir(&folder).unwrap();
+            let config = Config { path: Some(folder.join("notes.sqlite").to_str().unwrap().to_owned()) };
+            owner.open(config, descriptor(members), OpenOptions::default(), OpenPorts::default(), None)
+        };
+
+        for scope in ["device", "account", "subject"] {
+            let control = open(scope, &format!(r#""partition":"{scope}""#)).await.unwrap_or_else(|error| panic!("setup: the {scope} control must open: {error:?}"));
+            if scope == "device" {
+                control.create(control.session_epoch(), "Note".into(), r#"{"text":"kept"}"#.into(), "{}".into()).await.expect("setup: the declared model must accept a device row");
+            }
+            control.close_database().await.unwrap();
+        }
+
+        let mut failures = Vec::new();
+        for (case, members) in [
+            ("object", r#""partition":{"account":null}"#),
+            ("repeated", r#""partition":"account","partition":"device""#),
+            ("null", r#""partition":null"#),
+            ("wrong-case", r#""partition":"Account""#),
+            ("unknown", r#""partition":"tenant""#),
+            ("boolean", r#""partition":true"#),
+            ("number", r#""partition":1"#),
+            ("array", r#""partition":["account"]"#),
+        ] {
+            match open(case, members).await {
+                Ok(database) => {
+                    database.close_database().await.unwrap();
+                    failures.push(format!("{case}: unexpected success, expected Invalid"));
+                }
+                Err(DbError::Invalid { .. }) => {}
+                Err(error) => failures.push(format!("{case}: expected Invalid, got {error:?}")),
+            }
+            let left: Vec<_> = std::fs::read_dir(directory.path().join(case)).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+            if !left.is_empty() { failures.push(format!("{case}: left {left:?} in the destination directory")); }
+        }
+        assert!(failures.is_empty(), "malformed local partition:\n{}", failures.join("\n"));
+    }).await;
+}
