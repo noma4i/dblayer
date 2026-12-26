@@ -1323,3 +1323,93 @@ async fn exhausted_numbered_create_is_not_sent_again_without_resume() {
             "outcome: ((marker, creates) after the failure, the same after the clock step, creates through close, one request identity), with no resume");
     }).await;
 }
+
+/// The queue identity of each operation, which must survive a reopen.
+async fn queue_identity(database: &Database) -> Vec<(i64, String, String)> {
+    queued(database).await.into_iter().map(|one| (one.seq, one.row_id, one.key)).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn exhausted_numbered_create_stays_parked_after_reopen() {
+    let (peer, server_key, pin) = Peer::new();
+    within(async {
+        let mut model = ModelSpec::new("Draft", vec![FieldSpec::scalar("id", ScalarKind::Id), FieldSpec::scalar("text", ScalarKind::Str)]);
+        model.storage = Storage::Disk;
+        let mut create = ActionDeclaration::new("create", RootShape::Upsert);
+        (create.mutation, create.root) = (Some("CreateDraft".into()), Some("createDraft".into()));
+        model.actions.push(create);
+        let schema = json!({"models":[model],"operations":[]}).to_string();
+        let document = "mutation CreateDraft($text: String!) { createDraft(text: $text) { __typename id text } }";
+        let options = || OpenOptions { operations: vec![OperationDefinition { name: "CreateDraft".into(), document: document.into() }] };
+        let (directory, http, clock, vault) = (tempfile::tempdir().unwrap(), Arc::new(SignedPeer::new(peer)), TestClock::new(1_000), Arc::new(Vault::default()));
+        let path = directory.path().join("parked.sqlite").to_str().unwrap().to_owned();
+        let (transport, mut entries) = LostCreates::new(http.clone(), DURABLE_SENDS);
+        let ports = || {
+            let mut ports = signed_ports(http.clone(), server_key.clone(), pin.clone(), vault.clone());
+            ports.executor = Some(transport.clone());
+            ports
+        };
+        let creates = || transport.mutations.load(Ordering::SeqCst);
+        let others = || transport.sends.load(Ordering::SeqCst) - creates();
+        let sign_in = || json!({"value":"account"}).to_string();
+
+        let database = OpenDatabase::new().open_with_clock(Config { path: Some(path.clone()) }, schema.clone(), ports(), clock.clone(), options(), None).await.expect("setup: signed open refused");
+        database.set_online(true).await.expect("setup: online switch refused");
+        database.session_call("signIn".into(), sign_in()).await.expect("setup: login refused");
+        let accepted = database.create(database.session_epoch(), "Draft".into(), r#"{"text":"held"}"#.into(), "{}".into()).await.expect("setup: create refused");
+        let operation = accepted.operation;
+
+        for call in 1..DURABLE_SENDS {
+            let entry = tokio::time::timeout(Duration::from_secs(2), entries.recv()).await.unwrap_or_else(|_| panic!("setup: no call {call} within 2 s"));
+            let proceed = entry.expect("setup: the call channel closed");
+            let armed = clock.armed();
+            proceed.send(()).unwrap_or_else(|_| panic!("setup: call {call} left its hold early"));
+            tokio::time::timeout(Duration::from_secs(2), clock.await_armed(armed)).await.unwrap_or_else(|_| panic!("setup: no retry timer after call {call} within 2 s"));
+            assert_eq!(transport.active.load(Ordering::SeqCst), 0, "setup: the clock would move over call {call} in flight");
+            clock.advance(37_000);
+        }
+        // The path is lost while the last call of the allowance is in flight, so nothing can be sent before close.
+        let entry = tokio::time::timeout(Duration::from_secs(2), entries.recv()).await.expect("setup: no last call within 2 s");
+        let last = entry.expect("setup: the call channel closed");
+        database.set_online(false).await.expect("setup: offline switch refused");
+        let ended = match tokio::time::timeout(Duration::from_secs(2), database.confirmed(accepted, false)).await {
+            Err(_) => "no outcome within 2 s",
+            Ok(Err(DbError::Rejected { kept: true, .. })) => "kept failure",
+            Ok(_) => "another outcome",
+        };
+        assert_eq!(ended, "kept failure", "setup: outcome of the waiter");
+        drop(last);
+
+        let kept = [(true, "Draft".to_owned(), "create".to_owned(), crate::ffi::OperationQueueStatus::Failed, DURABLE_SENDS)];
+        assert_eq!(shown_queue(&database, operation).await, kept, "setup: (same operation, model, action, status, attempts) before close");
+        let identity = queue_identity(&database).await;
+        assert_eq!(close_outcome(database).await, "closed", "setup: first close");
+        assert_eq!((creates(), others(), http.attempts.load(Ordering::SeqCst), transport.one_identity()), (DURABLE_SENDS, 1, 1, true),
+            "setup: (creates, other sends, sends at the peer, one request identity) through the first close");
+
+        let reopened = OpenDatabase::new().open_with_clock(Config { path: Some(path.clone()) }, schema.clone(), ports(), clock.clone(), options(), None).await.expect("setup: reopen refused");
+        assert_eq!(shown_queue(&reopened, operation).await, kept, "setup: (same operation, model, action, status, attempts) restored");
+        assert_eq!(queue_identity(&reopened).await, identity, "setup: (sequence, row, key) restored");
+        assert_eq!(reopened.session_status().expect("setup: status refused").phase, SessionStanding::Active, "setup: restored account");
+        // No create above the allowance so far, so `excess` holds no signal of the first open.
+        assert_eq!(creates(), DURABLE_SENDS, "setup: a create was sent before the online switch");
+
+        reopened.set_online(true).await.expect("setup: online switch refused after reopen");
+        let first = async {
+            tokio::select! {
+                biased;
+                _ = transport.excess.notified() => "automatic create at the transport",
+                answer = reopened.session_call("signIn".into(), sign_in()) => match answer {
+                    Err(DbError::Session { code: SessionCode::AlreadyAuthenticated, .. }) => "login refused as already authenticated",
+                    Ok(_) => "login accepted",
+                    Err(_) => "login refused otherwise",
+                },
+            }
+        };
+        let first = tokio::time::timeout(Duration::from_secs(2), first).await.expect("inconclusive, not a product verdict: no login answer and no create after reopen");
+        let after = (first, creates(), others(), transport.one_identity());
+        assert_eq!(close_outcome(reopened).await, "closed", "setup: close after reopen");
+        assert_eq!(after, ("login refused as already authenticated", DURABLE_SENDS, 1, true),
+            "outcome: (first event after the online switch, creates, other sends, one request identity), with no resume");
+    }).await;
+}
