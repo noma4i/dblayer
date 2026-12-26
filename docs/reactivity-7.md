@@ -96,6 +96,11 @@ The first operation that ends a stream determines the result for its reader. Sup
 | --- | --- |
 | The stream is cancelled, then the reader is released. | Cancelled |
 | The reader is released, then the stream is cancelled. | Closed |
+| The reader is released before reset ends its account session. | Closed |
+| Reset ends the account session before the reader is released. | SessionEnded |
+
+The session ends when Rust revokes access to the account. Clearing credentials can still be in progress.
+Each reader keeps its own result, even when the application reads the results in reverse order.
 
 After the iterator consumes that result, cleanup cannot produce a second ending. A later request on the same iterator returns end of iteration.
 
