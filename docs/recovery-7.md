@@ -56,6 +56,15 @@ Use disposable accounts and data created through the released application.
 Stop other writers, including extensions and background jobs, before conversion. Keep the source database, its journals and attachment directory together.
 If validation fails, preserve the source. After activation, open only the new location. Running the previous app against the converted database can lose new edits.
 
+The 7.0 design distinguishes two cases when the app cannot verify a saved credential.
+
+| When verification becomes unavailable | Expected result |
+| --- | --- |
+| A numbered source still needs its first independent record of the saved sequence during conversion | Open returns `RecoveryRequired`. No data is available through that open. Restore verification and retry with the original installation. |
+| Conversion is complete and the verification port is absent on reopen | The retained slot reports `Missing` and requires reopening. Restricted reads return `NoSession`. Independent device data stays available. |
+
+These upgrade checks remain open. Do not erase the original credential or create a replacement to retry conversion.
+
 ## Separate acceptance from confirmation
 
 Use a queued action for work that must survive process loss. The database commits typed arguments, dependencies and optimistic edits together. Save the action identity. A visible row alone cannot prove success. Read the receipt for that action. The current row can include later edits.
