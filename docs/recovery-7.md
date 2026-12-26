@@ -90,6 +90,10 @@ One pending create remained visible. Its queue count alone cannot prove that the
 
 ### Reset and restored copies
 
+Keep installed data on the released version. In a development test, device attachments lost their metadata and URLs after reset. Reopening the database did not restore access. A missing URL cannot establish whether the bytes still exist.
+
+The 7.0 design preserves device attachments across account changes. Resolve each attachment again from its owning row. A new account must never receive a previous account's private attachment.
+
 The current development build can report reset completion after the credential store fails to clear a secret. A successful reset alone does not prove deletion. The existing credential interface exposes only read, write and clear. It does not report a durable retirement record outside the database.
 
 The 7.0 design requires a retired login to stay inactive after recovery. Verification remains open for a database copy saved before reset while secret deletion is pending. A matching sequence cannot establish that the login is still authorized.
