@@ -19,3 +19,4 @@ mod signed_addition_tests;
 mod independent_open_tests;
 mod signed_out_list_tests;
 mod login_list_tests;
+mod retained_list_tests;
