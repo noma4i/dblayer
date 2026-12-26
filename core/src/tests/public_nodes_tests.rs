@@ -124,12 +124,16 @@ async fn signed_database(keys: (Peer, String, String)) -> (Arc<SignedPeer>, Arc<
     signed_database_with(keys, Arc::new(Vault::default())).await
 }
 
-async fn signed_database_with((peer, server_key, pin): (Peer, String, String), credentials: Arc<dyn CredentialStore>) -> (Arc<SignedPeer>, Arc<Database>, Arc<TestClock>, tempfile::TempDir) {
-    let http = Arc::new(SignedPeer::new(peer));
+fn signed_ports(http: Arc<SignedPeer>, server_key: String, pin: String, credentials: Arc<dyn CredentialStore>) -> OpenPorts {
     let session = EncryptedSessionOperation { path: "/sign-in".into(), class: EncryptedOperationClass::Login };
     let endpoints = EncryptedEndpoints { graphql: "/graphql".into(), cable: "/cable".into(), logout: "/logout".into(), bootstrap: "/bootstrap".into(), session_operations: [("signIn".into(), session)].into() };
     let encrypted = EncryptedConfig { origin: "https://peer.test".into(), server_key, pin, endpoints, protocol_label: "test".into(), cable_purpose: "test".into(), cable_channel: "test".into() };
-    let ports = OpenPorts { encrypted: Some(encrypted), credentials: Some(credentials), executor: Some(http.clone()), ..Default::default() };
+    OpenPorts { encrypted: Some(encrypted), credentials: Some(credentials), executor: Some(http), ..Default::default() }
+}
+
+async fn signed_database_with((peer, server_key, pin): (Peer, String, String), credentials: Arc<dyn CredentialStore>) -> (Arc<SignedPeer>, Arc<Database>, Arc<TestClock>, tempfile::TempDir) {
+    let http = Arc::new(SignedPeer::new(peer));
+    let ports = signed_ports(http.clone(), server_key, pin, credentials);
     let options = operations();
     let directory = tempfile::tempdir().unwrap();
     let config = Config { path: Some(directory.path().join("signed.sqlite").to_str().unwrap().to_owned()) };
@@ -585,5 +589,77 @@ async fn anonymous_public_nodes_survive_offline_reopen() {
         let mut ids = body["variables"]["ids"].as_array().expect("ids variable missing").iter().map(|id| id.as_str()).collect::<Vec<_>>();
         ids.sort_unstable();
         assert_eq!(ids, [Some("1"), Some("2")]);
+    }).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn saved_login_without_credential_ports_cannot_authorize_a_local_account_read() {
+    let keys = Peer::new();
+    within(async {
+        let models: Vec<_> = [("DeviceNote", "device"), ("AccountNote", "account")].into_iter().map(|(name, scope)| {
+            let mut model = ModelSpec::new(name, vec![FieldSpec::scalar("id", ScalarKind::Id), FieldSpec::scalar("text", ScalarKind::Str)]);
+            model.storage = Storage::Local;
+            let mut declared = serde_json::to_value(model).unwrap();
+            declared["partition"] = scope.into();
+            declared
+        }).collect();
+        let schema = json!({ "models": models }).to_string();
+        let directory = tempfile::tempdir().unwrap();
+        let config = || Config { path: Some(directory.path().join("saved.sqlite").to_str().unwrap().to_owned()) };
+        let stored = |row: Option<WireRow>| row.map(|row| (row.id, row.revision, row.cells));
+
+        let (peer, server_key, pin) = keys;
+        let http = Arc::new(SignedPeer::new(peer));
+        let credentials = Arc::new(Vault::default());
+        let clock = TestClock::new(1_000);
+        let ports = || signed_ports(http.clone(), server_key.clone(), pin.clone(), credentials.clone());
+        let progress = || (http.peer.lock().unwrap().contract.last(), http.retired.lock().unwrap().len(), http.faults.lock().unwrap().len());
+        let owner = OpenDatabase::new();
+        let database = owner.open_with_clock(config(), schema.clone(), ports(), clock.clone(), OpenOptions::default(), None).await.expect("setup: signed open refused");
+        database.set_online(true).await.unwrap();
+        database.session_call("signIn".into(), json!({"value":"account"}).to_string()).await.expect("setup: login refused");
+        let epoch = database.session_epoch();
+        let mut ids = Vec::new();
+        for model in ["DeviceNote", "AccountNote"] {
+            let written = database.create(epoch, model.into(), r#"{"text":"held"}"#.into(), "{}".into()).await.expect("setup: local row refused");
+            ids.push(written.optimistic_value.expect("setup: local create returned no row").id);
+        }
+        let [device, account]: [String; 2] = ids.try_into().unwrap();
+        let kept_device = stored(database.read_row(epoch, "DeviceNote".into(), device.clone()).await.expect("setup: device read refused"));
+        let kept_account = stored(database.read_row(epoch, "AccountNote".into(), account.clone()).await.expect("setup: authorized read refused"));
+        let original = database.session_status().expect("setup: status refused");
+        database.close_database().await.expect("setup: signed close refused");
+        drop((database, owner));
+        assert_eq!(original.phase, SessionStanding::Active);
+        assert!(kept_device.is_some() && kept_account.is_some(), "setup: a written row is missing");
+        assert_eq!(progress(), (1, 0, 0), "setup: (login cursor, replaced logins, unexpected requests)");
+
+        let owner = OpenDatabase::new();
+        let reopened = owner.open_with_clock(config(), schema.clone(), OpenPorts::default(), clock.clone(), OpenOptions::default(), None).await.expect("setup: reopen without session ports refused");
+        reopened.set_online(false).await.expect("setup: offline switch refused without session ports");
+        let epoch = reopened.session_epoch();
+        let restricted = reopened.read_row(epoch, "AccountNote".into(), account.clone()).await;
+        let public = reopened.read_row(epoch, "DeviceNote".into(), device).await;
+        reopened.close_database().await.expect("the reopened database must close normally");
+        drop((reopened, owner));
+
+        let owner = OpenDatabase::new();
+        let restored = owner.open_with_clock(config(), schema, ports(), clock.clone(), OpenOptions::default(), None).await.expect("preservation: signed reopen refused");
+        restored.set_online(false).await.expect("preservation: offline switch refused");
+        let status = restored.session_status();
+        let preserved = restored.read_row(restored.session_epoch(), "AccountNote".into(), account).await.map(stored);
+        restored.close_database().await.expect("the restored database must close normally");
+
+        let mut failures = Vec::new();
+        match restricted {
+            Err(DbError::NoSession { .. }) => {}
+            Ok(row) => failures.push(format!("access: expected NoSession, got a successful {}", if row.is_some() { "row" } else { "miss" })),
+            Err(error) => failures.push(format!("access: expected NoSession, got {error:?}")),
+        }
+        if !matches!(public.map(stored), Ok(row) if row == kept_device) { failures.push("access: the device row is unusable without session ports".into()); }
+        if !matches!(status, Ok(status) if status.phase == SessionStanding::Active && status.identity == original.identity) { failures.push("preservation: the original session is not active".into()); }
+        if !matches!(&preserved, Ok(row) if *row == kept_account) { failures.push(format!("preservation: expected the original account row {kept_account:?}, got {preserved:?}")); }
+        if progress() != (1, 0, 0) { failures.push("preservation: the peer saw a new or replaced login or an unexpected request".into()); }
+        assert!(failures.is_empty(), "reopen without session ports:\n{}", failures.join("\n"));
     }).await;
 }
