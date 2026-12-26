@@ -42,6 +42,8 @@ An unexpected entry produces `Mismatch`. Keep the entry intact. For a saved logi
 
 ### When the original key becomes readable
 
+**Do not retry sign-in to recover a saved account in this development build.** In a Rust diagnostic the credential store first failed and then returned empty. A waiting sign-in returned `StateLost`. The database reported an active identity but refused an account row with `NoSession`. A later sign-in succeeded. The refused read does not establish whether the row survived.
+
 The 7.0 design keeps device data available while it checks the key. A matching key restores a confirmed account offline. A pending sign-in still requires confirmation. Previously queued requests keep their order and numbers.
 
 Wait for the completed recovery observation for your slot and foreground signal. Read the account using the new access epoch. A second sign-in against the restored account returns `AlreadyAuthenticated`. This error alone cannot establish that recovery finished. Do not send a sign-in to trigger recovery.
