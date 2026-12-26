@@ -190,14 +190,18 @@ impl SignedPeer {
 /// Loses every `CreateDraft` before the peer, which opens it without admitting it; everything else reaches the peer.
 /// `sends` counts every call on entry, `mutations` the lost creates. The first `held` creates report themselves and fail
 /// when the test lets them; later ones fail at once and signal `excess`. `active` counts the held calls not yet returned.
-/// Of the payloads only the first request identity is kept, for comparison. It holds a credential: never format it.
-pub(super) struct LostCreates { peer: Arc<SignedPeer>, held: usize, lost: tokio::sync::mpsc::Sender<oneshot::Sender<()>>, first: Mutex<Option<([Value; 3], bool)>>, pub sends: AtomicUsize, pub mutations: AtomicUsize, pub active: AtomicUsize, pub excess: Notify }
+/// The first request identity and the first opened create are kept for comparison. Both hold secrets: never format them.
+/// `stamps` keeps one `Stamp` per create, in the order of their numbers.
+pub(super) struct LostCreates { peer: Arc<SignedPeer>, held: usize, lost: tokio::sync::mpsc::Sender<oneshot::Sender<()>>, first: Mutex<Option<([Value; 3], bool)>>, original: Mutex<Option<Value>>, pub stamps: Mutex<Vec<Stamp>>, pub sends: AtomicUsize, pub mutations: AtomicUsize, pub active: AtomicUsize, pub excess: Notify }
+
+/// Request line, audience, issue time and the names of the logical fields that differ from the first create. No secret.
+pub(super) type Stamp = (String, Value, Value, Vec<&'static str>);
 
 impl LostCreates {
     /// The receiver yields one signal per held call, in the order of their entry.
     pub(super) fn new(peer: Arc<SignedPeer>, held: usize) -> (Arc<Self>, tokio::sync::mpsc::Receiver<oneshot::Sender<()>>) {
         let (lost, entries) = tokio::sync::mpsc::channel(1);
-        (Arc::new(Self { peer, held, lost, first: Default::default(), sends: Default::default(), mutations: Default::default(), active: Default::default(), excess: Default::default() }), entries)
+        (Arc::new(Self { peer, held, lost, first: Default::default(), original: Default::default(), stamps: Default::default(), sends: Default::default(), mutations: Default::default(), active: Default::default(), excess: Default::default() }), entries)
     }
 
     /// Whether every create so far carried the filled request id, sequence and credential of the first one.
@@ -213,6 +217,17 @@ impl LostCreates {
             None => *first = Some((identity, filled)),
         }
     }
+
+    /// Numbers one create and records its stamp under one lock, so the stamp at `n - 1` belongs to call `n`.
+    fn stamp(&self, line: String, plain: &Value) -> usize {
+        let mut stamps = self.stamps.lock().unwrap();
+        let mut original = self.original.lock().unwrap();
+        let original = original.get_or_insert_with(|| plain.clone());
+        // Every member of the plain request except the issue time.
+        let changed = ["path", "audience", "kid", "requestId", "sequence", "credential", "responseKey", "body"].into_iter().filter(|field| original[*field] != plain[*field]).collect();
+        stamps.push((line, plain["audience"].clone(), plain["issuedAt"].clone(), changed));
+        self.mutations.fetch_add(1, Ordering::SeqCst) + 1
+    }
 }
 
 #[async_trait::async_trait]
@@ -224,7 +239,7 @@ impl Transport for LostCreates {
         let plain = self.peer.peer.lock().unwrap().open(&request.body);
         if plain["body"]["operationName"] != "CreateDraft" { return self.peer.send(request).await; }
         self.compare(&plain);
-        let call = self.mutations.fetch_add(1, Ordering::SeqCst) + 1;
+        let call = self.stamp(format!("{} {}", request.method, request.url), &plain);
         if call > self.held {
             self.excess.notify_one();
         } else {
