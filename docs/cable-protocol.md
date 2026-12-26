@@ -1,5 +1,7 @@
 # Cable protocol
 
+The close rules below describe the 7.0 design. See the [acceptance checklist](../PLAN-7.md) for current implementation gaps.
+
 `transport::CableLink` implements the cryptographic exchange for `EncryptedConfig.endpoints.cable`. It has no socket, timer, database or credential storage access.
 
 | Call                                             | Result                                                  |
@@ -91,6 +93,9 @@ DBlayer.open(context, encrypted = encrypted, credentials = credentials, modelsJs
 
 `DB.cableCloses()` in Swift and `DBlayer.cableCloses()` in Kotlin give a stream of `CableCloseItem` (`CableCloseStream` in Swift): `ready` when the stream starts, `close` with the `position` and the `CableClose` event (connection id, code, reason, failure, initiator and `intended`), `lost` with the `first` and `last` positions of closes that are gone, and `ended` with an `EndCause` when the stream ends by itself.
 
+The stream belongs to the session. Session termination discards unread reports, including the close that triggered revocation.
+The reader can receive `ended` directly, without a final `close` or `lost` item.
+
 ```swift
 for await item in try DB.cableCloses() {
   switch item {
@@ -160,7 +165,7 @@ An `error` for a subscription contains its `id`, `code` and `retryable`, without
 With `retryable=false`, stop that subscription. Its dependent event streams end with `ended(invalid)`. Other keys for the same model stay active. Windows get no error. The subscription opens again only when a new reader asks for live data. The foreground event and the return of the network do not restart it.
 With `retryable=true`, the readers of `scope.events(Model)` get `gap`, and the subscription retries after backoff.
 Code spelling never selects retry behavior. For example, `REFUSED` can stop or retry according to the flag.
-Removing the last subscription closes the socket without cable retry attempts, timers or a new connection.
+Removing the last subscription stops retries and keepalive. Only the 2-second close deadline remains while the socket drains.
 Other active subscriptions keep using their connection when one subscription is refused.
 
 An authenticated `closing` still closes the connection as requested by the peer.
@@ -196,7 +201,7 @@ If no pong arrives within 10 seconds, the client closes the socket and reopens i
 A pong confirms the outstanding ping only when it echoes that ping's `ts`, so delayed pongs cannot confirm a later ping.
 The pending socket receive survives timer, subscription and cancellation events until it returns a frame or the connection closes.
 The client reads its credential before opening a socket. A handshake timeout closes the socket.
-Without subscriptions there are no connections and no timers. Failed opens and closes before any admitted subscription data increase the reconnect delay.
+After the last socket drains, no subscription means no connection or timer. Failed opens and closes before any admitted subscription data increase the reconnect delay.
 The first delay ranges from 800 to 1,000 ms. The ceiling doubles to 30 s. Jitter subtracts up to 20% from each ceiling.
 Each session owns its jitter seed, allocated from an atomic session counter without reading a clock.
 Only admitted subscription data resets the counter. Ready, `subscribed` alone and data awaiting confirmation leave it unchanged.
@@ -210,17 +215,23 @@ Once DBLayer accepts the limit, it keeps the deadline for that session even when
 For example, if the server requests 8 seconds and a reader returns after 1 second, 7 seconds remain.
 The client waits for the later of the local retry deadline and the server deadline. A new session starts without the previous session's pause.
 The last cancellation, offline transition or transport drop interrupts a pending socket open or handshake receive.
+For an open socket the native close observer remains until completion or the drain deadline.
+Renewed demand in the same session waits for this decision. Database shutdown cancels the socket without waiting for the peer.
 The platform observer reports the connection state to the core, which passes it to the transport.
 
 | Close                                                    | Result                                                                                         |
 | -------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| HTTP 401 or 403 during open, a session error during open | Reopen with backoff, like a dropped connection                                                 |
-| 4401                                                     | The session ends like after a revoked answer. No socket reopens                                |
+| HTTP 401 or 403, opening errors without verified revocation, unbound 4401 | Preserve the session and reopen with backoff when eligible. |
+| Verified 4401 on a profile with revocation | End the bound session. No socket reopens for it. |
 | 4403, ACCOUNT_LOCKED or LOGGED_OUT                       | Reopen with backoff, like a dropped connection                                                 |
 | 4429                                                     | Reopen after the longer of the backoff and `retryAfter` seconds of a JSON close reason, 5 s without it |
 | 1003, 1006, 4400, 4408, 4409, 4430, 4500, 4503           | Reopen immediately if this connection delivered admitted data. Otherwise apply backoff. |
 
-Only close code 4401 ends the session. Cable receives only the function that reads the credential.
+Only verified 4401 ends the session. An authenticated closing message carries the peer code and reason.
+For a native close, the secure origin must be verified and the client must have sent the credential hello for the pinned challenge.
+The initial upgrade identifies no credential. A native 4401 before the challenge cannot revoke a session.
+Report that close to the socket observer. Keep it out of the account refusal stream.
+The first admitted terminal decides the outcome. A later native acknowledgement cannot replace it.
 A subscription failure never reaches the `error` of a list or entity stream: windows keep their own load state. User-initiated configuration requests and queries remain available.
 `DbError` keeps socket close codes and GraphQL extensions. Kotlin exposes the same data through `DbException`.
 

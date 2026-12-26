@@ -151,8 +151,8 @@ impl SignedPeer {
                 return reply;
             }
             let wanted = if generation == 2 || generation == 3 { 4 } else { 3 };
-            // Generations 7 and 8 answer whatever vector the reuse rule actually leaves for the wire.
-            let admitted = |ids: &Vec<Value>| (matches!(generation, 7 | 8) || ids.len() == wanted) && ids.iter().all(Value::is_string);
+            // Generations 7, 8 and 20 answer whatever vector the reuse rule actually leaves for the wire.
+            let admitted = |ids: &Vec<Value>| (matches!(generation, 7 | 8 | 20) || ids.len() == wanted) && ids.iter().all(Value::is_string);
             let Some(ids) = body["variables"]["ids"].as_array().filter(|ids| admitted(ids)) else {
                 return self.refuse(&plain);
             };
@@ -169,8 +169,8 @@ impl SignedPeer {
             if generation == 11 { nodes.push(json!({"__typename":"Note","id":"4","text":"4-11","rank":generation})); }
             // Generation 14 is one position long by a null alone: every sent ID in place, then a null without an error.
             if generation == 14 { nodes.push(Value::Null); }
-            // The generation 6 refusal below carries no data, so it answers no vector.
-            let answered = (generation != 6).then_some(nodes.len());
+            // The refusals of generations 6 and 20 below carry no data, so they answer no vector.
+            let answered = (!matches!(generation, 6 | 20)).then_some(nodes.len());
             let moved = (0..nodes.len()).filter(|at| ids.get(*at) != Some(&nodes[*at]["id"])).collect();
             let signed = plain["credential"].is_string() && plain["credential"] == *self.credential.lock().unwrap();
             self.exchanges.lock().unwrap().push(Exchange { line: format!("{} {}", request.method, request.url), signed, operation: body["operationName"].clone(), document: json!(document), variables: body["variables"].clone(), generation, answered, moved });
@@ -178,6 +178,8 @@ impl SignedPeer {
             let reply = match failed {
                 // Generation 6 refuses the whole exchange: one pathless error without extensions and no data.
                 _ if generation == 6 => json!({"errors":[{"message":"node lookup refused"}]}),
+                // Generation 20 refuses the credential of the exchange with the documented code (docs/server-sync.md).
+                _ if generation == 20 => json!({"errors":[{"message":"authentication refused","extensions":{"code":"UNAUTHENTICATED"}}]}),
                 Some(at) if generation == 4 => json!({"data":{"nodes":nodes},"errors":[{"message":"text resolver failed","path":["nodes",at,"text"]}]}),
                 _ => json!({"data":{"nodes":nodes}}),
             };
