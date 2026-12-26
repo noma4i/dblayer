@@ -163,11 +163,16 @@ fn duplicate_source_name_is_refused_at_the_later_declaration() {
 fn source_name_out_of_place_or_followed_by_a_second_symbol_is_refused_at_that_symbol() {
     let directory = tempfile::tempdir().expect("temporary directory");
 
-    let control = "\nsource :catalog, adapter: :rest, auth: :bearer\n";
-    match compiled(directory.path(), control) {
-        Ok(descriptor) if local_note(&descriptor) => {}
-        // A refused valid declaration earns no credit for any refusal.
-        outcome => panic!("control `{}`: {outcome:?}", control.trim()),
+    for control in [
+        "\nsource :catalog, adapter: :rest, auth: :bearer\n",
+        // The options start left of the name, so only the line puts the name first.
+        "\nsource :catalog,\n  adapter: :rest, auth: :bearer\n",
+    ] {
+        match compiled(directory.path(), control) {
+            Ok(descriptor) if local_note(&descriptor) => {}
+            // A refused valid declaration earns no credit for any refusal.
+            outcome => panic!("control `{}`: {outcome:?}", control.trim()),
+        }
     }
 
     let mut failures = Vec::new();
@@ -178,21 +183,30 @@ fn source_name_out_of_place_or_followed_by_a_second_symbol_is_refused_at_that_sy
             "source :catalog, :extra, adapter: :rest, auth: :bearer",
             ":extra",
         ),
+        // The name stands left of the option, so only the line puts it after.
+        (
+            "source adapter: :rest,\n  :catalog, auth: :bearer",
+            ":catalog",
+        ),
     ] {
         assert!(
             declaration.is_ascii(),
             "byte offsets are columns only for ASCII"
         );
-        let start = declaration.find(offending).expect("the offending symbol") + 1;
+        let (index, start) = declaration
+            .lines()
+            .enumerate()
+            .find_map(|(index, line)| line.find(offending).map(|at| (index, at + 1)))
+            .expect("the offending symbol");
         let columns = start..start + offending.len();
 
-        // The declaration sits on line 2, so a diagnostic at the start of a file never matches.
+        // The declaration starts on line 2, so a diagnostic at the start of a file never matches.
         match compiled(directory.path(), &format!("\n{declaration}\n")) {
             Ok(descriptor) => failures.push(format!("`{declaration}`: accepted: {descriptor}")),
             Err(errors) => {
                 let located = errors.iter().any(|found| {
                     Path::new(&found.file).ends_with("sources.dbl")
-                        && found.error.line == 2
+                        && found.error.line == index + 2
                         && columns.contains(&found.error.column)
                 });
                 if !located {
