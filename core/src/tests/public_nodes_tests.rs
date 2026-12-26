@@ -676,10 +676,10 @@ async fn saved_login_reopened_without_credential(case: &str, empty: Option<Arc<V
             Err(_) => failures.push("access: expected NoSession, got another error".into()),
         }
         if !matches!(public.map(stored), Ok(row) if row == kept_device) { failures.push("access: the device row is unusable without a credential".into()); }
+        for (when, status) in [("at open", at_open), ("after the reads", inactive)] {
+            if !matches!(status, Ok(status) if status.phase != SessionStanding::Active && status.identity.is_none()) { failures.push(format!("access: no readable status without an active account or identity {when}")); }
+        }
         if let Some(vault) = &empty {
-            for (when, status) in [("at open", at_open), ("after the reads", inactive)] {
-                if !matches!(status, Ok(status) if status.phase != SessionStanding::Active) { failures.push(format!("access: no readable status of an inactive account {when}")); }
-            }
             if during_middle != 0 { failures.push(format!("access: {during_middle} transport attempts over an empty store")); }
             if !matches!(vault.get(), Ok(None)) { failures.push("access: a credential appeared in the empty store".into()); }
         }
