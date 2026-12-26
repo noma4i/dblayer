@@ -191,8 +191,9 @@ impl SignedPeer {
 /// `sends` counts every call on entry, `mutations` the lost creates. The first `held` creates report themselves and fail
 /// when the test lets them; later ones fail at once and signal `excess`. `active` counts the held calls not yet returned.
 /// The first request identity and the first opened create are kept for comparison. Both hold secrets: never format them.
-/// `stamps` keeps one `Stamp` per create, in the order of their numbers.
-pub(super) struct LostCreates { peer: Arc<SignedPeer>, held: usize, lost: tokio::sync::mpsc::Sender<oneshot::Sender<()>>, first: Mutex<Option<([Value; 3], bool)>>, original: Mutex<Option<Value>>, pub stamps: Mutex<Vec<Stamp>>, pub sends: AtomicUsize, pub mutations: AtomicUsize, pub active: AtomicUsize, pub excess: Notify }
+/// `stamps` keeps one `Stamp` per create, in the order of their numbers. The create numbered by `refuse_time` is
+/// answered with the time refusal of the wire instead of being lost.
+pub(super) struct LostCreates { peer: Arc<SignedPeer>, held: usize, lost: tokio::sync::mpsc::Sender<oneshot::Sender<()>>, first: Mutex<Option<([Value; 3], bool)>>, original: Mutex<Option<Value>>, refusal: Mutex<Option<(usize, i64)>>, pub stamps: Mutex<Vec<Stamp>>, pub sends: AtomicUsize, pub mutations: AtomicUsize, pub active: AtomicUsize, pub excess: Notify }
 
 /// Request line, audience, issue time and the names of the logical fields that differ from the first create. No secret.
 pub(super) type Stamp = (String, Value, Value, Vec<&'static str>);
@@ -201,8 +202,11 @@ impl LostCreates {
     /// The receiver yields one signal per held call, in the order of their entry.
     pub(super) fn new(peer: Arc<SignedPeer>, held: usize) -> (Arc<Self>, tokio::sync::mpsc::Receiver<oneshot::Sender<()>>) {
         let (lost, entries) = tokio::sync::mpsc::channel(1);
-        (Arc::new(Self { peer, held, lost, first: Default::default(), original: Default::default(), stamps: Default::default(), sends: Default::default(), mutations: Default::default(), active: Default::default(), excess: Default::default() }), entries)
+        (Arc::new(Self { peer, held, lost, first: Default::default(), original: Default::default(), refusal: Default::default(), stamps: Default::default(), sends: Default::default(), mutations: Default::default(), active: Default::default(), excess: Default::default() }), entries)
     }
+
+    /// Answers create number `call` with an empty HTTP 400 that carries `server_seconds` as `X-Server-Time`.
+    pub(super) fn refuse_time(&self, call: usize, server_seconds: i64) { *self.refusal.lock().unwrap() = Some((call, server_seconds)); }
 
     /// Whether every create so far carried the filled request id, sequence and credential of the first one.
     pub(super) fn one_identity(&self) -> bool { self.first.lock().unwrap().as_ref().is_some_and(|(_, unchanged)| *unchanged) }
@@ -249,7 +253,11 @@ impl Transport for LostCreates {
             let _ = tokio::time::timeout(Duration::from_secs(2), proceeded).await;
             self.active.fetch_sub(1, Ordering::SeqCst);
         }
-        RawOutcome::Failed { failure: RawFailure::deadline() }
+        let refusal = *self.refusal.lock().unwrap();
+        match refusal {
+            Some((refused, seconds)) if refused == call => RawOutcome::Response { status: 400, etag: None, body: String::new(), server_time: Some(seconds.to_string()) },
+            _ => RawOutcome::Failed { failure: RawFailure::deadline() },
+        }
     }
     async fn open_cable(&self, url: String, headers: HashMap<String, String>, timeout: u64, events: Arc<dyn CableEvents>) -> CableOutcome { self.peer.open_cable(url, headers, timeout, events).await }
     async fn put(&self, target: PutTarget, file: PutFile, identity: TransferIdentity, progress: Arc<ByteProgress>) -> RawOutcome { self.peer.put(target, file, identity, progress).await }

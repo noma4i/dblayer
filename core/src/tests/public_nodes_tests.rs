@@ -1421,3 +1421,85 @@ async fn exhausted_numbered_create_stays_parked_after_reopen() {
             "outcome: (first event after the online switch, creates, other sends, one request identity), with no resume");
     }).await;
 }
+
+/// A server time no test clock of these cycles reaches, so a create issued at or after it used the time of the refusal.
+const REFUSAL_SECONDS: i64 = 1_900_000_000;
+
+/// The cycle of one create whose call `refused` gets the time refusal. Every other call is lost.
+///
+/// It proves transmission only. A pair parked at the ceiling and a pair removed as finally refused give the same
+/// observations here: the reason of the parked state and the pair it keeps for an explicit resume stay unproven.
+async fn create_refused_for_time(refused: usize) {
+    let keys = Peer::new();
+    within(async {
+        let QueuedDraft { database, transport, mut entries, clock, accepted, _directory, .. } = queued_draft(keys).await;
+        transport.refuse_time(refused, REFUSAL_SECONDS);
+        let operation = accepted.operation;
+
+        // The clock moves only after an ordinary loss. After the refused call it stands still.
+        let mut armed = clock.armed();
+        for call in 1..=DURABLE_SENDS {
+            let entry = tokio::time::timeout(Duration::from_secs(2), entries.recv()).await.unwrap_or_else(|_| panic!("setup: no call {call} within 2 s"));
+            let proceed = entry.expect("setup: the call channel closed");
+            armed = clock.armed();
+            proceed.send(()).unwrap_or_else(|_| panic!("setup: call {call} left its hold early"));
+            if call < DURABLE_SENDS && call != refused {
+                tokio::time::timeout(Duration::from_secs(2), clock.await_armed(armed)).await.unwrap_or_else(|_| panic!("setup: no retry timer after call {call} within 2 s"));
+                assert_eq!(transport.active.load(Ordering::SeqCst), 0, "setup: the clock would move over call {call} in flight");
+                clock.advance(37_000);
+            }
+        }
+
+        // A create above the allowance leaves before the waiter can end, so `biased` reports it first. A retry
+        // timer armed instead is run, so the create behind it is seen at the transport and not guessed.
+        let first = {
+            let waiter = database.confirmed(accepted, false);
+            tokio::pin!(waiter);
+            let first = async {
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = transport.excess.notified() => break "excess create at the transport",
+                        ended = &mut waiter => break match ended {
+                            Err(DbError::Rejected { kept: true, .. }) => "kept failure",
+                            _ => "another outcome",
+                        },
+                        _ = clock.await_armed(armed) => {
+                            assert_eq!(transport.active.load(Ordering::SeqCst), 0, "setup: the clock would move over an active send before the outcome");
+                            armed = clock.armed();
+                            clock.advance(37_000);
+                        }
+                    }
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(2), first).await.expect("inconclusive, not a product verdict: no outcome and no excess create")
+        };
+        // A corrected send put behind a timer of the parked operation gets its time, as in V760.
+        let mut settled = first;
+        if settled == "kept failure" {
+            settled = session_marker(&database, &transport, "after the failure").await;
+            assert_eq!(transport.active.load(Ordering::SeqCst), 0, "setup: the clock would move over an active send after the outcome");
+            clock.advance(60_000);
+            if settled == "refused" { settled = session_marker(&database, &transport, "after the clock step").await; }
+            if settled == "refused" { settled = session_marker(&database, &transport, "after the timer turn").await; }
+        }
+        let shown = shown_queue(&database, operation).await;
+        assert_eq!(close_outcome(database).await, "closed", "setup: close after the refused cycle");
+
+        // Counted after close, so a late create cannot escape the count.
+        let creates = transport.mutations.load(Ordering::SeqCst);
+        let stamps = transport.stamps.lock().unwrap().clone();
+        // (number, issue time) of the calls issued with the time of the refusal.
+        let corrected: Vec<(usize, i64)> = stamps.iter().enumerate().filter_map(|(at, (_, _, issued, _))| issued.as_i64().filter(|issued| *issued >= REFUSAL_SECONDS).map(|issued| (at + 1, issued))).collect();
+        // The basis lasts until settlement: every later call of the allowance carries it. At the ceiling none may
+        // follow. The clock stands still since the refusal, so the time is exact.
+        let expected: Vec<(usize, i64)> = (refused + 1..=DURABLE_SENDS).map(|call| (call, REFUSAL_SECONDS)).collect();
+        let kept = vec![(true, "Draft".to_owned(), "create".to_owned(), crate::ffi::OperationQueueStatus::Failed, DURABLE_SENDS)];
+        assert_eq!((first, settled, shown, creates, corrected), ("kept failure", "refused", kept, DURABLE_SENDS, expected),
+            "outcome: (first event, last marker, queue at the end, creates through close, calls issued with the refusal time), with no resume");
+    }).await;
+}
+
+/// V762: the last send of the allowance is refused for time, so no corrected copy may leave.
+#[tokio::test(flavor = "multi_thread")]
+async fn time_refusal_of_the_last_allowed_create_sends_no_corrected_copy() { create_refused_for_time(DURABLE_SENDS).await }
