@@ -472,3 +472,58 @@ async fn malformed_local_partition_is_refused_before_any_file() {
         assert!(failures.is_empty(), "malformed local partition:\n{}", failures.join("\n"));
     }).await;
 }
+
+/// V813: with no session ports and no login, a device-local create saves. The same create on an account or subject model
+/// gives `NoSession` at the same epoch, and the handle still saves device rows after each refusal.
+/// Not covered: a restricted row left by a refused create, because no restricted read is admitted without a login.
+#[tokio::test(flavor = "multi_thread")]
+async fn local_creates_without_session_ports_save_device_rows_and_refuse_account_and_subject_rows() {
+    within(async {
+        let directory = tempfile::tempdir().unwrap();
+        let models: Vec<_> = [("DeviceNote", "device"), ("AccountNote", "account"), ("SubjectNote", "subject")].into_iter().map(|(name, scope)| {
+            let mut model = ModelSpec::new(name, vec![FieldSpec::scalar("id", ScalarKind::Id), FieldSpec::scalar("text", ScalarKind::Str)]);
+            model.storage = Storage::Local;
+            let mut declared = serde_json::to_value(model).unwrap();
+            declared["partition"] = scope.into();
+            declared
+        }).collect();
+        let path = directory.path().join("creates.sqlite").to_str().unwrap().to_owned();
+        let schema = serde_json::json!({"models": models}).to_string();
+        let database = OpenDatabase::new().open(Config { path: Some(path) }, schema, OpenOptions::default(), OpenPorts::default(), None).await.expect("setup: the mixed schema must open without a login");
+        let epoch = database.session_epoch();
+        // One epoch and one payload for every model: only the declared ownership differs.
+        let create = |model: &str| database.create(epoch, model.into(), r#"{"text":"fresh"}"#.into(), "{}".into());
+        let cells = || vec![Cell::Text { value: "fresh".into() }];
+
+        let first = create("DeviceNote").await.expect("setup: the device create must save").optimistic_value.expect("setup: local create returned no row");
+        let mut expected = vec![(first.id, cells())];
+        let mut failures = Vec::new();
+        for restricted in ["AccountNote", "SubjectNote"] {
+            match create(restricted).await {
+                Err(DbError::NoSession { .. }) => {}
+                other => failures.push(format!("{restricted} create: expected NoSession, got {:?}", other.map(|_| "a receipt"))),
+            }
+            match create("DeviceNote").await.map(|receipt| receipt.optimistic_value) {
+                Ok(Some(row)) => expected.push((row.id, cells())),
+                Ok(None) => failures.push(format!("device create after {restricted}: a receipt without a row")),
+                Err(error) => failures.push(format!("device create after {restricted}: {error:?}")),
+            }
+        }
+
+        // The device list shows that the accepted creates were stored. It says nothing about the restricted models.
+        let listed = QuerySpec { model: "DeviceNote".into(), relation: None, params_json: "{}".into(), conditions: Vec::new(), order: Vec::new(), limit: None, offset: None, refresh_on_connect: false };
+        match database.read_query(epoch, listed).await {
+            Ok(rows) => {
+                let mut found: Vec<_> = rows.into_iter().map(|row| (row.id, row.cells)).collect();
+                found.sort_by(|left, right| left.0.cmp(&right.0));
+                expected.sort_by(|left, right| left.0.cmp(&right.0));
+                if found != expected { failures.push(format!("device list: expected {expected:?}, got {found:?}")); }
+            }
+            Err(error) => failures.push(format!("device list: {error:?}")),
+        }
+        let current = database.session_epoch();
+        if current != epoch { failures.push(format!("epoch changed during the creates: {epoch} became {current}")); }
+        database.close_database().await.expect("the database must close normally");
+        assert!(failures.is_empty(), "local creates without session ports:\n{}", failures.join("\n"));
+    }).await;
+}
