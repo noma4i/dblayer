@@ -9,7 +9,7 @@ use super::reactive_end_tests::bounded;
 use super::signed_nodes_peer::{Exchange, LockedPort, SignedPeer, Vault};
 use crate::ffi::{CredentialStore, DbError, EncryptedConfig, EncryptedEndpoints, EncryptedOperationClass, EncryptedSessionOperation, TestClock, WireRow};
 use crate::ffi::{ByteProgress, CableEvents, CableOutcome, Cell, Config, Database, HttpRequest, OpenDatabase, OpenOptions, OpenPorts, OperationDefinition, PutFile, PutTarget, RawFailure, RawOutcome, SessionStanding, Transport};
-use crate::ffi::{EndCause, QueryOrder, QuerySpec, ReadClaim, ReadRequest, ReadStream, ReadValue};
+use crate::ffi::{EndCause, OperationInfo, QueryOrder, QuerySpec, ReadClaim, ReadRequest, ReadStream, ReadValue};
 use crate::schema::{ActionDeclaration, Coverage, FieldSpec, ModelSpec, NodeRead, RelationSpec, RemoteShape, RemoteSpec, RootShape, Storage};
 use crate::test_wait::within;
 use crate::transport::{SessionCode, TransferIdentity};
@@ -1145,5 +1145,86 @@ async fn numbered_create_document_fallback_keeps_the_original_pair() {
         completed["body"].as_object_mut().expect("outcome: no body").remove("query");
         let differing = ["path", "audience", "kid", "requestId", "sequence", "credential", "responseKey", "body"].into_iter().filter(|field| hash[*field] != completed[*field]).collect::<Vec<_>>();
         assert_eq!(differing, Vec::<&str>::new(), "outcome: logical fields the fallback changed");
+    }).await;
+}
+
+/// The peer decides and executes each request; the reply to the first full document is then lost.
+struct LostDocumentReply { peer: Arc<SignedPeer>, hold: Mutex<Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)>> }
+
+#[async_trait::async_trait]
+impl Transport for LostDocumentReply {
+    fn app_headers(&self) -> HashMap<String, String> { self.peer.app_headers() }
+    fn rotate_connections(&self) {}
+    async fn send(&self, request: HttpRequest) -> RawOutcome {
+        let answer = self.peer.send(request).await;
+        if self.peer.handoffs.lock().unwrap().last() != Some(&"document") { return answer; }
+        let held = self.hold.lock().unwrap().take();
+        let Some((arrived, released)) = held else { return answer };
+        let _ = arrived.send(());
+        let _ = tokio::time::timeout(Duration::from_secs(6), released).await;
+        RawOutcome::Failed { failure: RawFailure::deadline() }
+    }
+    async fn open_cable(&self, url: String, headers: HashMap<String, String>, timeout: u64, events: Arc<dyn CableEvents>) -> CableOutcome { self.peer.open_cable(url, headers, timeout, events).await }
+    async fn put(&self, target: PutTarget, file: PutFile, identity: TransferIdentity, progress: Arc<ByteProgress>) -> RawOutcome { self.peer.put(target, file, identity, progress).await }
+}
+
+async fn queued(database: &Database) -> Vec<OperationInfo> {
+    let stream = database.subscribe_values(database.session_epoch(), ReadRequest::Operations);
+    let Ok(ReadClaim::Claimed { reader }) = tokio::time::timeout(Duration::from_secs(1), stream.claim_reader()).await else { panic!("setup: the queue was not claimed") };
+    let Ok(Some(ReadValue::Operations { items, .. })) = bounded("queue", stream.pull(reader)).await else { panic!("setup: no first queue value") };
+    items
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn discard_of_an_executed_unanswered_create_is_in_flight_after_offline_reopen() {
+    let (peer, server_key, pin) = Peer::new();
+    within(async {
+        let mut model = ModelSpec::new("Draft", vec![FieldSpec::scalar("id", ScalarKind::Id), FieldSpec::scalar("text", ScalarKind::Str)]);
+        model.storage = Storage::Disk;
+        let mut create = ActionDeclaration::new("create", RootShape::Upsert);
+        (create.mutation, create.root) = (Some("CreateDraft".into()), Some("createDraft".into()));
+        model.actions.push(create);
+        let schema = json!({"models":[model],"operations":[]}).to_string();
+        let document = "mutation CreateDraft($text: String!) { createDraft(text: $text) { __typename id text } }";
+        let (directory, http, vault) = (tempfile::tempdir().unwrap(), Arc::new(SignedPeer::new(peer)), Arc::new(Vault::default()));
+        let open = |executor: Arc<dyn Transport>| {
+            let config = Config { path: Some(directory.path().join("discard.sqlite").to_str().unwrap().to_owned()) };
+            let mut ports = signed_ports(http.clone(), server_key.clone(), pin.clone(), vault.clone());
+            ports.executor = Some(executor);
+            let options = OpenOptions { operations: vec![OperationDefinition { name: "CreateDraft".into(), document: document.into() }] };
+            let schema = schema.clone();
+            async move { OpenDatabase::new().open_with_clock(config, schema, ports, TestClock::new(1_000), options, None).await.expect("setup: signed open refused") }
+        };
+
+        let ((arrived, arrival), (release, released)) = (tokio::sync::oneshot::channel(), tokio::sync::oneshot::channel());
+        let database = open(Arc::new(LostDocumentReply { peer: http.clone(), hold: Mutex::new(Some((arrived, released))) })).await;
+        database.set_online(true).await.expect("setup: online switch refused");
+        database.session_call("signIn".into(), json!({"value":"account"}).to_string()).await.expect("setup: login refused");
+        let accepted = database.create(database.session_epoch(), "Draft".into(), r#"{"text":"held"}"#.into(), "{}".into()).await.expect("setup: create refused");
+        tokio::time::timeout(Duration::from_secs(2), arrival).await.expect("setup: no full document within 2 s").expect("setup: arrival signal lost");
+        assert_eq!(close_outcome(database).await, "closed", "setup: close over the unanswered full document");
+        drop(release);
+        let admitted = || http.exchanges.lock().unwrap().iter().map(|one| (one.signed, one.document.clone(), one.variables.clone())).collect::<Vec<_>>();
+        let sent = || (http.handoffs.lock().unwrap().clone(), http.attempts.load(Ordering::SeqCst));
+        assert_eq!(admitted(), [(true, json!(document), json!({"text":"held"}))], "setup: the full document did not execute once");
+        assert_eq!(sent(), (FIRST.to_vec(), 3), "setup: (forms, attempts) before the reopen");
+
+        // Offline: `set_online` is never called on this open.
+        let database = open(http.clone()).await;
+        let before = queued(&database).await;
+        assert!(before.len() == 1 && accepted.operation == Some(before[0].seq), "setup: the reopened queue does not hold the original create");
+        let discarded = tokio::time::timeout(Duration::from_secs(2), database.discard(database.session_epoch(), "Draft".into(), before[0].row_id.clone(), None)).await;
+        let decision = match discarded {
+            Err(_) => "no outcome within 2 s",
+            Ok(Ok(())) => "accepted",
+            Ok(Err(DbError::InFlight { .. })) => "in flight",
+            Ok(Err(DbError::NotFound { .. })) => "not found",
+            Ok(Err(_)) => "another refusal",
+        };
+        let after = queued(&database).await;
+        assert_eq!(close_outcome(database).await, "closed", "cleanup: close after discard");
+
+        assert_eq!(sent(), (FIRST.to_vec(), 3), "setup: an offline open or discard reached the transport");
+        assert_eq!((decision, after.len(), after == before), ("in flight", 1, true), "outcome: (discard, queued operations, queue unchanged)");
     }).await;
 }
