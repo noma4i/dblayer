@@ -2113,7 +2113,9 @@ async fn signed_reset_without_a_new_login_commits_a_device_create_and_refuses_an
 
 /// V818: a signed `account` local row is not widened by an explicit `device` target without mapping or ports, on two
 /// consecutive opens of one opener. Before them the unchanged `account` file opens without ports and gives `NoSession`.
-/// An account file on its own opener, from creation to recovery, refuses the same declaration over its original ports.
+/// An account file on its own opener, from creation to recovery, refuses the same declaration over its original ports,
+/// also on two consecutive opens. After an accepted open the next one starts from a possibly changed file: it then
+/// proves nothing about a retry after a refusal.
 /// A signed `device` history keeps its row without ports; with ports it is Active with its identity before and after.
 /// Not covered: nullable addition, subject scope, another account, erasure.
 #[tokio::test(flavor = "multi_thread")]
@@ -2212,9 +2214,11 @@ async fn unmapped_account_rows_refuse_a_device_declaration_on_each_retry() {
             eprintln!("target open {attempt}: {}", outcome.as_deref().unwrap_or("Config(InvalidFormat)"));
             failures.extend(outcome.map(|what| format!("target open {attempt}: {what}")));
         }
-        let outcome = judged(signed("ported.sqlite", "device", &ported_stand).await, &ported_id, &ported_kept, Some(ported_identity)).await;
-        eprintln!("signed target open: {}", outcome.as_deref().unwrap_or("Config(InvalidFormat)"));
-        failures.extend(outcome.map(|what| format!("signed target open: {what}")));
+        for attempt in 1..=2 {
+            let outcome = judged(signed("ported.sqlite", "device", &ported_stand).await, &ported_id, &ported_kept, Some(ported_identity)).await;
+            eprintln!("signed target open {attempt}: {}", outcome.as_deref().unwrap_or("Config(InvalidFormat)"));
+            failures.extend(outcome.map(|what| format!("signed target open {attempt}: {what}")));
+        }
 
         for (name, partition, stand, id, kept, identity) in originals {
             match signed(name, partition, stand).await {

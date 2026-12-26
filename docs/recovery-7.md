@@ -23,6 +23,10 @@ The original diagnostic exposed the device row under the account declaration wit
 
 The reverse change can expose account data. On a temporary database, the unchanged account declaration denied a read without session ports. After changing only the partition to `:device`, two consecutive opens without ports returned the original row. Keep the original partition until ownership is verified.
 
+We repeated the change on a separate database with the original session ports.
+Both opens accepted the change and returned the original row offline with the same account active.
+The first open succeeded, so the second could have read a changed file. A retry after refusal remains unverified.
+
 For older databases, identify the writer and its model declarations before migration. An identical table layout cannot establish ownership. A saved login can belong to an account that signed in after the row was created.
 
 ### Restoring a signed database
