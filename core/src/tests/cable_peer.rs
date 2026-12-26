@@ -30,8 +30,9 @@ fn decoded(text: &str) -> Vec<u8> { URL_SAFE_NO_PAD.decode(text).unwrap() }
 /// One act of a socket, named by the order of its open. `Sent` holds the decrypted client frame, `Closed` the code of the
 /// client. `Held` is a frame whose native send a test keeps pending. Without a release that send ends in one of two ways:
 /// `Abandoned`, the client dropped it, or `Refused`, it returned false after `cancel`.
+/// `Binary` is the one act of the server side here: its binary callback is about to run.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) enum Entry { Opened(usize), Sent(usize, Value), Held(usize, Value), Abandoned(usize), Refused(usize), Closed(usize, u16), Cancelled(usize) }
+pub(super) enum Entry { Opened(usize), Sent(usize, Value), Held(usize, Value), Abandoned(usize), Refused(usize), Closed(usize, u16), Cancelled(usize), Binary(usize) }
 
 /// The subscribe whose native send a test keeps pending, by its document, and the release of that send.
 type HeldSend = Arc<Mutex<Option<(String, oneshot::Receiver<()>)>>>;
@@ -53,11 +54,17 @@ fn record(journal: &watch::Sender<Journal>, entry: Entry) {
 }
 
 /// What the server side of one socket hands to the client, in order.
-enum Wire { Challenge(Value), Confirm(Value), Key([u8; 32]), Frame(Value), Hold(oneshot::Receiver<()>), Reached(oneshot::Sender<()>), Ended(u16), Cancel }
+enum Wire { Challenge(Value), Confirm(Value), Key([u8; 32]), Frame(Value), Binary(usize), Hold(oneshot::Receiver<()>), Reached(oneshot::Sender<()>), Ended(u16), Cancel }
 
 fn queue(journal: &watch::Sender<Journal>, wire: &mpsc::Sender<Wire>, item: Wire) {
     // A closed queue is an ended socket, a full one lost evidence.
     if matches!(wire.try_send(item), Err(mpsc::error::TrySendError::Full(_))) { journal.send_modify(|journal| journal.dropped = true); }
+}
+
+/// Journals the call and then makes it, so every close made inside it comes later in the journal.
+fn binary(journal: &watch::Sender<Journal>, socket: usize, events: &dyn CableEvents) {
+    record(journal, Entry::Binary(socket));
+    events.binary(vec![0]);
 }
 
 /// The one caller of the client events of a socket. It numbers and seals the frames, so no lock is held over a callback.
@@ -91,6 +98,7 @@ async fn deliver(mut wire: mpsc::Receiver<Wire>, events: Arc<dyn CableEvents>, j
                 let token = [header, String::new(), URL_SAFE_NO_PAD.encode(iv), URL_SAFE_NO_PAD.encode(text), URL_SAFE_NO_PAD.encode(tag)].join(".");
                 events.frame(json!({"identifier":identifier,"message":{"frame":token}}).to_string());
             }
+            Wire::Binary(socket) => binary(&journal, socket, &*events),
             // What is queued behind stays on the wire, in order, until the release.
             // A dropped sender is no release: the order its holder wanted is lost.
             Wire::Hold(released) => if !matches!(tokio::time::timeout(deadline.saturating_duration_since(tokio::time::Instant::now()), released).await, Ok(Ok(()))) {
@@ -166,6 +174,15 @@ impl CableTransport {
         queue(&self.journal, &wire, Wire::Reached(reached));
         delivered
     }
+
+    /// Sends one binary frame on an established socket, after every frame queued on it before.
+    pub(super) fn push_binary(&self, socket: usize) {
+        let wire = self.wires.lock().unwrap()[socket].clone();
+        queue(&self.journal, &wire, Wire::Binary(socket));
+    }
+
+    /// Reports one binary frame of a socket whose delivery has not started yet. The caller is then its one caller.
+    pub(super) fn report_binary(&self, socket: usize, events: &dyn CableEvents) { binary(&self.journal, socket, events); }
 
     /// Sends one server frame on an established socket, after every frame queued on it before.
     pub(super) fn push(&self, socket: usize, body: Value) {

@@ -11,3 +11,4 @@ mod reactive_claim_tests;
 mod reactive_cause_tests;
 mod reactive_backlog_tests;
 mod durable_open_tests;
+mod cable_rejection_tests;
