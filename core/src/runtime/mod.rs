@@ -20,6 +20,8 @@ mod published;
 mod retry;
 mod sync;
 mod threaded;
+#[cfg(test)]
+mod tests;
 
 pub use append_log::AppendLog;
 pub use cell::EffectRunner;

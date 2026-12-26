@@ -18,6 +18,14 @@ extern "C" fn arm_test_deadline() {
     });
 }
 
+/// Loom has no timed join. Only an `--exact` process has the deadline above armed, so a join anywhere else is refused.
+#[cfg(dblayer_loom)]
+#[track_caller]
+pub(crate) fn join_in_bounded_child(thread: loom::thread::JoinHandle<()>) {
+    assert!(std::env::args().any(|argument| argument == "--exact"), "a loom join runs only in a process with the test deadline armed");
+    thread.join().expect("a loom thread panicked");
+}
+
 #[track_caller]
 pub(crate) fn within<T>(work: impl std::future::Future<Output = T>) -> impl std::future::Future<Output = T> {
     let location = std::panic::Location::caller();
