@@ -16,3 +16,4 @@ mod cable_send_end_tests;
 mod write_reopen_tests;
 mod scope_shape_tests;
 mod signed_addition_tests;
+mod independent_open_tests;
