@@ -150,7 +150,13 @@ A screen keeps 70 distinct cards and observes their fields with Stale. All 70 ex
 
 Returning only the same IDs refreshes no card fields. A local observation can use the parent's updates, but it never requests the missing fields. Choose [collection demand](design-7.md) when cards beyond the first page must also stay current.
 
-For persistent selections, changing only the HTTPS port also changes the origin. A row saved for one origin remains available when you return to it. Sharing an HTTP client never shares the rows. Use a stored selection for this behavior. A direct read is transient.
+## Reopening a replica at a different address
+
+**Development limitation.** The current 7.0 branch returned a row from port 443 after reopening the same file on port 8443. This happened before the first request to port 8443. Keep each server's data in a separate file until [origin isolation passes](../PLAN-7.md). Preserve existing files during upgrades.
+
+In the 7.0 design, the scheme, host and effective port identify the origin. For the same public source and dataset, `https://a.test/graphql` and `https://A.test:443/query` share stored rows. The route still matters when sending a request. Use a distinct source namespace or environment for different datasets on one origin.
+
+Port 8443 selects a different origin. Returning to port 443 restores access to its rows. Sharing an HTTP client does not combine replicas. A direct read is transient.
 
 ## Visible rows after a gap
 
