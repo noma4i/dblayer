@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Return Closed when the same opener tries to open during shutdown.
 - Preserve numbered request IDs and response keys when GraphQL requests the full document.
 - Withhold the saved account identity when opening without session ports.
 - Refuse direct local account and subject reads without session ports, including cached misses.

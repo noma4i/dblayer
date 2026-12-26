@@ -296,7 +296,10 @@ impl Database {
         if self.life.published().closed { Err(super::command::closed()) } else { Ok(()) }
     }
 
-    pub(super) fn hold(&self, lease: Arc<OpenLease>) { let _ = self.lease.set(lease); }
+    pub(super) fn hold(&self, lease: Arc<OpenLease>) {
+        lease.bind(self.life.gate());
+        let _ = self.lease.set(lease);
+    }
 
     pub(super) fn wire(&self, model: &str) -> Result<&Arc<WireModel>, DbError> {
         self.wires.get(model).ok_or_else(|| DbError::Invalid { detail: format!("model {model} is not registered") })

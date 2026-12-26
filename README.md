@@ -55,6 +55,7 @@ The Apple binary exposes Swift only. `import DBlayer` gives an app no C module. 
 - **Media preparation.** MediaLayer owns codecs and settings. DBlayer keeps its descriptor, handles restart and cancellation, and uploads the result.
 - **Background file reads.** Upload reads and checksums run off asynchronous executor threads. Cancellation does not wait for queued file work.
 - **Uploads in power saving.** Low Power Mode and Battery saver do not hold an upload. Only a lost network pauses it.
+- **Reopening.** Wait for close to finish. During shutdown, the same opener refuses a new open with `Closed`. See [database lifetime](docs/design-7.md).
 - **Background delivery.** Streams receive values from library threads. Disk reads use a bounded WAL connection pool beside the writer. Closing the database ends every stream and request. Close also waits until the database answers the local writes in progress. An awaited close releases the SQLite file handles of the writer and the readers without a second open. Never remove the WAL or SHM file separately. See [threading](docs/threading.md).
 - **Released readers finish.** A new iterator or collector on a released stream gets `closed` once and ends. A reader of a retired entity source gets one terminal value, and a refused `pull` does not consume it. See [claiming a reader](docs/value-bridge.md#claiming-a-reader).
 - **One core, two platforms.** All logic is Rust. Swift and Kotlin contain no business logic.

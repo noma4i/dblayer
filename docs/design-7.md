@@ -10,7 +10,9 @@ Use [reactive selections](reactivity-7.md) to observe a list, a single item or a
 
 [Data sources](data-sources.md) explains storage, GraphQL, REST, custom adapters and batching. Rust owns the database, request order, retries and delivery. Swift and Kotlin translate values and connect OS events. Keep screen state in the view. Avoid a second queue or cache in the app.
 
-Open once. Concurrent opens fail with Invalid. Wait for restoration before using the database. Calls enter in start order on one calling path. Simultaneous callers across threads have no implied order. Use a committed result when a later action depends on it.
+Open once. Wait for restoration before using the database. On the same opener, a second open returns `Invalid` during startup or normal use. Once shutdown stops admission, another open returns `Closed` until release. Wait for close to finish before reopening.
+
+Calls enter in start order on one calling path. Simultaneous callers across threads have no implied order. Use a committed result when a later action depends on it.
 
 A local observation starts with a committed snapshot. Rows, revision, load state and error describe the same point in time. A failed refresh with usable rows keeps them visible with the error. Show a failed empty view only when there are no usable rows and loading fails.
 

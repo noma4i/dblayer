@@ -219,6 +219,9 @@ impl EpochGate {
 
     pub fn close(&self, epoch: Epoch) { self.end(epoch, Cause::IdentityChanged); }
 
+    /// Whether `shutdown` ran.
+    pub(crate) fn is_shut(&self) -> bool { crate::lock::lock(&self.refusals).closed }
+
     pub fn shutdown(&self) {
         let senders = {
             let mut readers = crate::lock::lock(&self.refusals);
