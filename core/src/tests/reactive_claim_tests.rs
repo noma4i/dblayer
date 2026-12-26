@@ -1,6 +1,8 @@
 use super::reactive_end_tests::{advance, after_wakes, bounded, contents, open_notes, poll_with, Wakes};
-use crate::ffi::{Cell, EndCause, ReadClaim, ReadRequest, ReadStream, ReadValue};
+use crate::ffi::{Cell, Config, Database, EndCause, OpenDatabase, OpenOptions, OpenPorts, QueryOrder, QuerySpec, ReadClaim, ReadRequest, ReadStream, ReadValue};
+use crate::schema::{FieldSpec, ModelSpec, Storage};
 use crate::test_wait::within;
+use crate::value::{ScalarKind, SortDirection};
 use std::sync::Arc;
 use std::task::{Poll, Waker};
 
@@ -18,6 +20,52 @@ async fn first_rows<E: std::fmt::Debug>(stream: &ReadStream, claim: Result<ReadC
 
 fn refused_as_invalid(claim: &Result<ReadClaim, &'static str>) -> bool {
     matches!(claim, Ok(ReadClaim::Ended { cause: EndCause::Invalid { .. } }))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn database_value_clone_serves_a_root_subscription_after_the_caller_drops_the_opening_objects() {
+    within(async {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("notes.sqlite").to_str().unwrap().to_owned();
+        let mut model = ModelSpec::new("Note", vec![FieldSpec::scalar("id", ScalarKind::Id), FieldSpec::scalar("text", ScalarKind::Str)]);
+        model.storage = Storage::Local;
+        let schema = serde_json::json!({"models": [model]}).to_string();
+        // Everything the caller got from opening ends with this block; only the value clone and the row id leave it.
+        let (value, id) = {
+            let opener = OpenDatabase::new();
+            let opened = opener.open(Config { path: Some(path) }, schema, OpenOptions::default(), OpenPorts::default(), None).await.unwrap();
+            let created = opened.create(opened.session_epoch(), "Note".into(), r#"{"text":"kept"}"#.into(), "{}".into()).await.unwrap();
+            let id = created.optimistic_value.unwrap().id;
+            let value = Database::clone(&opened);
+            opened.update(opened.session_epoch(), "Note".into(), id.clone(), r#"{"text":"written after cloning"}"#.into(), "{}".into()).await.unwrap();
+            (value, id)
+        };
+        let row = |text: &str| vec![(id.clone(), vec![Cell::Text { value: text.into() }])];
+
+        let read = value.read_row(value.session_epoch(), "Note".into(), id.clone());
+        let stored = tokio::time::timeout(std::time::Duration::from_secs(1), read).await.expect("the read through the database value did not complete").unwrap();
+        assert_eq!(stored.map(|row| contents(&[row])), Some(row("written after cloning")), "setup: the database value does not see the write made after cloning");
+
+        let query = QuerySpec { model: "Note".into(), relation: None, params_json: "{}".into(), conditions: Vec::new(), order: vec![QueryOrder { field: "id".into(), direction: SortDirection::Asc }], limit: None, offset: None, refresh_on_connect: false };
+        let stream = value.subscribe_values(value.session_epoch(), ReadRequest::List { query });
+        let claim = claim_within(&stream).await;
+        let Ok(ReadClaim::Claimed { reader }) = claim else { panic!("the root subscription of the database value was not claimed: {claim:?}") };
+        let initial = bounded("initial pull", stream.pull(reader)).await;
+        let Ok(Some(ReadValue::Snapshot { revision, rows, .. })) = initial else { panic!("no complete initial value: {initial:?}") };
+        assert_eq!(contents(&rows), row("written after cloning"), "the first value of the root subscription is not the stored row");
+
+        let mut wait = Box::pin(stream.pull(reader));
+        let wakes = Arc::new(Wakes::default());
+        let first_poll = poll_with(wait.as_mut(), &Waker::from(wakes.clone()));
+        assert!(first_poll.is_pending(), "setup: a wait with no change available completed: {first_poll:?}");
+
+        let edit = value.update(value.session_epoch(), "Note".into(), id.clone(), r#"{"text":"edited"}"#.into(), "{}".into());
+        tokio::time::timeout(std::time::Duration::from_secs(1), edit).await.expect("the edit through the database value did not complete").unwrap();
+        let next = after_wakes(wait, wakes, first_poll).await;
+        let delivered = advance(&next, revision, &rows).map(|(_, rows)| contents(&rows));
+        assert_eq!(delivered, Some(row("edited")), "the pending pull did not deliver the edit on a newer revision than {revision}: {next:?}");
+        value.close_database().await.unwrap();
+    }).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
