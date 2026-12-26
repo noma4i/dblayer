@@ -4654,3 +4654,134 @@ async fn limited_hello(keys: (Peer, String, String), reason: &'static str, limit
     eprintln!("V797 {reason}: seen {seen:?}; expected {expected:?}; {:?}", cut.entries);
     (seen, expected)
 }
+
+/// V826: signed reset keeps the device rows and files and hides the old account file. One device file is resolved by URL
+/// before the reset, the other only after the successor login. Not covered: which account that login belongs to, physical
+/// erasure, the lifetime of an old path, bytes before that login, credential-free ownership (V713).
+#[tokio::test(flavor = "multi_thread")]
+async fn signed_reset_keeps_device_attachment_bytes_and_hides_the_account_attachment() {
+    let (peer, server_key, pin) = Peer::new();
+    within(async {
+        let models: Vec<_> = [("DeviceNote", "device"), ("AccountNote", "account")].into_iter().map(|(name, scope)| {
+            let mut file = FieldSpec::file("doc");
+            file.nullable = true;
+            let mut model = ModelSpec::new(name, vec![FieldSpec::scalar("id", ScalarKind::Id), file]);
+            model.storage = Storage::Local;
+            let mut declared = serde_json::to_value(model).unwrap();
+            declared["partition"] = scope.into();
+            declared
+        }).collect();
+        let schema = json!({ "models": models }).to_string();
+        let directory = tempfile::tempdir().unwrap();
+        let config = || Config { path: Some(directory.path().join("mixed-files.sqlite").to_str().unwrap().to_owned()) };
+        let http = Arc::new(SignedPeer::new(peer));
+        let vault = Arc::new(Vault::default());
+        let clock = TestClock::new(1_000);
+        let ports = || signed_ports(http.clone(), server_key.clone(), pin.clone(), vault.clone());
+        let open = || async { OpenDatabase::new().open_with_clock(config(), schema.clone(), ports(), clock.clone(), OpenOptions::default(), None).await.expect("setup: signed open refused") };
+        let sign_in = |database: Arc<Database>| async move {
+            database.set_online(true).await.expect("setup: online switch refused");
+            database.session_call("signIn".into(), json!({"value":"account"}).to_string()).await.expect("setup: login refused");
+            assert!(matches!(database.session_status(), Ok(status) if status.phase == SessionStanding::Active && status.identity.is_some()), "setup: the login gave no active session");
+        };
+        // Every 8-byte word names its file and position, so no two 4 KiB blocks are equal.
+        let pattern = |seed: u64, length: usize| -> Vec<u8> { (0..length).map(|at| (seed << 32 | (at / 8) as u64).to_le_bytes()[at % 8]).collect() };
+        let attach = |database: Arc<Database>, model: &'static str, bytes: Vec<u8>| {
+            let source = directory.path().join(format!("{model}.source"));
+            async move {
+                let receipt = database.create(database.session_epoch(), model.into(), "{}".into(), "{}".into()).await.expect("row refused");
+                let row = receipt.optimistic_value.expect("create returned no row").id;
+                std::fs::write(&source, &bytes).unwrap();
+                let file = database.attach_file(database.session_epoch(), model.into(), row.clone(), "doc".into(), source.to_str().unwrap().into(), model.into(), "application/octet-stream".into()).await.expect("attach refused");
+                std::fs::remove_file(&source).unwrap();
+                assert_eq!(file.size, bytes.len() as u64, "{model} attachment size");
+                (row, file)
+            }
+        };
+        let observe = |database: Arc<Database>, model: &'static str, id: String| async move {
+            let row = database.read_row(database.session_epoch(), model.into(), id.clone()).await.map(|row| row.map(|row| (row.id, row.cells))).map_err(|error| format!("{error:?}"));
+            (row, database.file(database.session_epoch(), model.into(), id, "doc".into()).await.map_err(|error| format!("{error:?}")))
+        };
+        let held = |database: Arc<Database>, model: &'static str, id: String| async move {
+            let url = database.url(database.session_epoch(), model.into(), id, "doc".into()).await.map_err(|error| format!("{error:?}"))?;
+            url.map(|path| std::fs::read(path).map_err(|error| error.kind().to_string())).transpose()
+        };
+        let warm_bytes = pattern(1, 2 * 1024 * 1024 + 17);
+        let account_bytes = pattern(3, 3000);
+        let cold_bytes = pattern(2, 2 * 1024 * 1024 + 19);
+        let known = [("device-warm", warm_bytes.clone()), ("device-cold", cold_bytes.clone()), ("account", account_bytes.clone())];
+        // Names the first differing byte and the file that owns that block.
+        let describe = |seen: &Result<Option<Vec<u8>>, String>, expected: &[u8]| match seen {
+            Ok(Some(read)) => {
+                let first = read.iter().zip(expected).position(|(left, right)| left != right);
+                let block = first.and_then(|at| read.chunks(4096).nth(at / 4096));
+                let owner = block.and_then(|block| known.iter().find_map(|(label, bytes)| bytes.chunks(4096).position(|source| source == block).map(|number| (*label, number))));
+                format!("read {} of {} bytes, first difference {first:?}, that 4 KiB block is (owner, block) {owner:?}", read.len(), expected.len())
+            }
+            other => format!("{other:?}"),
+        };
+        // Printed at once and kept in order, so a later panic cannot hide an earlier divergence.
+        let diverged = |failures: &mut Vec<String>, what: String| { eprintln!("{what}"); failures.push(what); };
+        let database = open().await;
+        sign_in(database.clone()).await;
+        let (warm, warm_file) = attach(database.clone(), "DeviceNote", warm_bytes.clone()).await;
+        let (account, account_file) = attach(database.clone(), "AccountNote", account_bytes.clone()).await;
+        // The cold file is never resolved by URL before the successor login: an earlier URL can leave a copy that hides lost bytes.
+        let (cold, cold_file) = attach(database.clone(), "DeviceNote", cold_bytes.clone()).await;
+        assert_ne!(warm, cold, "setup: the device attachments share a key");
+        let original = database.session_status().expect("setup: status refused").identity;
+        database.close_database().await.expect("setup: first close refused");
+        drop(database);
+        let database = open().await;
+        assert!(matches!(database.session_status(), Ok(status) if status.phase == SessionStanding::Active && status.identity == original), "setup: the clean reopen lost the saved login");
+        let kept = observe(database.clone(), "DeviceNote", warm.clone()).await;
+        assert!(matches!(kept.0, Ok(Some(_))) && kept.1 == Ok(Some(warm_file)), "setup: device row and metadata before reset: {kept:?}");
+        assert!(held(database.clone(), "DeviceNote", warm.clone()).await == Ok(Some(warm_bytes.clone())), "setup: device bytes before reset");
+        assert_eq!(observe(database.clone(), "AccountNote", account.clone()).await.1, Ok(Some(account_file)), "setup: account metadata before reset");
+        assert!(held(database.clone(), "AccountNote", account.clone()).await == Ok(Some(account_bytes)), "setup: account bytes before reset");
+        let kept_cold = observe(database.clone(), "DeviceNote", cold.clone()).await;
+        assert!(matches!(kept_cold.0, Ok(Some(_))) && kept_cold.1 == Ok(Some(cold_file)), "setup: cold device row and metadata before reset: {kept_cold:?}");
+        let devices = [("device-warm", warm.clone(), kept, warm_bytes), ("device-cold", cold.clone(), kept_cold, cold_bytes)];
+        let mut failures = Vec::new();
+        database.session_reset().await.expect("setup: reset refused");
+        for (label, id, expected, _) in &devices {
+            let seen = observe(database.clone(), "DeviceNote", id.clone()).await;
+            if seen != *expected { diverged(&mut failures, format!("{label} after reset: {seen:?}")); }
+        }
+        database.close_database().await.expect("setup: close after reset refused");
+        drop(database);
+        let database = open().await;
+        for (label, id, expected, _) in &devices {
+            let seen = observe(database.clone(), "DeviceNote", id.clone()).await;
+            if seen != *expected { diverged(&mut failures, format!("{label} after reopen, before login: {seen:?}")); }
+        }
+        sign_in(database.clone()).await;
+        for (label, id, expected, bytes) in &devices {
+            let seen = observe(database.clone(), "DeviceNote", id.clone()).await;
+            if seen != *expected { diverged(&mut failures, format!("{label} after login: {seen:?}")); }
+            let read = held(database.clone(), "DeviceNote", id.clone()).await;
+            if !matches!(&read, Ok(Some(read)) if read == bytes) { diverged(&mut failures, format!("{label} bytes after login: {}", describe(&read, bytes))); }
+        }
+        for stage in ["before new writes", "after new attachments"] {
+            if stage == "after new attachments" {
+                // Keys are unique within a model only.
+                for (model, old, bytes) in [("DeviceNote", vec![&warm, &cold], pattern(4, 3001)), ("AccountNote", vec![&account], pattern(5, 3002))] {
+                    let (id, file) = attach(database.clone(), model, bytes.clone()).await;
+                    if old.contains(&&id) { diverged(&mut failures, format!("{model}: the new attachment reuses the key {id}")); }
+                    let seen = observe(database.clone(), model, id.clone()).await.1;
+                    if seen != Ok(Some(file)) { diverged(&mut failures, format!("{model}: new metadata {seen:?}")); }
+                    let read = held(database.clone(), model, id).await;
+                    if !matches!(&read, Ok(Some(read)) if *read == bytes) { diverged(&mut failures, format!("{model}: new bytes: {}", describe(&read, &bytes))); }
+                }
+            }
+            let file = observe(database.clone(), "AccountNote", account.clone()).await.1;
+            if file != Ok(None) { diverged(&mut failures, format!("old account metadata {stage}: {file:?}")); }
+            let bytes = held(database.clone(), "AccountNote", account.clone()).await;
+            if bytes != Ok(None) { diverged(&mut failures, format!("old account URL {stage}: {:?}", bytes.map(|bytes| bytes.map(|bytes| bytes.len())))); }
+        }
+        database.close_database().await.expect("setup: last close refused");
+        let peer_seen = (http.faults.lock().unwrap().len(), http.retired.lock().unwrap().len(), http.peer.lock().unwrap().contract.last());
+        if peer_seen != (0, 1, 1) { diverged(&mut failures, format!("(unexpected requests, replaced logins, successor cursor) = {peer_seen:?}")); }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }).await;
+}
