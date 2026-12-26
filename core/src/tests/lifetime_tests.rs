@@ -1,5 +1,42 @@
+use super::reactive_end_tests::{after_wakes, open_notes, poll_with, Wakes};
 use crate::ffi::{Config, DbError, OpenDatabase, OpenOptions, OpenPorts};
 use crate::test_wait::within;
+use std::sync::Arc;
+use std::task::Waker;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn close_through_a_later_ordered_handle_does_not_wait_for_an_earlier_unused_one() {
+    within(async {
+        let second = std::time::Duration::from_secs(1);
+        let notes = open_notes().await;
+        let epoch = notes.database.session_epoch();
+
+        let unused = notes.database.in_order();
+        let waiter = notes.database.in_order();
+        let mut pending = Box::pin(waiter.update(epoch, "Note".into(), notes.id.clone(), r#"{"text":"edited"}"#.into(), "{}".into()));
+        let wakes = Arc::new(Wakes::default());
+        let first_poll = poll_with(pending.as_mut(), &Waker::from(wakes.clone()));
+        assert!(first_poll.is_pending(), "setup: the later ordered update completed while the first position was held: {first_poll:?}");
+
+        let closer = notes.database.in_order();
+        let mut close = Box::pin(closer.close_database());
+        match tokio::time::timeout(second, &mut close).await {
+            Ok(answer) => answer.expect("close through the later ordered handle failed"),
+            Err(_) => {
+                drop(unused);
+                let released = tokio::time::timeout(second, close).await;
+                panic!("close through the later ordered handle stayed pending for 1 s while the earlier unused handle was retained; the same pending close after dropping it (a timeout here is inconclusive): {released:?}");
+            }
+        }
+
+        let woken = after_wakes(pending, wakes, first_poll).await;
+        assert!(matches!(woken, Ok(Err(DbError::Closed { .. }))), "the pending later ordered update must wake as Closed while the first position is held; Err means only that no wake arrived within 1 s: {woken:?}");
+        let read = notes.database.read_row(epoch, "Note".into(), notes.id.clone());
+        let refused = tokio::time::timeout(second, read).await.expect("the new read on the old handle did not complete");
+        assert!(matches!(refused, Err(DbError::Closed { .. })), "the old handle admitted a new read after the close: {refused:?}");
+        drop(unused);
+    }).await;
+}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn independent_openers_cannot_bypass_process_ownership() {
