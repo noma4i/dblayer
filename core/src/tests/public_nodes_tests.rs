@@ -10,7 +10,7 @@ use super::signed_nodes_peer::{Exchange, LockedPort, SignedPeer, Vault};
 use crate::ffi::{CredentialStore, DbError, EncryptedConfig, EncryptedEndpoints, EncryptedOperationClass, EncryptedSessionOperation, TestClock, WireRow};
 use crate::ffi::{ByteProgress, CableEvents, CableOutcome, Cell, Config, Database, HttpRequest, OpenDatabase, OpenOptions, OpenPorts, OperationDefinition, PutFile, PutTarget, RawFailure, RawOutcome, SessionStanding, Transport};
 use crate::ffi::{EndCause, QueryOrder, QuerySpec, ReadClaim, ReadRequest, ReadStream, ReadValue};
-use crate::schema::{Coverage, FieldSpec, ModelSpec, NodeRead, RelationSpec, RemoteShape, RemoteSpec, Storage};
+use crate::schema::{ActionDeclaration, Coverage, FieldSpec, ModelSpec, NodeRead, RelationSpec, RemoteShape, RemoteSpec, RootShape, Storage};
 use crate::test_wait::within;
 use crate::transport::{SessionCode, TransferIdentity};
 use crate::value::{ScalarKind, SortDirection};
@@ -1097,5 +1097,53 @@ async fn repeated_implicit_enrollment_after_an_unanswered_first_one_is_refused_w
         drop(release);
         assert_eq!((refusal, recovery, kept()), (("storage", "closed", 0, 0, (0, true)), ("original request", "closed"), (0, true)),
             "(second enroll: outcome, close, transport attempts, store reads from the call through close, (store writes, key unchanged)), (healthy reopen: replay, close), (final store writes, key unchanged)");
+    }).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn numbered_create_document_fallback_keeps_the_original_pair() {
+    let (peer, server_key, pin) = Peer::new();
+    within(async {
+        let mut model = ModelSpec::new("Draft", vec![FieldSpec::scalar("id", ScalarKind::Id), FieldSpec::scalar("text", ScalarKind::Str)]);
+        model.storage = Storage::Disk;
+        let mut create = ActionDeclaration::new("create", RootShape::Upsert);
+        (create.mutation, create.root) = (Some("CreateDraft".into()), Some("createDraft".into()));
+        model.actions.push(create);
+        let schema = json!({"models":[model],"operations":[]}).to_string();
+        let document = "mutation CreateDraft($text: String!) { createDraft(text: $text) { __typename id text } }";
+        let options = OpenOptions { operations: vec![OperationDefinition { name: "CreateDraft".into(), document: document.into() }] };
+        let directory = tempfile::tempdir().unwrap();
+        let config = Config { path: Some(directory.path().join("pair.sqlite").to_str().unwrap().to_owned()) };
+        let http = Arc::new(SignedPeer::new(peer));
+        let ports = signed_ports(http.clone(), server_key, pin, Arc::new(Vault::default()));
+        let database = OpenDatabase::new().open_with_clock(config, schema, ports, TestClock::new(1_000), options, None).await.expect("setup: signed open refused");
+        database.set_online(true).await.expect("setup: online switch refused");
+        database.session_call("signIn".into(), json!({"value":"account"}).to_string()).await.expect("setup: login refused");
+        let accepted = database.create(database.session_epoch(), "Draft".into(), r#"{"text":"held"}"#.into(), "{}".into()).await.expect("setup: create refused");
+        let confirmed = tokio::time::timeout(Duration::from_secs(2), database.confirmed(accepted, false)).await;
+        database.close_database().await.expect("the database must close normally");
+        drop(database);
+
+        // One lock per statement. The requests hold keys, so only names, numbers and verdicts are formatted.
+        let sent = http.sent.lock().unwrap().clone();
+        let handoffs = http.handoffs.lock().unwrap().clone();
+        let admitted = http.exchanges.lock().unwrap().iter().map(|one| (one.signed, one.document.clone(), one.variables.clone())).collect::<Vec<_>>();
+        let cursor = http.peer.lock().unwrap().contract.last();
+        let faults = http.faults.lock().unwrap().len();
+
+        let row = confirmed.ok().and_then(Result::ok).and_then(|confirmed| confirmed.value).map(|value| (value.id, value.cells));
+        assert_eq!(row, Some(("9".to_owned(), vec![Cell::Text { value: "stamped".into() }])), "outcome: confirmed row");
+        assert_eq!(sent.iter().map(|plain| plain["sequence"].as_u64()).collect::<Vec<_>>(), [Some(1), Some(2), Some(2)], "outcome: numbers of sign-in and both forms");
+        assert_eq!((handoffs.as_slice(), faults, cursor), (&FIRST[..], 0, 2), "outcome: (forms, faults, cursor)");
+        assert_eq!(admitted, [(true, json!(document), json!({"text":"held"}))], "outcome: one execution");
+        let (hash, full) = (&sent[1], &sent[2]);
+        assert!(hash["body"]["query"].is_null() && full["body"]["query"] == document, "outcome: not the hash and then the original document");
+        assert!([hash, full].iter().all(|plain| ["requestId", "responseKey", "credential"].iter().all(|field| plain[*field].as_str().is_some_and(|text| !text.is_empty()))), "outcome: an empty wire field");
+        assert!(hash["credential"] == sent[0]["credential"], "outcome: not the original credential");
+        // The document is the one allowed difference of the body; the issue time belongs to the envelope.
+        let mut completed = full.clone();
+        completed["body"].as_object_mut().expect("outcome: no body").remove("query");
+        let differing = ["path", "audience", "kid", "requestId", "sequence", "credential", "responseKey", "body"].into_iter().filter(|field| hash[*field] != completed[*field]).collect::<Vec<_>>();
+        assert_eq!(differing, Vec::<&str>::new(), "outcome: logical fields the fallback changed");
     }).await;
 }

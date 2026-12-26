@@ -20,11 +20,11 @@ pub(super) struct Exchange { pub line: String, pub signed: bool, pub operation: 
 /// Signals of one held reply: the admission to report and the release to await.
 type Hold = (oneshot::Sender<()>, oneshot::Receiver<()>);
 
-pub(super) struct SignedPeer { pub peer: Mutex<Peer>, pub generation: AtomicI64, pub exchanges: Mutex<Vec<Exchange>>, pub faults: Mutex<Vec<Value>>, credential: Mutex<Value>, pub retired: Mutex<Vec<(Value, Contract<String>)>>, issued: Mutex<HashMap<String, Value>>, held: Mutex<Option<Hold>>, pub handoffs: Mutex<Vec<&'static str>>, pub answers: Mutex<Vec<Value>>, pub attempts: AtomicUsize, pub attempted: Notify }
+pub(super) struct SignedPeer { pub peer: Mutex<Peer>, pub generation: AtomicI64, pub exchanges: Mutex<Vec<Exchange>>, pub faults: Mutex<Vec<Value>>, credential: Mutex<Value>, pub retired: Mutex<Vec<(Value, Contract<String>)>>, issued: Mutex<HashMap<String, Value>>, held: Mutex<Option<Hold>>, pub handoffs: Mutex<Vec<&'static str>>, pub answers: Mutex<Vec<Value>>, pub attempts: AtomicUsize, pub attempted: Notify, pub sent: Mutex<Vec<Value>> }
 
 impl SignedPeer {
     pub(super) fn new(peer: Peer) -> Self {
-        Self { peer: Mutex::new(peer), generation: AtomicI64::new(1), exchanges: Default::default(), faults: Default::default(), credential: Default::default(), retired: Default::default(), issued: Default::default(), held: Default::default(), handoffs: Default::default(), answers: Default::default(), attempts: Default::default(), attempted: Default::default() }
+        Self { peer: Mutex::new(peer), generation: AtomicI64::new(1), exchanges: Default::default(), faults: Default::default(), credential: Default::default(), retired: Default::default(), issued: Default::default(), held: Default::default(), handoffs: Default::default(), answers: Default::default(), attempts: Default::default(), attempted: Default::default(), sent: Default::default() }
     }
 
     /// Counts a call at a public transport entry, before anything reads it. No payload is kept.
@@ -54,6 +54,9 @@ impl SignedPeer {
         if self.issued.lock().unwrap().get(plain["requestId"].as_str().unwrap_or_default()).is_some_and(|owner| owner != credential) { return false; }
         if plain["path"] == "/sign-in" {
             plain["sequence"].as_u64() == Some(1) && !self.retired.lock().unwrap().iter().any(|(old, _)| old == credential)
+        } else if plain["body"]["operationName"] == "CreateDraft" {
+            // The one mutation: a numbered request of the active credential. The contract judges the number.
+            plain["sequence"].as_u64().is_some() && *self.credential.lock().unwrap() == *credential
         } else {
             plain.get("sequence") == Some(&Value::Null) && *self.credential.lock().unwrap() == *credential
         }
@@ -107,6 +110,8 @@ impl SignedPeer {
     fn answer(&self, request: HttpRequest, hold: &mut Option<Hold>) -> RawOutcome {
         let mut peer = self.peer.lock().unwrap();
         let plain = peer.open(&request.body);
+        // Every opened request, before any check or admission. It holds keys: compare it, never format it.
+        self.sent.lock().unwrap().push(plain.clone());
         if plain["path"] != "/sign-in" && plain["path"] != "/graphql" { return RawOutcome::Failed { failure: RawFailure::deadline() }; }
         if !self.may_enter(&plain) { return self.fault(&plain); }
         if plain["path"] == "/sign-in" { return self.sign_in(&mut peer, &plain); }
@@ -128,6 +133,11 @@ impl SignedPeer {
             if let (Some(query), Some(hash)) = (query.as_str(), hash) { contract.register_document(hash, query); }
             let document = query.as_str().or_else(|| hash.and_then(|hash| contract.document(hash)));
             let generation = self.generation.load(Ordering::SeqCst);
+            if body["operationName"] == "CreateDraft" {
+                let signed = plain["credential"].is_string() && plain["credential"] == *self.credential.lock().unwrap();
+                self.exchanges.lock().unwrap().push(Exchange { line: format!("{} {}", request.method, request.url), signed, operation: body["operationName"].clone(), document: json!(document), variables: body["variables"].clone(), generation, answered: None, moved: Vec::new() });
+                return json!({"data":{"createDraft":{"__typename":"Draft","id":"9","text":"stamped"}}});
+            }
             // A single `node` read. Generation 12 answers null without errors and declares no absence.
             if body["operationName"] == "NoteNode" {
                 let id = &body["variables"]["id"];
