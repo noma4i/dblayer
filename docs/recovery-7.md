@@ -4,6 +4,16 @@ Use this 7.0 design alongside [database and observation lifetimes](design-7.md).
 
 **Upgrade checks remain open.** Keep the original installation intact. The [acceptance checkpoint](../PLAN-7.md#acceptance-checkpoint) records a local row loss during an additive schema change. Opening a file successfully does not prove that its data survived.
 
+### Signed reset with session ports
+
+Resetting an account must preserve device data and allow new device writes.
+The Rust host checks reset a signed account with session ports installed.
+A create on a device model returned `NoSession` at the current epoch. The same refusal was correct for the account model.
+
+A separate check read a device row before reset. The lookup returned `NoSession` after reset and again after reopening before login.
+After login the lookup succeeded but returned no row. These results do not identify when the row became unavailable.
+Keep a separate copy of device data while testing reset.
+
 ### Local ownership changes
 
 Without session verification ports, a direct create on an account or subject model fails with `NoSession`.

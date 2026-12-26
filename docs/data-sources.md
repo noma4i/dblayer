@@ -65,7 +65,9 @@ Use a filesystem path. DBLayer rejects SQLite `file:` URIs before opening a data
 
 ### Device attachments
 
-A file attached to a device-local row belongs to that row. Once attachment succeeds, you can remove your source file. After account reset or database reopen, request the file again by row and field. Use the returned path. Never persist a previous path as the identity of an attachment.
+The 7.0 design keeps a device attachment with its row across account resets. After attachment, the design requires no further access to the original file. Request the file again by row and field. Use the returned path. Never persist a previous path as the identity of an attachment.
+
+**Keep the original file during development.** After a signed reset, the host check could not retrieve either device attachment. Missing metadata does not establish whether the bytes survived. See [attachment checks](recovery-7.md#reset-and-restored-copies).
 
 ## Keep readable list items
 
