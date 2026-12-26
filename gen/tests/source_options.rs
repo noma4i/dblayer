@@ -84,54 +84,74 @@ fn unused_source_with_an_unknown_adapter_or_auth_is_refused_at_the_option() {
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
 
+/// The source files of one pair in both file orders, then both declarations in a single file.
+fn layouts(first: &str, second: &str) -> [Vec<(&'static str, String)>; 3] {
+    let one = ("first.dbl", first.to_string());
+    let two = ("second.dbl", second.to_string());
+    [
+        vec![one.clone(), two.clone()],
+        vec![two, one],
+        vec![("both.dbl", format!("{first}{second}"))],
+    ]
+}
+
 #[test]
-fn duplicate_source_name_across_files_is_refused_at_the_later_declaration() {
+fn duplicate_source_name_is_refused_at_the_later_declaration() {
     let directory = tempfile::tempdir().expect("temporary directory");
-    // Equal adapter and auth, so only the name can make the two declarations conflict.
     let declared =
-        |lead: &str, name: &str| format!("{lead}source :{name}, adapter: :graphql, auth: :none\n");
-    let [first, second, colliding] = [
-        declared("\n", "catalog"),
-        declared("\n\n\n", "catalogs"),
-        declared("\n\n\n", "catalog"),
-    ];
-    let first = ("first.dbl", first.as_str());
-    let models = ("models.dbl", LOCAL);
+        |lead: &str, name: &str, options: &str| format!("{lead}source :{name}, {options}\n");
+    let compiled_unit = |sources: &[(&str, String)]| {
+        let mut files: Vec<_> = sources
+            .iter()
+            .map(|(file, text)| (*file, text.as_str()))
+            .collect();
+        files.push(("models.dbl", LOCAL));
+        compiled_files(directory.path(), &files)
+    };
+    let graphql = "adapter: :graphql, auth: :none";
+    // With equal options only the name can conflict. Different options must not separate equal names.
+    let pairs = [graphql, "adapter: :rest, auth: :bearer"].map(|options| {
+        let first = declared("\n", "catalog", graphql);
+        ["catalogs", "catalog"].map(|name| layouts(&first, &declared("\n\n\n", name, options)))
+    });
     let mut failures = Vec::new();
 
-    let distinct = ("second.dbl", second.as_str());
-    for sources in [[first, distinct], [distinct, first]] {
-        match compiled_files(directory.path(), &[sources[0], sources[1], models]) {
-            Ok(descriptor) if local_note(&descriptor) => {}
-            outcome => failures.push(format!("control {sources:?}: {outcome:?}")),
+    for [distinct, _] in &pairs {
+        for sources in distinct {
+            match compiled_unit(sources) {
+                Ok(descriptor) if local_note(&descriptor) => {}
+                outcome => failures.push(format!("control {sources:?}: {outcome:?}")),
+            }
         }
     }
     // A refused pair of distinct names earns no credit for any refusal.
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 
-    let duplicate = ("second.dbl", colliding.as_str());
-    for sources in [[first, duplicate], [duplicate, first]] {
-        let (file, text) = sources[1];
-        assert!(text.is_ascii(), "byte offsets are columns only for ASCII");
-        let (index, start) = text
-            .lines()
-            .enumerate()
-            .find_map(|(index, line)| line.find(":catalog").map(|offset| (index, offset + 1)))
-            .expect("the source name");
-        let columns = start..start + ":catalog".len();
+    for [_, duplicate] in &pairs {
+        for sources in duplicate {
+            let (file, text) = sources.last().expect("a source file");
+            assert!(text.is_ascii(), "byte offsets are columns only for ASCII");
+            let (index, start) = text
+                .lines()
+                .enumerate()
+                .filter_map(|(index, line)| line.find(":catalog").map(|at| (index, at + 1)))
+                .last()
+                .expect("the later source name");
+            let columns = start..start + ":catalog".len();
 
-        match compiled_files(directory.path(), &[sources[0], sources[1], models]) {
-            Ok(descriptor) => failures.push(format!("{sources:?}: accepted: {descriptor}")),
-            Err(errors) => {
-                // The unit holds one fault, so every diagnostic belongs to the later name.
-                let located = !errors.is_empty()
-                    && errors.iter().all(|found| {
-                        Path::new(&found.file).ends_with(file)
-                            && found.error.line == index + 1
-                            && columns.contains(&found.error.column)
-                    });
-                if !located {
-                    failures.push(format!("{sources:?}: not at the later name: {errors:?}"));
+            match compiled_unit(sources) {
+                Ok(descriptor) => failures.push(format!("{sources:?}: accepted: {descriptor}")),
+                Err(errors) => {
+                    // The unit holds one fault, so every diagnostic belongs to the later name.
+                    let located = !errors.is_empty()
+                        && errors.iter().all(|found| {
+                            Path::new(&found.file).ends_with(file)
+                                && found.error.line == index + 1
+                                && columns.contains(&found.error.column)
+                        });
+                    if !located {
+                        failures.push(format!("{sources:?}: not at the later name: {errors:?}"));
+                    }
                 }
             }
         }
