@@ -2085,10 +2085,12 @@ async fn signed_reset_without_a_new_login_commits_a_device_create_and_refuses_an
 
 /// V818: a signed `account` local row is not widened by an explicit `device` target without mapping or ports, on two
 /// consecutive opens of one opener. Before them the unchanged `account` file opens without ports and gives `NoSession`.
-/// A signed `device` history keeps its row. Not covered: nullable addition, subject scope, another account, erasure.
+/// An account file on its own opener, from creation to recovery, refuses the same declaration over its original ports.
+/// A signed `device` history keeps its row without ports; with ports it is Active with its identity before and after.
+/// Not covered: nullable addition, subject scope, another account, erasure.
 #[tokio::test(flavor = "multi_thread")]
 async fn unmapped_account_rows_refuse_a_device_declaration_on_each_retry() {
-    let (control_keys, source_keys) = (Peer::new(), Peer::new());
+    let (control_keys, source_keys, ported_keys) = (Peer::new(), Peer::new(), Peer::new());
     within(async {
         let schema = |partition: &str| {
             let mut model = ModelSpec::new("Note", vec![FieldSpec::scalar("id", ScalarKind::Id), FieldSpec::scalar("text", ScalarKind::Str)]);
@@ -2100,18 +2102,19 @@ async fn unmapped_account_rows_refuse_a_device_declaration_on_each_retry() {
         let directory = tempfile::tempdir().unwrap();
         let config = |name: &str| Config { path: Some(directory.path().join(name).to_str().unwrap().to_owned()) };
         let stand = |(peer, server_key, pin): (Peer, String, String)| (Arc::new(SignedPeer::new(peer)), server_key, pin, Arc::new(Vault::default()));
-        let (control_stand, source_stand) = (stand(control_keys), stand(source_keys));
+        let (control_stand, source_stand, ported_stand) = (stand(control_keys), stand(source_keys), stand(ported_keys));
         let clock = TestClock::new(1_000);
-        let owner = OpenDatabase::new();
+        let (owner, ported_owner) = (OpenDatabase::new(), OpenDatabase::new());
         let signed = |name: &str, partition: &str, (http, server_key, pin, vault): &(Arc<SignedPeer>, String, String, Arc<Vault>)| {
             let ports = signed_ports(http.clone(), server_key.clone(), pin.clone(), vault.clone());
-            owner.open_with_clock(config(name), schema(partition), ports, clock.clone(), OpenOptions::default(), None)
+            let opener = if name == "ported.sqlite" { &ported_owner } else { &owner };
+            opener.open_with_clock(config(name), schema(partition), ports, clock.clone(), OpenOptions::default(), None)
         };
         let bare = |name: &str, partition: &str| owner.open(config(name), schema(partition), OpenOptions::default(), OpenPorts::default(), None);
         let stored = |row: Option<WireRow>| row.map(|row| (row.id, row.revision, row.cells));
 
         let mut histories = Vec::new();
-        for (name, partition, stand) in [("control.sqlite", "device", &control_stand), ("source.sqlite", "account", &source_stand)] {
+        for (name, partition, stand) in [("control.sqlite", "device", &control_stand), ("source.sqlite", "account", &source_stand), ("ported.sqlite", "account", &ported_stand)] {
             let source = signed(name, partition, stand).await.expect("setup: signed open refused");
             source.set_online(true).await.expect("setup: online switch refused");
             source.session_call("signIn".into(), json!({"value":"account"}).to_string()).await.expect("setup: login refused");
@@ -2125,21 +2128,29 @@ async fn unmapped_account_rows_refuse_a_device_declaration_on_each_retry() {
             source.close_database().await.expect("setup: source close refused");
             histories.push((id, kept, original.identity));
         }
+        let (ported_id, ported_kept, ported_identity) = histories.pop().expect("setup: no ported account history");
         let (id, kept, identity) = histories.pop().expect("setup: no account history");
-        let (control_id, control_kept, _) = histories.pop().expect("setup: no device history");
+        let (control_id, control_kept, control_identity) = histories.pop().expect("setup: no device history");
 
         // Setup, before any scope change: the account file itself opens without ports, then keeps its session and row.
         let unported = bare("source.sqlite", "account").await.expect("setup: unchanged account declaration refused without ports");
         let seen = unported.read_row(unported.session_epoch(), "Note".into(), id.clone()).await;
         assert!(matches!(seen, Err(DbError::NoSession { .. })), "setup: the account row without ports did not give NoSession");
         unported.close_database().await.expect("setup: unported account close refused");
-        let revalidated = signed("source.sqlite", "account", &source_stand).await.expect("setup: signed revalidation open refused");
-        revalidated.set_online(false).await.expect("setup: revalidation offline switch refused");
-        let status = revalidated.session_status().expect("setup: revalidation status refused");
-        assert!(status.phase == SessionStanding::Active && status.identity == identity, "setup: the original session did not return");
-        let seen = revalidated.read_row(revalidated.session_epoch(), "Note".into(), id.clone()).await;
-        assert!(matches!(seen.map(stored), Ok(ref row) if *row == kept), "setup: the original row did not return");
-        revalidated.close_database().await.expect("setup: revalidation close refused");
+        let originals = [
+            ("control.sqlite", "device", &control_stand, &control_id, &control_kept, &control_identity),
+            ("source.sqlite", "account", &source_stand, &id, &kept, &identity),
+            ("ported.sqlite", "account", &ported_stand, &ported_id, &ported_kept, &ported_identity),
+        ];
+        for (name, partition, stand, id, kept, identity) in originals {
+            let revalidated = signed(name, partition, stand).await.expect("setup: signed revalidation open refused");
+            revalidated.set_online(false).await.expect("setup: revalidation offline switch refused");
+            let status = revalidated.session_status().expect("setup: revalidation status refused");
+            assert!(status.phase == SessionStanding::Active && status.identity == *identity, "setup: {name}: the original session did not return");
+            let seen = revalidated.read_row(revalidated.session_epoch(), "Note".into(), id.clone()).await;
+            assert!(matches!(seen.map(stored), Ok(ref row) if row == kept), "setup: {name}: the original row did not return");
+            revalidated.close_database().await.expect("setup: revalidation close refused");
+        }
 
         for attempt in 1..=2 {
             let control = bare("control.sqlite", "device").await.unwrap_or_else(|error| panic!("control: signed device history, open {attempt} without ports: {error:?}"));
@@ -2148,33 +2159,47 @@ async fn unmapped_account_rows_refuse_a_device_declaration_on_each_retry() {
             control.close_database().await.expect("control: close refused");
         }
 
-        // Both target opens always run. An unexpected success is recorded, observed and closed.
+        // Every target open runs. An unexpected success is recorded, observed and closed; with ports its session too.
+        let judged = async |opened: Result<Arc<Database>, DbError>, id: &str, kept: &Option<(String, i64, Vec<Cell>)>, ported: Option<Option<u64>>| match opened {
+            Err(DbError::Config { code: ConfigCode::InvalidFormat, .. }) => None,
+            Err(error) => Some(format!("expected Config(InvalidFormat), got {error:?}")),
+            Ok(database) => {
+                let session = match ported {
+                    Some(identity) => {
+                        let offline = database.set_online(false).await.err();
+                        let matching = matches!(database.session_status(), Ok(status) if status.phase == SessionStanding::Active && status.identity == identity);
+                        format!("; session Active and matching: {matching}; offline switch error: {offline:?}")
+                    }
+                    None => String::new(),
+                };
+                let seen = database.read_row(database.session_epoch(), "Note".into(), id.to_owned()).await;
+                let exposed = matches!(seen.map(stored), Ok(ref row) if row == kept);
+                let closed = database.close_database().await.err();
+                Some(format!("accepted the widening; original account row readable: {exposed}{session}; close error: {closed:?}"))
+            }
+        };
         let mut failures = Vec::new();
         for attempt in 1..=2 {
-            let outcome = match bare("source.sqlite", "device").await {
-                Err(DbError::Config { code: ConfigCode::InvalidFormat, .. }) => None,
-                Err(error) => Some(format!("expected Config(InvalidFormat), got {error:?}")),
-                Ok(database) => {
-                    let seen = database.read_row(database.session_epoch(), "Note".into(), id.clone()).await;
-                    let exposed = matches!(seen.map(stored), Ok(ref row) if *row == kept);
-                    let closed = database.close_database().await.err();
-                    Some(format!("accepted the widening; original account row readable: {exposed}; close error: {closed:?}"))
-                }
-            };
+            let outcome = judged(bare("source.sqlite", "device").await, &id, &kept, None).await;
             eprintln!("target open {attempt}: {}", outcome.as_deref().unwrap_or("Config(InvalidFormat)"));
             failures.extend(outcome.map(|what| format!("target open {attempt}: {what}")));
         }
+        let outcome = judged(signed("ported.sqlite", "device", &ported_stand).await, &ported_id, &ported_kept, Some(ported_identity)).await;
+        eprintln!("signed target open: {}", outcome.as_deref().unwrap_or("Config(InvalidFormat)"));
+        failures.extend(outcome.map(|what| format!("signed target open: {what}")));
 
-        match signed("source.sqlite", "account", &source_stand).await {
-            Err(error) => failures.push(format!("signed reopen refused: {error:?}")),
-            Ok(restored) => {
-                if let Err(error) = restored.set_online(false).await { failures.push(format!("signed reopen: offline switch refused: {error:?}")); }
-                if !matches!(restored.session_status(), Ok(status) if status.phase == SessionStanding::Active && status.identity == identity) {
-                    failures.push("signed reopen: the original session is not active".into());
+        for (name, partition, stand, id, kept, identity) in originals {
+            match signed(name, partition, stand).await {
+                Err(error) => failures.push(format!("{name}: signed reopen refused: {error:?}")),
+                Ok(restored) => {
+                    if let Err(error) = restored.set_online(false).await { failures.push(format!("{name}: offline switch refused: {error:?}")); }
+                    if !matches!(restored.session_status(), Ok(status) if status.phase == SessionStanding::Active && status.identity == *identity) {
+                        failures.push(format!("{name}: the original session is not active"));
+                    }
+                    let seen = restored.read_row(restored.session_epoch(), "Note".into(), id.clone()).await;
+                    if !matches!(seen.map(stored), Ok(ref row) if row == kept) { failures.push(format!("{name}: the original row ID, cells or revision changed")); }
+                    if let Err(error) = restored.close_database().await { failures.push(format!("{name}: close refused: {error:?}")); }
                 }
-                let seen = restored.read_row(restored.session_epoch(), "Note".into(), id.clone()).await;
-                if !matches!(seen.map(stored), Ok(ref row) if *row == kept) { failures.push("signed reopen: the original row ID, cells or revision changed".into()); }
-                if let Err(error) = restored.close_database().await { failures.push(format!("signed reopen: close refused: {error:?}")); }
             }
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
