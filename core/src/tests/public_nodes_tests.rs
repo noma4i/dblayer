@@ -3658,3 +3658,102 @@ async fn first_drop_waits_without_a_change_and_not_after_an_admitted_one() {
     let delivered = within(first_drop(delivered_keys, true)).await;
     assert_eq!((silent, delivered), (Replaced::WithinFirstDelay, Replaced::OnStandingClock), "(first drop with no data, first drop after an admitted change)");
 }
+
+/// The first observation at which the journal showed the replacement socket. The names give the advance of the test
+/// clock behind the peer close. `AtDemandStep` covers the cancellation and the new claim together.
+#[derive(Debug, PartialEq)]
+enum Floored { BeforeDemandStep, AtDemandStep, ByDefaultFloor, BeforeLimit, AtLimit, NotByLimit }
+
+/// One peer close with 4429 and `retryAfter` 8 on its own database. The `Tag` events reader is the only reader the test
+/// holds on the socket. 1 s behind the close, with `reacquire`, that reader is cancelled and a new one of the same
+/// model claims in the same session. Behind the replacement the current reader receives one change of the subscription
+/// sent on the new socket. A setup or delivery failure panics at once, so nothing after it is observed.
+async fn limited_replacement(keys: (Peer, String, String), reacquire: bool) -> Floored {
+    const REASON: &str = r#"{"retryAfter":8}"#;
+    let clock = TestClock::new(1_000);
+    let CableStand { http, cable, database, mut tags, mut tags_reader, control_socket, control: _, directory: _directory } = cable_stand_on(keys, shared_note_model(), clock.clone()).await;
+    let closes = database.subscribe_values(database.session_epoch(), ReadRequest::CableCloses);
+    let ReadClaim::Claimed { reader: closes_reader } = closes.claim_reader().await else { panic!("setup: the closes claim was refused") };
+    let ready = bounded("closes registration", closes.pull(closes_reader)).await;
+    assert!(matches!(ready, Ok(Some(ReadValue::Ready))), "setup: the closes reader is not ready: {ready:?}");
+    assert_eq!((control_socket, held_channels(&database).await), (0, 1), "setup: one channel on the first socket");
+    ping_round_trip(&cable, 0, 1).await;
+
+    let from = cable.journal().entries.len();
+    let opened = |entry: &Entry| *entry == Entry::Opened(1);
+    cable.push_ended(0, 4429, REASON);
+    // The test does not step the clock before this report. It carries the code and the reason, not the limit in use.
+    let report = bounded("cable close", closes.pull(closes_reader)).await;
+    assert!(matches!(&report, Ok(Some(ReadValue::CableClose { event, .. })) if event.code == Some(4429) && event.reason.as_deref() == Some(REASON)), "setup: no report of the limit: {report:?}; journal {:?}", cable.journal().entries);
+    feed_settled(&database).await;
+
+    let replaced = 'observed: {
+        clock.advance(1_000);
+        feed_settled(&database).await;
+        if appears(&cable, from, opened).await { break 'observed Floored::BeforeDemandStep; }
+        if reacquire {
+            tokio::time::timeout(Duration::from_secs(1), tags.cancel()).await.expect("setup: the cancellation was not acknowledged");
+            feed_settled(&database).await;
+            tags = database.subscribe_values(database.session_epoch(), ReadRequest::Events { model: "Tag".into() });
+            let ReadClaim::Claimed { reader } = tags.claim_reader().await else { panic!("setup: the successor claim was refused") };
+            tags_reader = reader;
+            // The new reader is not pulled here. Its first pull is behind the replacement.
+            feed_settled(&database).await;
+            if appears(&cable, from, opened).await { break 'observed Floored::AtDemandStep; }
+        }
+        // To the default floor of 5 s, to 1 ms below the supplied limit of 8 s and to that limit.
+        for (step, cut) in [(4_000, Floored::ByDefaultFloor), (2_999, Floored::BeforeLimit), (1, Floored::AtLimit)] {
+            clock.advance(step);
+            feed_settled(&database).await;
+            if appears(&cable, from, opened).await { break 'observed cut; }
+        }
+        Floored::NotByLimit
+    };
+    // Printed at once, so that a later setup failure keeps this observation.
+    eprintln!("limited close, demand reacquired {reacquire}: {replaced:?}; journal {:?}", cable.journal().entries);
+    if replaced != Floored::NotByLimit {
+        let Some((socket, target)) = cable.sent_after(from, |frame| subscribes(frame, TAG_EVENTS)).await else { panic!("no subscription on the replacement, reacquired {reacquire}; journal {:?}", cable.journal().entries) };
+        assert_eq!(socket, 1, "the replacement subscription left on another socket; journal {:?}", cable.journal().entries);
+        cable.push(socket, json!({"t":"next","id":target["id"],"result":{"data":{"tagChanged":{"__typename":"Tag","id":"t2"}}}}));
+        let mut delivery = bounded("replacement delivery", tags.pull(tags_reader)).await;
+        // Up to two `Ready` or `Gap` items are tolerated before the event. Their presence and order are not checked.
+        for _ in 0..2 {
+            if !matches!(delivery, Ok(Some(ReadValue::Ready | ReadValue::Gap))) { break; }
+            delivery = bounded("replacement delivery", tags.pull(tags_reader)).await;
+        }
+        assert!(matches!(&delivery, Ok(Some(ReadValue::Event { id, .. })) if id == "t2"), "no delivery on the replacement, reacquired {reacquire}: {delivery:?}; journal {:?}", cable.journal().entries);
+    }
+    let cut = cable.journal(); // Before the close of the database, which ends the socket on its own.
+    database.close_database().await.unwrap();
+
+    assert_eq!(*http.faults.lock().unwrap(), Vec::<Value>::new(), "setup: the peer received an unexpected request");
+    assert!(!cut.dropped, "the journal dropped evidence; {:?}", cut.entries);
+    let sockets = cut.entries.iter().filter(|entry| matches!(entry, Entry::Opened(_))).count();
+    assert_eq!(sockets, if replaced == Floored::NotByLimit { 1 } else { 2 }, "one replacement at most; {:?}", cut.entries);
+    replaced
+}
+
+/// V790: after a 4429 close with `retryAfter` 8, cancelling the only `Tag` events reader and claiming the same read
+/// again does not bring the next socket forward. Both runs take the same clock cuts. Their results are compared
+/// together when both finish; a setup or delivery failure in the first run skips the second.
+///
+/// Limits of the clock: the test does not step the clock from the peer close to the report of it, so an opening below
+/// 8 s of test clock behind the close is early. `NotByLimit` says only that no opening was seen up to the 8 s cut. Each
+/// cut is observed for at most 1 s of real time: an opening delayed past a cut by the scheduler counts at a later one,
+/// also one decided before 8 s and seen at `AtLimit`, so a loaded machine can hide an early opening. All steps stay
+/// below the 25 s keepalive term.
+///
+/// Limits of demand: the run reads no public sign of the released demand or of the registration of the successor. It
+/// assumes that the client takes the acknowledged cancellation and then the new claim in that order. A successor that
+/// takes effect only behind a cut counts at a later one.
+///
+/// Not covered: a limit without `retryAfter`, whether the 8 s are read from the reason, one below the backoff, data
+/// admitted before the close, another model or key, offline or session changes inside the limit, a reader that stays
+/// absent past the expiry, several channels, a limit at startup, a real network.
+#[tokio::test(flavor = "multi_thread")]
+async fn rate_limit_close_holds_the_next_socket_across_a_reacquired_reader() {
+    let [held_keys, reacquired_keys] = [Peer::new(), Peer::new()];
+    let held = within(limited_replacement(held_keys, false)).await;
+    let reacquired = within(limited_replacement(reacquired_keys, true)).await;
+    assert_eq!((held, reacquired), (Floored::AtLimit, Floored::AtLimit), "(reader held through the limit, reader reacquired inside it)");
+}
