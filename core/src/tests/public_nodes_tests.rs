@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use super::numbered_peer::Peer;
 use super::reactive_end_tests::bounded;
-use super::signed_nodes_peer::{Exchange, LockedPort, SignedPeer, Vault};
+use super::signed_nodes_peer::{Exchange, LockedPort, LostCreates, SignedPeer, Vault};
 use crate::ffi::{CredentialStore, DbError, EncryptedConfig, EncryptedEndpoints, EncryptedOperationClass, EncryptedSessionOperation, TestClock, WireRow};
 use crate::ffi::{ByteProgress, CableEvents, CableOutcome, Cell, Config, Database, HttpRequest, OpenDatabase, OpenOptions, OpenPorts, OperationDefinition, PutFile, PutTarget, RawFailure, RawOutcome, SessionStanding, Transport};
 use crate::ffi::{EndCause, OperationInfo, QueryOrder, QuerySpec, ReadClaim, ReadRequest, ReadStream, ReadValue};
@@ -1226,5 +1226,100 @@ async fn discard_of_an_executed_unanswered_create_is_in_flight_after_offline_reo
 
         assert_eq!(sent(), (FIRST.to_vec(), 3), "setup: an offline open or discard reached the transport");
         assert_eq!((decision, after.len(), after == before), ("in flight", 1, true), "outcome: (discard, queued operations, queue unchanged)");
+    }).await;
+}
+
+/// The send allowance of one durable mutation cycle as specified for recovery. It is not read from the retry code.
+const DURABLE_SENDS: usize = 40;
+
+/// Each queued operation as (is `operation`, model, action, status, attempts).
+async fn shown_queue(database: &Database, operation: Option<i64>) -> Vec<(bool, String, String, crate::ffi::OperationQueueStatus, usize)> {
+    queued(database).await.into_iter().map(|one| (Some(one.seq) == operation, one.model, one.action, one.status, one.attempts as usize)).collect()
+}
+
+/// Orders the caller behind the Session inputs queued before: an unknown operation is refused by Session itself. A lost
+/// create above the allowance ends the wait as well. It does not wait for a request task Session has already started.
+async fn session_marker(database: &Database, transport: &LostCreates, phase: &str) -> &'static str {
+    let marker = database.session_call("unregistered".into(), "{}".into());
+    let first = async {
+        tokio::select! {
+            biased;
+            _ = transport.excess.notified() => "excess create at the transport",
+            answer = marker => match answer {
+                Err(DbError::Invalid { .. }) | Err(DbError::Session { code: SessionCode::SequenceConflict | SessionCode::StateLost, .. }) => "refused",
+                _ => "another marker answer",
+            },
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(2), first).await.unwrap_or_else(|_| panic!("inconclusive, not a product verdict: no marker answer and no excess create {phase}"))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn exhausted_numbered_create_is_not_sent_again_without_resume() {
+    let (peer, server_key, pin) = Peer::new();
+    within(async {
+        let mut model = ModelSpec::new("Draft", vec![FieldSpec::scalar("id", ScalarKind::Id), FieldSpec::scalar("text", ScalarKind::Str)]);
+        model.storage = Storage::Disk;
+        let mut create = ActionDeclaration::new("create", RootShape::Upsert);
+        (create.mutation, create.root) = (Some("CreateDraft".into()), Some("createDraft".into()));
+        model.actions.push(create);
+        let schema = json!({"models":[model],"operations":[]}).to_string();
+        let document = "mutation CreateDraft($text: String!) { createDraft(text: $text) { __typename id text } }";
+        let options = OpenOptions { operations: vec![OperationDefinition { name: "CreateDraft".into(), document: document.into() }] };
+        let (directory, http, clock) = (tempfile::tempdir().unwrap(), Arc::new(SignedPeer::new(peer)), TestClock::new(1_000));
+        let config = Config { path: Some(directory.path().join("budget.sqlite").to_str().unwrap().to_owned()) };
+        let (transport, mut entries) = LostCreates::new(http.clone(), DURABLE_SENDS);
+        let mut ports = signed_ports(http.clone(), server_key, pin, Arc::new(Vault::default()));
+        ports.executor = Some(transport.clone());
+        let database = OpenDatabase::new().open_with_clock(config, schema, ports, clock.clone(), options, None).await.expect("setup: signed open refused");
+        database.set_online(true).await.expect("setup: online switch refused");
+        database.session_call("signIn".into(), json!({"value":"account"}).to_string()).await.expect("setup: login refused");
+        let accepted = database.create(database.session_epoch(), "Draft".into(), r#"{"text":"held"}"#.into(), "{}".into()).await.expect("setup: create refused");
+        let operation = accepted.operation;
+
+        // The clock moves only between calls: the held one has failed and its retry timer is armed.
+        for call in 1..=DURABLE_SENDS {
+            let entry = tokio::time::timeout(Duration::from_secs(2), entries.recv()).await.unwrap_or_else(|_| panic!("setup: no call {call} within 2 s"));
+            let proceed = entry.expect("setup: the call channel closed");
+            let armed = clock.armed();
+            proceed.send(()).unwrap_or_else(|_| panic!("setup: call {call} left its hold early"));
+            if call < DURABLE_SENDS {
+                tokio::time::timeout(Duration::from_secs(2), clock.await_armed(armed)).await.unwrap_or_else(|_| panic!("setup: no retry timer after call {call} within 2 s"));
+                assert_eq!(transport.active.load(Ordering::SeqCst), 0, "setup: the clock would move over call {call} in flight");
+                clock.advance(37_000);
+            }
+        }
+
+        let ended = match tokio::time::timeout(Duration::from_secs(2), database.confirmed(accepted, false)).await {
+            Err(_) => "no outcome within 2 s",
+            Ok(Ok(_)) => "confirmed",
+            Ok(Err(DbError::Rejected { kept: true, .. })) => "kept failure",
+            Ok(Err(DbError::Rejected { kept: false, .. })) => "rejected, not kept",
+            Ok(Err(DbError::Unconfirmed)) => "unconfirmed",
+            Ok(Err(_)) => "another error",
+        };
+        assert_eq!(ended, "kept failure", "setup: outcome of the waiter");
+        assert_eq!(transport.active.load(Ordering::SeqCst), 0, "setup: a held call did not return");
+        let kept = [(true, "Draft".to_owned(), "create".to_owned(), crate::ffi::OperationQueueStatus::Failed, DURABLE_SENDS)];
+        let sends = || transport.mutations.load(Ordering::SeqCst);
+
+        let at_failure = (session_marker(&database, &transport, "after the failure").await, sends());
+        assert_eq!(shown_queue(&database, operation).await, kept, "setup: (same operation, model, action, status, attempts) at the failure");
+        // A send left behind a timer gets its time. No held call is in flight to expire.
+        clock.advance(60_000);
+        // The first marker may share a mailbox batch with the clock wake and pass the timer input; the second cannot.
+        let mut after_clock = "not asked after an excess create";
+        if at_failure.0 == "refused" {
+            after_clock = session_marker(&database, &transport, "after the clock step").await;
+            if after_clock == "refused" { after_clock = session_marker(&database, &transport, "after the timer turn").await; }
+        }
+        let after_clock = (after_clock, sends());
+        assert_eq!(shown_queue(&database, operation).await, kept, "setup: (same operation, model, action, status, attempts) after the clock step");
+        assert_eq!(close_outcome(database).await, "closed", "setup: close after exhaustion");
+
+        let others = transport.sends.load(Ordering::SeqCst) - sends();
+        assert_eq!((others, http.attempts.load(Ordering::SeqCst), http.handoffs.lock().unwrap().len()), (1, 1, 0), "setup: only the sign-in reached the peer");
+        assert_eq!((at_failure, after_clock, sends(), transport.one_identity()), (("refused", DURABLE_SENDS), ("refused", DURABLE_SENDS), DURABLE_SENDS, true),
+            "outcome: ((marker, creates) after the failure, the same after the clock step, creates through close, one request identity), with no resume");
     }).await;
 }
