@@ -288,6 +288,20 @@ async fn local_reads_without_a_login_refuse_account_and_subject_models() {
                 Err(error) => failures.push(format!("device read_row, {step}: {error:?}")),
             }
             if step != "before any refusal" {
+                match database.peek_row(epoch, step.into(), id.clone()).await {
+                    Err(DbError::NoSession { .. }) => {}
+                    Ok(row) => failures.push(format!("{step} peek_row: expected NoSession, got a successful {}", if row.is_some() { "row" } else { "miss" })),
+                    Err(error) => failures.push(format!("{step} peek_row: expected NoSession, got {error:?}")),
+                }
+            }
+            match database.peek_row(epoch, "DeviceNote".into(), id.clone()).await {
+                Ok(row) => {
+                    let found: Vec<_> = row.into_iter().map(|row| (row.id, row.cells)).collect();
+                    if found != expected { failures.push(format!("device peek_row, {step}: got {found:?}")); }
+                }
+                Err(error) => failures.push(format!("device peek_row, {step}: {error:?}")),
+            }
+            if step != "before any refusal" {
                 match database.read_query(epoch, every(step)).await {
                     Err(DbError::NoSession { .. }) => {}
                     Ok(rows) => failures.push(format!("{step} read_query: expected NoSession, got {} rows", rows.len())),
