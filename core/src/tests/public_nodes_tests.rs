@@ -3573,3 +3573,88 @@ async fn database_close_after_a_session_reset_with_a_pending_subscribe_send_leav
         assert_eq!(failed, Vec::<&str>::new(), "{evidence}");
     }).await;
 }
+
+/// The step of the virtual clock at which the journal showed the replacement socket.
+#[derive(Debug, PartialEq)]
+enum Replaced { OnStandingClock, BeforeShortestDelay, WithinFirstDelay, NotByLongestDelay }
+
+/// The peer closes the first socket with 4500. The clock stands, then moves to 1 ms below the shortest first delay (1 s
+/// less 20% jitter), then to the longest (1 s, as jitter only subtracts). The client gets no call between the close and
+/// the last of these observations. The report of the close is pulled behind them.
+async fn replacement_after_close(cable: &CableTransport, clock: &TestClock, closes: &ReadStream, closes_reader: u64) -> Replaced {
+    let from = cable.journal().entries.len();
+    let opened = |entry: &Entry| *entry == Entry::Opened(1);
+    cable.push_ended(0, 4500, "SERVER_ERROR");
+    let replaced = 'observed: {
+        if appears(cable, from, opened).await { break 'observed Replaced::OnStandingClock; }
+        clock.advance(799);
+        if appears(cable, from, opened).await { break 'observed Replaced::BeforeShortestDelay; }
+        clock.advance(201);
+        if appears(cable, from, opened).await { Replaced::WithinFirstDelay } else { Replaced::NotByLongestDelay }
+    };
+    let report = bounded("cable close", closes.pull(closes_reader)).await;
+    assert!(matches!(&report, Ok(Some(ReadValue::CableClose { event, .. })) if event.code == Some(4500)), "setup: no report of the close of the first socket observed {replaced:?}: {report:?}; journal {:?}", cable.journal().entries);
+    replaced
+}
+
+/// One first drop on its own database: a socket with one confirmed subscription, closed by the peer. With `change` the
+/// socket first delivers one change of that subscription, which the `Tag` reader receives.
+async fn first_drop(keys: (Peer, String, String), change: bool) -> Replaced {
+    let clock = TestClock::new(1_000);
+    let CableStand { http, cable, database, tags, tags_reader, control_socket, control, directory: _directory } = cable_stand_on(keys, shared_note_model(), clock.clone()).await;
+    let closes = database.subscribe_values(database.session_epoch(), ReadRequest::CableCloses);
+    let ReadClaim::Claimed { reader: closes_reader } = closes.claim_reader().await else { panic!("setup: the closes claim was refused") };
+    let ready = bounded("closes registration", closes.pull(closes_reader)).await;
+    assert!(matches!(ready, Ok(Some(ReadValue::Ready))), "setup: the closes reader is not ready: {ready:?}");
+    assert_eq!((control_socket, held_channels(&database).await), (0, 1), "setup: one channel on the first socket");
+    if change {
+        cable.push(0, json!({"t":"next","id":control["id"],"result":{"data":{"tagChanged":{"__typename":"Tag","id":"t1"}}}}));
+        let admitted = bounded("admitted change", tags.pull(tags_reader)).await;
+        assert!(matches!(&admitted, Ok(Some(ReadValue::Event { id, .. })) if id == "t1"), "setup: no admitted change: {admitted:?}; journal {:?}", cable.journal().entries);
+    }
+    ping_round_trip(&cable, 0, 1).await;
+
+    let from = cable.journal().entries.len();
+    let replaced = replacement_after_close(&cable, &clock, &closes, closes_reader).await;
+    // Printed at once, so that a later setup failure keeps this observation.
+    eprintln!("first drop, change delivered {change}: {replaced:?}; journal {:?}", cable.journal().entries);
+    if replaced != Replaced::NotByLongestDelay {
+        let resubscribed = cable.sent_after(from, |frame| subscribes(frame, TAG_EVENTS)).await.map(|(on, _)| on);
+        assert_eq!(resubscribed, Some(1), "the replacement did not subscribe again, change delivered {change}; journal {:?}", cable.journal().entries);
+    }
+    let cut = cable.journal(); // Before the close of the database, which ends the socket on its own.
+    database.close_database().await.unwrap();
+
+    assert_eq!(*http.faults.lock().unwrap(), Vec::<Value>::new(), "setup: the peer received an unexpected request");
+    assert!(!cut.dropped, "the journal dropped evidence; {:?}", cut.entries);
+    replaced
+}
+
+/// The first drop of a confirmed subscription that delivered no data is replaced after the first backoff delay. The first
+/// drop of an equivalent one that delivered one admitted change is replaced with no step of the client clock.
+///
+/// Order: the pong follows every frame that the peer queued before it, the `subscribed` among them, so the client received
+/// past the confirmation before the close. Each run has its own database. Both delays are judged together after both runs,
+/// but a replacement that does not subscribe again fails its run at once, and in the first run the second does not start.
+///
+/// Limits of the clock: each step is named after a wait of at most 1 s of real time. An opening that was decided earlier
+/// and that the scheduler delays past a cut is counted at a later step. A client that waits on the real clock is counted
+/// with no clock step below about 1 s, and as within the first delay at about 2 to 3 s. Nothing shows that the client armed
+/// its delay before the clock moves: a client that takes more than the first wait to do so fails the run. The journal
+/// carries no clock value, and the order of the replacement against the peer close is not checked.
+///
+/// Limits of jitter: one sample of one session. A fixed delay of 800 to 1000 ms passes, and so does a wider jitter whose
+/// sample falls inside.
+///
+/// Limits of the data rule: the runs differ by an admitted change and its reader pull. A client that counts any `next` as
+/// data passes, also data that awaits confirmation, an unknown id or an empty or malformed result.
+///
+/// Not covered: any later drop, so neither the per-connection scope of the data rule nor the growth and reset of the delay
+/// count, other close codes, an authenticated `closing`, a lost connection without a code.
+#[tokio::test(flavor = "multi_thread")]
+async fn first_drop_waits_without_a_change_and_not_after_an_admitted_one() {
+    let [silent_keys, delivered_keys] = [Peer::new(), Peer::new()];
+    let silent = within(first_drop(silent_keys, false)).await;
+    let delivered = within(first_drop(delivered_keys, true)).await;
+    assert_eq!((silent, delivered), (Replaced::WithinFirstDelay, Replaced::OnStandingClock), "(first drop with no data, first drop after an admitted change)");
+}
