@@ -4,6 +4,7 @@ mod graphql_tests;
 mod migration_refusal_tests;
 mod numbered_peer;
 mod signed_nodes_peer;
+mod cable_peer;
 mod public_nodes_tests;
 mod reactive_end_tests;
 mod reactive_claim_tests;

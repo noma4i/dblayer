@@ -4,12 +4,13 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
+use super::cable_peer::{CableTransport, Entry};
 use super::numbered_peer::Peer;
-use super::reactive_end_tests::bounded;
+use super::reactive_end_tests::{apply, bounded, contents as row_contents};
 use super::signed_nodes_peer::{Exchange, LockedPort, LostCreates, SignedPeer, Vault};
 use crate::ffi::{CredentialStore, DbError, EncryptedConfig, EncryptedEndpoints, EncryptedOperationClass, EncryptedSessionOperation, TestClock, WireRow};
 use crate::ffi::{ByteProgress, CableEvents, CableOutcome, Cell, Config, Database, HttpRequest, OpenDatabase, OpenOptions, OpenPorts, OperationDefinition, PutFile, PutTarget, RawFailure, RawOutcome, SessionStanding, Transport};
-use crate::ffi::{EndCause, OperationInfo, QueryOrder, QuerySpec, ReadClaim, ReadRequest, ReadStream, ReadValue, WireOperationReceipt};
+use crate::ffi::{EndCause, OperationInfo, QueryOrder, QuerySpec, ReadClaim, ReadFetch, ReadRequest, ReadStream, ReadValue, WireOperationReceipt};
 use crate::schema::{ActionDeclaration, Coverage, FieldSpec, ModelSpec, NodeRead, RelationSpec, RemoteShape, RemoteSpec, RootShape, Storage};
 use crate::test_wait::within;
 use crate::transport::{SessionCode, TransferIdentity};
@@ -1672,5 +1673,118 @@ async fn signed_account_reset_hides_the_local_account_row_from_the_successor_and
         let peer_seen = (http.faults.lock().unwrap().len(), http.retired.lock().unwrap().len(), http.peer.lock().unwrap().contract.last());
         if peer_seen != (0, 1, 1) { failures.push(format!("setup: (unexpected requests, replaced logins, successor cursor) = {peer_seen:?}")); }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }).await;
+}
+
+const NOTE_EVENTS: &str = "subscription NoteEvents { noteChanged { __typename id text rank } }";
+const TAG_EVENTS: &str = "subscription TagEvents { tagChanged { __typename id } }";
+
+fn drafted_note(text: &str, rank: i64, draft: Cell) -> Vec<(String, Vec<Cell>)> {
+    vec![("1".into(), vec![Cell::Text { value: text.into() }, Cell::Int { value: rank }, draft])]
+}
+
+/// A claimed reader of Note 1 and the rows of its first snapshot.
+async fn note_reader(database: &Database, fetch: ReadFetch) -> (Arc<ReadStream>, u64, Vec<WireRow>) {
+    let stream = database.subscribe_values(database.session_epoch(), ReadRequest::Entity { model: "Note".into(), id: "1".into(), fetch });
+    let ReadClaim::Claimed { reader } = stream.claim_reader().await else { panic!("setup: claim refused") };
+    let first = bounded("first value", stream.pull(reader)).await;
+    let Ok(Some(ReadValue::Snapshot { rows, .. })) = first else { panic!("setup: no first snapshot: {first:?}") };
+    (stream, reader, rows)
+}
+
+/// Applies the next values of one reader to its rows until they are `wanted`.
+async fn read_until(stream: &ReadStream, reader: u64, rows: &mut Vec<WireRow>, wanted: &[(String, Vec<Cell>)]) {
+    while row_contents(rows) != wanted {
+        match bounded("next value", stream.pull(reader)).await {
+            Ok(Some(ReadValue::Snapshot { rows: next, .. })) => *rows = next,
+            Ok(Some(ReadValue::Delta { edits, .. })) => *rows = apply(std::mem::take(rows), &edits).expect("edits that do not apply"),
+            Ok(Some(ReadValue::State { .. })) => {}
+            other => panic!("no rows {wanted:?}: got {other:?}, holding {rows:?}"),
+        }
+    }
+}
+
+async fn held_channels(database: &Database) -> u64 { database.subscription_census().await.expect("census refused").subscriptions }
+
+fn subscribes(frame: &Value, document: &str) -> bool { frame["t"] == "subscribe" && frame["query"] == document }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn passive_entity_reader_does_not_hold_the_channel_of_a_cancelled_active_reader() {
+    let (peer, server_key, pin) = Peer::new();
+    within(async {
+        let mut model: ModelSpec = serde_json::from_value(serde_json::from_str::<Value>(&schema()).unwrap()["models"][0].clone()).unwrap();
+        let mut draft = FieldSpec::scalar("draft", ScalarKind::Str);
+        (draft.nullable, draft.optional, draft.merge) = (true, true, Some(crate::schema::MergeRule::Local));
+        model.fields.push(draft);
+        model.changes = vec![serde_json::from_value(json!({"area":"notes","relation":"byId","parameter":null})).unwrap()]; // What a Never reader follows.
+        model.relations[0].updates = vec![serde_json::from_value(json!({"subscription":"NoteEvents"})).unwrap()];
+        // The control: another channel on the same socket, held to the end, so a lost connection cannot pass as a withdrawal.
+        let mut control = ModelSpec::new("Tag", vec![FieldSpec::scalar("id", ScalarKind::Id)]);
+        control.listens = vec![serde_json::from_value(json!({"subscription":"TagEvents"})).unwrap()];
+        let http = Arc::new(SignedPeer::new(peer));
+        http.generation.store(7, Ordering::SeqCst);
+        let cable = CableTransport::new(http.clone(), pin.clone());
+        let mut ports = signed_ports(http.clone(), server_key, pin, Arc::new(Vault::default()));
+        ports.executor = Some(Arc::new(cable.clone()));
+        let mut options = operations();
+        options.operations.push(OperationDefinition { name: "NoteEvents".into(), document: NOTE_EVENTS.into() });
+        options.operations.push(OperationDefinition { name: "TagEvents".into(), document: TAG_EVENTS.into() });
+        let directory = tempfile::tempdir().unwrap();
+        let database = OpenDatabase::new().open_with_clock(Config { path: Some(directory.path().join("cable.sqlite").to_str().unwrap().to_owned()) }, json!({"models":[model, control],"operations":[]}).to_string(), ports, TestClock::new(1_000), options, None).await.expect("database open refused");
+        database.set_online(true).await.unwrap();
+        database.session_call("signIn".into(), json!({"value":"account"}).to_string()).await.expect("setup: login refused");
+        database.nodes(database.session_epoch(), "Note".into(), "byIds".into(), vec!["1".into()]).await.expect("setup: seed refused");
+        let tags = database.subscribe_values(database.session_epoch(), ReadRequest::Events { model: "Tag".into() });
+        let ReadClaim::Claimed { reader: tags_reader } = tags.claim_reader().await else { panic!("setup: the control claim was refused") };
+        // `Ready` is the registration signal of this reader. It is not proof of a server acknowledgement.
+        let ready = bounded("control registration", tags.pull(tags_reader)).await;
+        assert!(matches!(ready, Ok(Some(ReadValue::Ready))), "setup: the control reader is not ready: {ready:?}");
+        let (control_socket, control) = cable.sent(|frame| subscribes(frame, TAG_EVENTS)).await.expect("setup: no control subscribe");
+        let baseline = held_channels(&database).await;
+        let (passive, passive_reader, mut passive_rows) = note_reader(&database, ReadFetch::Never).await;
+        assert_eq!(row_contents(&passive_rows), drafted_note("1-7", 7, Cell::Null), "setup: passive snapshot");
+        let passive_only = held_channels(&database).await;
+        // A frame before this journal index cannot be an effect of the action after it.
+        let before_active = cable.journal().entries.len();
+        let (active, active_reader, mut active_rows) = note_reader(&database, ReadFetch::Stale).await;
+        assert_eq!(row_contents(&active_rows), drafted_note("1-7", 7, Cell::Null), "setup: active snapshot");
+        let (target_socket, target) = cable.sent(|frame| subscribes(frame, NOTE_EVENTS)).await.expect("setup: no target subscribe");
+        // A shared id would hide which channel a later frame withdraws.
+        let ids = [&control["id"], &target["id"]];
+        let valid = |id: &&Value| id.as_str().is_some_and(|id| (1..=64).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')));
+        assert!(ids.iter().all(valid) && ids[0] != ids[1], "the control and target subscriptions need distinct valid ids: {ids:?}");
+        // The peer queues `subscribed` before it journals a subscribe, so this `next` follows it on the socket.
+        // Its arrival does not prove that the client processed the acknowledgement.
+        cable.push(target_socket, json!({"t":"next","id":target["id"],"result":{"data":{"noteChanged":{"__typename":"Note","id":"1","text":"live","rank":8}}}}));
+        read_until(&active, active_reader, &mut active_rows, &drafted_note("live", 8, Cell::Null)).await;
+        let with_active = held_channels(&database).await;
+        let before_cancel = cable.journal().entries.len();
+        tokio::time::timeout(Duration::from_secs(1), active.cancel()).await.expect("the cancellation was not acknowledged");
+        let after_release = held_channels(&database).await;
+        let counts = (baseline, passive_only, with_active, after_release);
+        // Required before the local write, so that write cannot be what withdraws. Failed counts skip to their own assert.
+        if counts == (1, 1, 2, 1) {
+            let withdrawn = cable.sent(|frame| frame["t"] == "unsubscribe" && frame["id"] == target["id"]).await;
+            assert!(withdrawn.is_some(), "no unsubscribe of the target before the local write");
+        }
+        database.set_local(database.session_epoch(), "Note".into(), "1".into(), "draft".into(), json!("kept").to_string()).await.expect("local write refused");
+        read_until(&passive, passive_reader, &mut passive_rows, &drafted_note("live", 8, Cell::Text { value: "kept".into() })).await;
+        cable.push(control_socket, json!({"t":"next","id":control["id"],"result":{"data":{"tagChanged":{"__typename":"Tag","id":"t1"}}}}));
+        let control_event = bounded("control after release", tags.pull(tags_reader)).await;
+        let cut = cable.journal(); // Before the close, which withdraws on its own.
+        // Handed to the peer up to the cut. A listed read is no proof that the client applied its reply.
+        let reads = http.exchanges.lock().unwrap().iter().map(|read| (read.operation.clone(), read.variables.clone(), read.generation)).collect::<Vec<_>>();
+        database.close_database().await.unwrap();
+
+        assert_eq!(*http.faults.lock().unwrap(), Vec::<Value>::new(), "setup: the peer received an unexpected request");
+        assert_eq!(counts, (1, 1, 2, 1), "channels with the control (before the target, passive only, with the active reader, after its release); reads up to the cut: {reads:?}");
+        assert!(matches!(&control_event, Ok(Some(ReadValue::Event { id, .. })) if id == "t1"), "no control delivery after the release: {control_event:?}");
+        assert!(!cut.dropped, "the journal dropped evidence");
+        let lifecycle = cut.entries.iter().filter(|entry| !matches!(entry, Entry::Sent(..))).collect::<Vec<_>>();
+        assert_eq!(lifecycle, [&Entry::Opened(0)], "one socket, open up to the cut");
+        let (at, frames): (Vec<_>, Vec<_>) = cut.entries.iter().enumerate().filter_map(|(at, entry)| match entry { Entry::Sent(socket, frame) => Some((at, (*socket, frame["t"].clone(), frame["id"].clone()))), _ => None }).unzip();
+        let expected = [(0, json!("subscribe"), control["id"].clone()), (0, json!("subscribe"), target["id"].clone()), (0, json!("unsubscribe"), target["id"].clone())];
+        assert_eq!(frames, expected, "the client frames up to the cut");
+        assert!(at[1] >= before_active && at[2] >= before_cancel, "a frame was sent before the action it answers: frames at {at:?}, active reader at {before_active}, cancel at {before_cancel}");
     }).await;
 }

@@ -178,7 +178,7 @@ pub(super) fn contents(rows: &[WireRow]) -> Vec<(String, Vec<Cell>)> {
     rows.iter().map(|row| (row.id.clone(), row.cells.clone())).collect()
 }
 
-fn apply(mut held: Vec<WireRow>, edits: &[RowEdit]) -> Option<Vec<WireRow>> {
+pub(super) fn apply(mut held: Vec<WireRow>, edits: &[RowEdit]) -> Option<Vec<WireRow>> {
     if edits.len() > 256 {
         return None;
     }
