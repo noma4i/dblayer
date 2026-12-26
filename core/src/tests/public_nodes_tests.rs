@@ -119,6 +119,53 @@ async fn stored_notes(database: &Database) -> Vec<Option<(i64, Note)>> {
     rows
 }
 
+/// V806: a claimed and once pulled account list is released and pulled twice while an account reset is held in the
+/// credential clear, after a sibling list gave `SessionEnded`. It gives `SessionEnded` and then nothing.
+/// Observed red: `Closed` twice, a wrong first cause and, apart from it, no exhaustion. No internal mechanism is inferred.
+/// Limits: the sibling is a shared witness for its own list only, so a late cleanup per list can escape; a release that is
+/// ignored or computes its cause from the current epoch can pass. No atomicity of the reset and the release is claimed.
+/// V805 covers the release ahead of the reset and the release behind a completed reset.
+/// Not covered: a pull of the released reader first made behind the reset, and a release queued behind an unfinished call.
+#[tokio::test(flavor = "multi_thread")]
+async fn account_list_reader_released_while_reset_holds_the_clear_keeps_session_ended() {
+    let keys = Peer::new();
+    within(async {
+        let credentials = Arc::new(HeldClear::default());
+        let (http, database, _clock, _directory) = signed_database_with(keys, credentials.clone()).await;
+        let old = database.session_epoch();
+        let (witness, witness_reader) = note_list(&database, old).await;
+        let (retained, reader) = note_list(&database, old).await;
+        for (stream, claimed) in [(&witness, witness_reader), (&retained, reader)] {
+            let initial = bounded("initial value", stream.pull(claimed)).await;
+            assert!(matches!(&initial, Ok(Some(ReadValue::Snapshot { state, .. })) if state.error.is_none()), "setup: an old account list gave {initial:?}");
+        }
+
+        let (entered, entry) = tokio::sync::oneshot::channel();
+        // Dropping `release`, also by a failed assertion, lets the held clear return.
+        let (release, released) = std::sync::mpsc::channel();
+        *credentials.armed.lock().unwrap() = Some((entered, released));
+        let resetting = database.clone();
+        let reset = tokio::spawn(async move { resetting.session_reset().await });
+        tokio::time::timeout(Duration::from_secs(1), entry).await.expect("setup: reset did not reach clear").expect("setup: clear signal lost");
+        let ended = Ok(Some(ReadValue::Ended { cause: EndCause::SessionEnded }));
+        assert_eq!(bounded("witness end", witness.pull(witness_reader)).await, ended, "setup: the older list did not end while clear was held");
+
+        retained.release_reader(reader);
+        let held_at_release = !reset.is_finished();
+        let first = bounded("first retained pull", retained.pull(reader)).await;
+        let second = bounded("second retained pull", retained.pull(reader)).await;
+        let held_behind_pulls = !reset.is_finished();
+        drop(release);
+        tokio::time::timeout(Duration::from_secs(1), reset).await.expect("setup: reset did not finish").unwrap().expect("setup: reset refused");
+        database.close_database().await.unwrap();
+
+        assert!(!credentials.expired.load(Ordering::SeqCst), "setup: clear left before its release");
+        assert_eq!((held_at_release, held_behind_pulls), (true, true), "setup: (reset unfinished at the release, behind both pulls)");
+        assert_eq!(*http.faults.lock().unwrap(), Vec::<Value>::new(), "setup: the peer received an unexpected request");
+        assert_eq!((first, second), (ended, Ok(None)), "(first, second pull) of the list released while clear was held");
+    }).await;
+}
+
 fn contents(rows: &[Option<(i64, Note)>]) -> Vec<Option<Note>> { rows.iter().map(|row| row.as_ref().map(|(_, note)| note.clone())).collect() }
 
 /// An online, signed-in database over the sealed peer. The directory keeps its file alive.
