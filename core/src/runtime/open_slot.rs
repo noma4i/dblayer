@@ -53,10 +53,11 @@ impl OpenLease {
         if !self.released.load(Ordering::SeqCst) { *slot = Some(std::sync::Arc::downgrade(gate)); }
     }
 
+    /// Every return, repeated or concurrent, means the reservation of this lease has left the slot.
     pub fn release(&self) {
-        if self.released.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
-            *lock(&self.slot) = None;
-        }
+        // Slot lock before the flag: a second caller cannot see `released` while the first has yet to vacate.
+        let mut slot = lock(&self.slot);
+        if !self.released.swap(true, Ordering::SeqCst) { *slot = None; }
     }
 }
 
