@@ -829,17 +829,17 @@ async fn explicit_login_over_an_empty_store_is_refused_before_any_attempt() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn explicit_login_over_an_unavailable_store_without_a_retry_is_refused_with_storage() {
-    // Both cases are observed before either is judged: explicit login over a saved account, then implicit enrollment on a new database.
-    let observed = [unavailable_store_without_a_retry("signIn").await, unavailable_store_without_a_retry("enroll").await];
+    // All cases are observed before any is judged: explicit login over a saved account, then implicit enrollment and a sessionless command, each on a new database.
+    let observed = [unavailable_store_without_a_retry("signIn").await, unavailable_store_without_a_retry("enroll").await, unavailable_store_without_a_retry("register").await];
     let expected = |operation| (operation, "storage".to_owned(), (0, 0), (0, 0), 0, true, "closed");
     assert_eq!(
         observed,
-        [expected("signIn"), expected("enroll")],
-        "[explicit signIn, implicit enroll]: (operation, outcome, (attempts, store writes) at answer, after close, store reads from the call through close, optional key unchanged, close)"
+        [expected("signIn"), expected("enroll"), expected("register")],
+        "[explicit signIn, implicit enroll, sessionless register]: (operation, outcome, (attempts, store writes) at answer, after close, store reads from the call through close, optional key unchanged, close)"
     );
 }
 
-/// `signIn` runs over a saved account. `enroll`, an Authenticated operation, runs on a new file with no saved credential.
+/// `signIn` runs over a saved account. `enroll`, an Authenticated operation, and `register`, a Sessionless one that competes for the same pending slot, run on a new file with no saved credential.
 async fn unavailable_store_without_a_retry(operation: &'static str) -> (&'static str, String, (usize, usize), (usize, usize), usize, bool, &'static str) {
     let keys = Peer::new();
     let (server_key, pin) = (keys.1.clone(), keys.2.clone());
@@ -866,8 +866,9 @@ async fn unavailable_store_without_a_retry(operation: &'static str) -> (&'static
         let port = Arc::new(LockedPort::new(vault.clone()));
         let mut ports = signed_ports(http.clone(), server_key, pin, port.clone());
         if !saved {
-            let enroll = EncryptedSessionOperation { path: "/enroll".into(), class: EncryptedOperationClass::Authenticated };
-            ports.encrypted.as_mut().expect("setup: no encrypted config").endpoints.session_operations.insert(operation.into(), enroll);
+            let class = if operation == "register" { EncryptedOperationClass::Sessionless } else { EncryptedOperationClass::Authenticated };
+            let declared = EncryptedSessionOperation { path: format!("/{operation}"), class };
+            ports.encrypted.as_mut().expect("setup: no encrypted config").endpoints.session_operations.insert(operation.into(), declared);
         }
         let config = Config { path: Some(directory.path().join("signed.sqlite").to_str().unwrap().to_owned()) };
         let reopened = OpenDatabase::new().open_with_clock(config, schema(), ports, clock, operations(), None).await.expect("setup: open over a failing store refused");
