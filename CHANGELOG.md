@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Refuse direct local account and subject reads without session ports, including cached misses.
 - Reject invalid or repeated partition values when opening a database.
 - End new subscriptions during observer shutdown without waiting for the observer to return.
 - Prevent account lists requested during reset from returning the next session's rows.

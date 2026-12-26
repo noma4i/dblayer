@@ -1,8 +1,7 @@
-use std::future::Future;
-
 use super::receipt::{WireOperationReceipt};
 use super::upload_wire::WireUploadRequest;
 use super::{Database, DbError};
+use crate::schema::Partition;
 
 /// The media file of a command and the declared upload action that sends it.
 #[derive(Clone, Debug, uniffi::Record)]
@@ -30,18 +29,22 @@ pub(super) fn closed() -> DbError { super::cause_error(&super::EndCause::Closed)
 fn refused(model: &str) -> DbError { DbError::Invalid { detail: format!("{model} declares no create operation and no declared upload action for this command") } }
 
 impl Database {
-    /// Runs work admitted in the caller's epoch.
-    pub(super) async fn in_epoch<T>(&self, epoch: u64, work: impl Future<Output = Result<T, DbError>>) -> Result<T, DbError> {
-        self.account_call(epoch)?;
-        work.await
-    }
-
     /// Reads the local database after admission in the caller's epoch.
     pub(super) async fn read_in_epoch<T: Send + 'static>(&self, epoch: u64, read: impl FnOnce(&Database) -> Result<T, DbError> + Send + 'static) -> Result<T, DbError> {
+        self.read_scoped(epoch, false, read).await
+    }
+
+    /// Admission before the lookup. With `needs_login` it is decided again before the answer leaves.
+    pub(super) async fn read_scoped<T: Send + 'static>(&self, epoch: u64, needs_login: bool, read: impl FnOnce(&Database) -> Result<T, DbError> + Send + 'static) -> Result<T, DbError> {
         let kept = crate::runtime::hold_until_woken(self.life.launch());
         let this = self.clone();
-        let work = async move { super::database::blocking(move || read(&this)).await };
-        let value = self.in_epoch(epoch, work).await;
+        let value = match self.read_access(epoch, needs_login) {
+            Ok(()) => {
+                let found = super::database::blocking(move || read(&this)).await;
+                if needs_login { self.read_access(epoch, true).and(found) } else { found }
+            }
+            Err(refusal) => Err(refusal),
+        };
         crate::runtime::release_holds();
         drop(kept);
         value
@@ -74,8 +77,18 @@ impl Database {
 
     /// The rule for a call of account data: `Closed` after the close, `NoSession` when the epoch of the caller is not the current one or a database with a session has none.
     pub(super) fn account_call(&self, epoch: u64) -> Result<(), DbError> {
+        self.read_access(epoch, false)
+    }
+
+    /// Whether the declaration restricts a local model to a login. A login proves no row ownership and no subject authorization.
+    pub(super) fn needs_login(&self, model: &str) -> bool {
+        self.db.spec(model).is_ok_and(|spec| spec.is_local() && matches!(spec.partition, Some(Partition::Account | Partition::Subject)))
+    }
+
+    /// The refusal of a call, from the one admission decision of `Life`.
+    pub(super) fn read_access(&self, epoch: u64, needs_login: bool) -> Result<(), DbError> {
         use crate::owners::life::CallVerdict;
-        match self.life.verdict(epoch) {
+        match self.life.login_verdict(epoch, needs_login) {
             CallVerdict::Pass => Ok(()),
             CallVerdict::Closed => Err(closed()),
             CallVerdict::Refuse(crate::owners::calls::CallError::Storage) => Err(DbError::Storage { detail: "the database could not save its state".into() }),

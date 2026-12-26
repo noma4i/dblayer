@@ -72,11 +72,14 @@ impl Life {
     }
 
     /// The rule of a call of account data for the epoch of the caller.
-    pub(crate) fn verdict(&self, epoch: Epoch) -> super::call_rule::CallVerdict {
+    pub(crate) fn verdict(&self, epoch: Epoch) -> super::call_rule::CallVerdict { self.login_verdict(epoch, false) }
+
+    /// `needs_login` requires a login that the session ports of this database can verify: a saved identity alone grants nothing.
+    pub(crate) fn login_verdict(&self, epoch: Epoch, needs_login: bool) -> super::call_rule::CallVerdict {
         if self.shut.load(Ordering::SeqCst) { return super::call_rule::CallVerdict::Closed; }
         let published = self.published();
-        match super::call_rule::call_verdict(&published, epoch, self.with_session) {
-            super::call_rule::CallVerdict::Pass if published.epoch != epoch => super::call_rule::CallVerdict::Refuse(crate::owners::calls::CallError::NoSession),
+        match super::call_rule::call_verdict(&published, epoch, self.with_session || needs_login) {
+            super::call_rule::CallVerdict::Pass if (needs_login && !self.with_session) || published.epoch != epoch => super::call_rule::CallVerdict::Refuse(crate::owners::calls::CallError::NoSession),
             verdict => verdict,
         }
     }

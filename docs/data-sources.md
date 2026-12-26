@@ -12,6 +12,12 @@ Keep partition declarations out of deployed schemas until the reader, storage an
 
 The development reader accepts an explicit `partition` only as the string `device`, `account` or `subject`. Invalid values and repeated partition members return `Invalid` at open. The reader checks the declaration only. A successful open does not prove that the database isolates accounts.
 
+Without session ports, direct reads of explicitly scoped account and subject models return `NoSession`. This includes missing IDs, cached misses and empty queries. A saved login cannot authorize a read on its own. Device rows remain readable in this setup.
+
+Keep the original credential store attached when reopening a signed database. Connecting an empty store can trigger a reset and prevent later recovery with the original store.
+
+This check cannot establish who owns a stored row. A login alone cannot authorize a delegated profile. Do not change a populated model's partition. Opening the changed declaration can still succeed and a schema change can leave the original row unavailable.
+
 | Need | Storage | Source | After restart |
 | --- | --- | --- | --- |
 | History and preferences | Local | None | Committed edits remain |

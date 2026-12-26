@@ -2,7 +2,7 @@
 
 **7.0 has not passed candidate acceptance.** See the [checkpoint and remaining checks](PLAN-7.md#acceptance-checkpoint) before using this branch. Keep installed databases on the released version.
 
-The development reader checks explicit [local partition values](docs/data-sources.md) at open. Keep scoped models out of deployed schemas until account isolation and upgrade checks pass.
+The development reader checks explicit [local partition values](docs/data-sources.md) at open. It refuses direct account and subject reads without session ports. Keep scoped models out of deployed schemas until account isolation and upgrade checks pass.
 
 Read the [7.0 design](docs/design-7.md), [reactive selections](docs/reactivity-7.md), [data sources](docs/data-sources.md) and [recovery guide](docs/recovery-7.md). The usage guide below describes 6.x.
 

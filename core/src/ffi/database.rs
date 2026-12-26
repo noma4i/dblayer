@@ -326,10 +326,11 @@ pub(super) fn id(value: &str) -> Result<RowId, DbError> {
 #[uniffi::export]
 impl Database {
     pub async fn peek_row(&self, epoch: u64, model: String, row_id: String) -> Result<Option<WireRow>, DbError> { let this_db = self.clone(); super::database::on_core(self.scope(), async move {
-        this_db.admit_now(epoch)?;
+        let needs_login = this_db.needs_login(&model);
+        this_db.read_access(epoch, needs_login)?;
         this_db.wire(&model)?;
         let row_id = id(&row_id)?;
-        let found = this_db.read_in_epoch(epoch, move |this| this.read_wire_row(&model, &row_id)).await?;
+        let found = this_db.read_scoped(epoch, needs_login, move |this| this.read_wire_row(&model, &row_id)).await?;
         this_db.admit_now(epoch)?;
         Ok(found)
     }).await? }
