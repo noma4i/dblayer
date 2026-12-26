@@ -22,7 +22,7 @@ Keep the original credential store attached. A saved account reference alone gra
 
 The 7.0 design applies the same rule to attachment metadata and URLs. While signed out, expect `NoSession` for private attachments even when the row or attachment is absent. Device attachments remain independent. A successful miss means an authorized lookup found no attachment.
 
-**The development build fails this attachment check.** In a disposable database reopened without verification ports, the Rust calls returned metadata and a URL for a saved account attachment. Both calls returned a successful miss for an absent key. The check did not open the returned private URL. Keep the original ports configured.
+In the Rust check, reopening without verification ports returned `NoSession` for both calls on stored and absent account keys. The device file stayed readable. Reopening with the original ports restored the active identity and both attachments. This check does not cover a configured but empty credential store.
 
 Without session ports the database withholds the saved identity at open and after a refused read. It leaves the saved login available for a later signed open.
 

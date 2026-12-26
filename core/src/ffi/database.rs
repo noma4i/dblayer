@@ -369,12 +369,10 @@ impl Database {
         Ok(SubscriptionCensus { observed_queries: observed as u64, subscriptions: subscriptions as u64, retained_observers: retained as u64, refused_events })
     }).await? }
     pub async fn file(&self, epoch: u64, model: String, row_id: String, field: String) -> Result<Option<super::wire::WireFile>, DbError> { let this_db = self.clone(); super::database::on_core(self.scope(), async move {
-        let row_id = this_db.file_row(epoch, &model, &row_id, &field, false).await?;
-        this_db.read_in_epoch(epoch, move |database| Ok(database.db.file(&model, &row_id, &field)?.map(Into::into))).await
+        this_db.read_attachment(epoch, model, row_id, field, |database, model, row, field| Ok(database.db.file(model, row, field)?.map(Into::into))).await
     }).await? }
     pub async fn url(&self, epoch: u64, model: String, row_id: String, field: String) -> Result<Option<String>, DbError> { let this_db = self.clone(); super::database::on_core(self.scope(), async move {
-        let row_id = this_db.file_row(epoch, &model, &row_id, &field, false).await?;
-        this_db.read_in_epoch(epoch, move |database| Ok(database.db.url(&model, &row_id, &field)?.map(|path| path.to_string_lossy().into_owned()))).await
+        this_db.read_attachment(epoch, model, row_id, field, |database, model, row, field| Ok(database.db.url(model, row, field)?.map(|path| path.to_string_lossy().into_owned()))).await
     }).await? }
     pub async fn register_operations(&self, defs_json: String) -> Result<(), DbError> { let this_db = self.clone(); super::database::on_core(self.scope(), async move { this_db.declare(defs_json, true).await }).await? }
 

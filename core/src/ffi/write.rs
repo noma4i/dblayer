@@ -96,6 +96,14 @@ impl Database {
         self.offload(move || Ok(db.resolve(&model, &row)?)).await
     }
 
+    /// A local attachment read: one login decision admits the call before the row is resolved and again before the answer leaves.
+    pub(super) async fn read_attachment<T: Send + 'static>(&self, epoch: u64, model: String, row: String, field: String, read: impl FnOnce(&Database, &str, &crate::identity::RowId, &str) -> Result<T, DbError> + Send + 'static) -> Result<T, DbError> {
+        let needs_login = self.needs_login(&model);
+        self.read_access(epoch, needs_login)?;
+        let row = self.file_row(epoch, &model, &row, &field, false).await?;
+        self.read_scoped(epoch, needs_login, move |database| read(database, &model, &row, &field)).await
+    }
+
     pub(super) async fn file_row(&self, epoch: u64, model: &str, row: &str, field: &str, required: bool) -> Result<crate::identity::RowId, DbError> {
         self.account_call(epoch)?;
         self.db.file_field(model, field)?;

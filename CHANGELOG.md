@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Refuse restricted local attachment reads without session verification ports.
 - Reject positional arrays in the compiled model list when opening a database.
 - Honor WebSocket 4429 delays before the first challenge and across reader replacement.
 - Ignore late cable updates addressed to a released subscription on the same socket.
