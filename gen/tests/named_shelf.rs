@@ -1,5 +1,5 @@
-//! Name validation of a model's `source:` against a single declared source, and the operation
-//! name its scope publishes. Both are observed on the public compiler output.
+//! Name validation of a model's `source:` against a single declared source, in one file and across
+//! files, and the operation name its scope publishes. Observed on the public compiler output.
 
 use dblayer_gen::{compile_files, specs_text, FileError};
 use serde_json::Value;
@@ -40,14 +40,48 @@ fn source_argument(input: &str, referenced: &str) -> (usize, std::ops::RangeIncl
 
 /// The public descriptor, or the errors the compiler reports instead.
 fn compiled(directory: &Path, source: &str) -> Result<Value, Vec<FileError>> {
-    let [model, schema, query] =
-        ["shelf.dbl", "schema.graphql", "owned.graphql"].map(|name| directory.join(name));
-    std::fs::write(&model, source).expect("declaration file");
+    compiled_files(directory, &[("shelf.dbl", source)])
+}
+
+/// Compiles the named declaration files as one generation unit, in the given order.
+fn compiled_files(directory: &Path, files: &[(&str, &str)]) -> Result<Value, Vec<FileError>> {
+    let [schema, query] = ["schema.graphql", "owned.graphql"].map(|name| directory.join(name));
     std::fs::write(&schema, SCHEMA).expect("schema file");
     std::fs::write(&query, QUERY).expect("operation document");
-    let output = compile_files(&[model], Some(&schema), &[query])?;
+    let declarations: Vec<_> = files
+        .iter()
+        .map(|(name, text)| {
+            let path = directory.join(name);
+            std::fs::write(&path, text).expect("declaration file");
+            path
+        })
+        .collect();
+    let output = compile_files(&declarations, Some(&schema), &[query])?;
     let text = specs_text(&output.models, &output.operations);
     Ok(serde_json::from_str(&text).expect("the descriptor is JSON"))
+}
+
+/// The same two files, the model first and then the source first.
+fn in_both_orders<'a>(model: &'a str, source: &'a str) -> [[(&'static str, &'a str); 2]; 2] {
+    let [model, source] = [("shelf.dbl", model), ("sources.dbl", source)];
+    [[model, source], [source, model]]
+}
+
+/// A diagnostic points into the model's file at its `source:` argument.
+fn assert_refused_at(
+    errors: &[FileError],
+    (line, columns): &(usize, std::ops::RangeInclusive<usize>),
+    case: &str,
+) {
+    let located = errors.iter().any(|found| {
+        Path::new(&found.file).ends_with("shelf.dbl")
+            && found.error.line == *line
+            && columns.contains(&found.error.column)
+    });
+    assert!(
+        located,
+        "{case}: no diagnostic at the model source argument: {errors:?}"
+    );
 }
 
 /// The named model has the named scope, and that scope loads through the selected query.
@@ -82,16 +116,36 @@ fn model_source_name_must_match_the_single_declared_source() {
     for (declared, referenced) in [("library", "archive"), ("archive", "library")] {
         let case = format!("declared `:{declared}`, referenced `:{referenced}`");
         let input = declaration(declared, referenced);
-        let (line, columns) = source_argument(&input, referenced);
         let errors = compiled(directory.path(), &input).expect_err(&case);
-        let located = errors.iter().any(|found| {
-            Path::new(&found.file).ends_with("shelf.dbl")
-                && found.error.line == line
-                && columns.contains(&found.error.column)
-        });
-        assert!(
-            located,
-            "{case}: no diagnostic at the model source argument: {errors:?}"
-        );
+        assert_refused_at(&errors, &source_argument(&input, referenced), &case);
+    }
+}
+
+#[test]
+fn model_source_reference_resolves_across_files_in_either_order() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let [matched, near] = ["library", "librars"].map(|name| declaration(name, name));
+    let (source, model) = matched.split_once("\n\n").expect("source line, then model");
+    let (near_source, near_model) = near.split_once("\n\n").expect("source line, then model");
+
+    // Each name must link with itself in both orders before a refusal below counts.
+    let mut refused = Vec::new();
+    for (model, source) in [(model, source), (near_model, near_source)] {
+        for files in in_both_orders(model, source) {
+            match compiled_files(directory.path(), &files) {
+                Ok(descriptor) => assert_linked(&descriptor),
+                Err(errors) => refused.push(format!("matched {files:?} is refused: {errors:?}")),
+            }
+        }
+    }
+    assert!(refused.is_empty(), "\n{}", refused.join("\n"));
+
+    let argument = source_argument(model, "library");
+    for (name, declared) in [("misspelled", near_source), ("absent", "")] {
+        for files in in_both_orders(model, declared) {
+            let case = format!("{name} source, order {:?}", files.map(|file| file.0));
+            let errors = compiled_files(directory.path(), &files).expect_err(&case);
+            assert_refused_at(&errors, &argument, &case);
+        }
     }
 }
