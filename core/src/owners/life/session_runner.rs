@@ -176,6 +176,23 @@ impl SessionRunner {
         self.wiring.to_store(StoreInput::Commit(StoreBatch { author: BatchAuthor::Session, id: batch, stamp: crate::runtime::EpochStamp::Epoch(epoch), rows: Vec::new(), intents: 1, credential: None, ops }));
     }
 
+    /// Writes the pair with `wire`. The wire is kept before anything can fail: the retry of a refused write continues it.
+    fn commit_pending(&mut self, (batch, epoch): (u64, u64), pending: PendingCall, session: Option<u64>, wire: Wire, back: &Back<SessionCalls>) {
+        let (wire_id, response_key) = (wire.id.clone(), wire.key.clone());
+        self.wires.clear();
+        self.wires.insert(pending.request_id, wire);
+        let credential_digest = match self.digest_for(&pending) {
+            Ok(digest) => digest,
+            Err(error) => return back.reply(EpochStamp::Control, SessionInput::Rejected(Rejected { batch, reason: RejectReason::Storage(error.to_string()) })),
+        };
+        let mut ops = vec![StoreOp::Pending { pending: pending.clone(), credential_digest: credential_digest.clone(), wire_id, response_key }];
+        if session.is_some() { ops.push(StoreOp::Session { digest: Some(credential_digest), sequence: Some(0) }); }
+        else if pending.renumberings > 0 { ops.push(StoreOp::Session { digest: None, sequence: Some(pending.sequence - 1) }); }
+        self.operations.clear();
+        if let Some(crate::transport::RequestOwner::Operation { seq }) = pending.owner { self.operations.insert(pending.request_id, seq); }
+        self.commit(batch, epoch, ops);
+    }
+
     fn digest_for(&self, pending: &PendingCall) -> Result<String, TransportError> {
         if pending.class == OperationClass::Sessionless {
             return Ok(String::new());
@@ -318,24 +335,14 @@ impl EffectRunner<SessionCalls> for SessionRunner {
                 });
             }
             SessionEffect::CommitPending { batch, epoch, pending, session } => {
-                let credential_digest = match self.digest_for(&pending) {
-                    Ok(digest) => digest,
-                    Err(error) => return back.reply(control, SessionInput::Rejected(Rejected { batch, reason: RejectReason::Storage(error.to_string()) })),
+                let wire = Wire { id: uuid::Uuid::new_v4().to_string(), key: random_token(), cut: self.wiring.gate.cut() };
+                self.commit_pending((batch, epoch), pending, session, wire, back);
+            }
+            SessionEffect::ContinuePending { batch, epoch, pending, session } => {
+                let Some(wire) = self.wires.remove(&pending.request_id) else {
+                    return back.reply(control, SessionInput::Rejected(Rejected { batch, reason: RejectReason::Storage("the pending request has no wire identity".into()) }));
                 };
-                let wire = if pending.owner == Some(crate::transport::RequestOwner::Detached) && pending.reply.is_some() {
-                    let Some(wire) = self.wires.get(&pending.request_id) else {
-                        return back.reply(control, SessionInput::Rejected(Rejected { batch, reason: RejectReason::Storage("the pending request has no wire identity".into()) }));
-                    };
-                    Wire { id: wire.id.clone(), key: wire.key.clone(), cut: wire.cut }
-                } else { Wire { id: uuid::Uuid::new_v4().to_string(), key: random_token(), cut: self.wiring.gate.cut() } };
-                let mut ops = vec![StoreOp::Pending { pending: pending.clone(), credential_digest: credential_digest.clone(), wire_id: wire.id.clone(), response_key: wire.key.clone() }];
-                if session.is_some() { ops.push(StoreOp::Session { digest: Some(credential_digest), sequence: Some(0) }); }
-                else if pending.renumberings > 0 { ops.push(StoreOp::Session { digest: None, sequence: Some(pending.sequence - 1) }); }
-                self.wires.clear();
-                self.wires.insert(pending.request_id, wire);
-                self.operations.clear();
-                if let Some(crate::transport::RequestOwner::Operation { seq }) = pending.owner { self.operations.insert(pending.request_id, seq); }
-                self.commit(batch, epoch, ops);
+                self.commit_pending((batch, epoch), pending, session, wire, back);
             }
             SessionEffect::CommitLanding { batch, request_id, epoch, digest, sequence, answer, resume_answer, login_body, authentication, erase_session, end_journal, retain } => {
                 let identity = digest;

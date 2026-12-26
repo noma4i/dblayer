@@ -4,6 +4,8 @@
 
 The development reader checks explicit [local partition values](docs/data-sources.md) at open. Without session ports it withholds the saved identity and refuses direct account and subject reads. Keep scoped models out of deployed schemas until account isolation and upgrade checks pass.
 
+For numbered GraphQL writes, [document fallback](docs/recovery-7.md#document-fallback) keeps the original request identity.
+
 Read the [7.0 design](docs/design-7.md), [reactive selections](docs/reactivity-7.md), [data sources](docs/data-sources.md) and [recovery guide](docs/recovery-7.md). The usage guide below describes 6.x.
 
 ActiveRecord for Swift and Kotlin. Describe models once, store normalized data in SQLite, synchronize through GraphQL and receive live updates.

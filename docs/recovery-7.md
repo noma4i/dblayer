@@ -74,6 +74,13 @@ Elapsed time alone cannot clear a trust failure. A verified correction or explic
 
 Choose message protection separately from transport and authentication. Keep TLS verification enabled even without custom encryption. On older Android devices, distinguish unavailable trust roots, key access and network loss. Never disable identity checks or discard credentials to recover connectivity.
 
+### Document fallback
+
+When the server confirms that it lacks the document for a hash, DBLayer sends the full GraphQL document.
+Both attempts use the same request ID, sequence, credential, variables and response key.
+Each transmission uses a fresh envelope. The application keeps the original receipt.
+Only an authorized change of sequence starts a new numbered pair for that operation.
+
 ## Continue an upload
 
 Attach a readable file to the intended action. A deferred source waits without reading bytes. After restart, supply a missing source when requested. Media preparation belongs to MediaLayer. DBLayer checks the prepared output and streams it in chunks.

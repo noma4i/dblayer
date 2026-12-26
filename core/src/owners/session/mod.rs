@@ -234,6 +234,8 @@ pub enum SessionEffect {
     SealProbe { seal_id: u64, pending: PendingCall, credential: Option<Digest> },
     /// Store `Commit{encrypted_pending = pending}`, with `Session{digest, 0}` at the first sign-in.
     CommitPending { batch: BatchId, epoch: Epoch, pending: PendingCall, session: Option<Digest> },
+    /// The same store write for a pair already reserved: it keeps its wire identity.
+    ContinuePending { batch: BatchId, epoch: Epoch, pending: PendingCall, session: Option<Digest> },
     /// Store `Commit{Session{digest or the previous one, sequence}, RemovePending, Answer}`; no `sequence` for a call without a session.
     /// `erase_session`: the sign-in failed, `encrypted_session` of its new credential goes with the pending.
     /// `retain`: the server outcome is unknown, so the pair stays saved without its owner and only the answer of the caller is written.
@@ -488,12 +490,18 @@ impl StateOwner for SessionCalls {
     fn step(state: &mut SessionState, input: SessionInput, _now: crate::runtime::Time) -> Effects<Self> {
         let mut fx = Vec::new();
         let waited = state.rate_wait();
+        // The pair reserved before this input: writing its number again continues it, another number is a new reservation.
+        let reserved = match &state.phase {
+            SessionPhase::Persisting { pending, .. } | SessionPhase::Calling { pending, .. } | SessionPhase::Landing { pending, .. } => Some((pending.request_id, pending.sequence)),
+            _ => None,
+        };
         state.run(input, &mut fx);
         state.drain_refused(&mut fx);
         state.answer_stored_transfer(&mut fx);
         state.grant_reads(&mut fx);
         let mut effects: Effects<Self> = fx.into_iter().map(|effect| match effect {
             SessionEffect::ScheduleTick { attempts } => Effect::Backoff { id: RETRY_TICK, policy: crate::runtime::RetryPolicy::Http, attempt: u32::try_from(attempts.max(1)).unwrap_or(u32::MAX), floor: std::time::Duration::ZERO, input: SessionInput::Tick },
+            SessionEffect::CommitPending { batch, epoch, pending, session } if reserved == Some((pending.request_id, pending.sequence)) => Effect::Run(SessionEffect::ContinuePending { batch, epoch, pending, session }),
             other => Effect::Run(other),
         }).collect();
         let waits = state.rate_wait();
@@ -534,7 +542,7 @@ impl SessionEffect {
     pub fn io_id(&self) -> Option<EffectId> {
         match self {
             Self::SealProbe { seal_id: id, .. } => Some(seal_id(*id)),
-            Self::CommitPending { batch, .. } | Self::CommitLanding { batch, .. } | Self::CommitRevoked { batch, .. } | Self::CommitResumeAnswer { batch, .. } => Some(*batch),
+            Self::CommitPending { batch, .. } | Self::ContinuePending { batch, .. } | Self::CommitLanding { batch, .. } | Self::CommitRevoked { batch, .. } | Self::CommitResumeAnswer { batch, .. } => Some(*batch),
             Self::HttpRequest { attempt_id, .. } => Some(http_id(*attempt_id)),
             Self::GenerateCredential { secret_op_id } => Some(secret_id(0, *secret_op_id)),
             Self::StoreSecret { secret_op_id, .. } => Some(secret_id(1, *secret_op_id)),
