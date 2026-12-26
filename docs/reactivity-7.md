@@ -10,6 +10,12 @@ In the 7.0 design, a passive reader follows committed data. It has no permission
 
 The development branch still violates this rule. In a Rust host check, six passive readers received local updates on both sides of a network change. After connectivity returned, the transport received nine node requests for those six keys. The count includes transport attempts. It does not measure server executions.
 
+### Moving from 6.0
+
+The 6.0 tests expected a node reread after reconnect for a watched row with `Never`. In the 7.0 design, `Never` keeps the row visible without requesting network access. Audit screens that relied on the old reread. If a screen needs to refresh expired data, give it a `Stale` observation while visible. A fresh row needs an explicit reconnect reload if the screen requires a request on that edge.
+
+Channel ownership is a separate check. On the development branch, a signed host test kept one unrelated channel open. A passive reader raised the count to two. Adding and releasing an active reader left both channels in the count. The passive reader still received a local edit. This check measures retained interest before server confirmation. It does not establish which messages a live server received.
+
 ## When an ordered subscription starts
 
 Rust reserves the call order before scheduling work. Keeping a used call handle cannot delay the next operation. Releasing it cannot detach the subscription.
