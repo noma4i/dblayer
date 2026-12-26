@@ -102,8 +102,11 @@ pub enum ProtocolReason {
     Frame,
 }
 
-/// The name of a channel: the subscription of the `.dbl` the server runs for a model. A frame carries it as its `id`.
+/// The logical name of a channel: the subscription of the `.dbl` the server runs for a model, shared by equal interests.
 pub type Channel = String;
+
+/// The id a frame carries: one attempt to subscribe a channel on one connection, never given twice on it.
+pub type WireId = String;
 
 pub type Variables = serde_json::Map<String, serde_json::Value>;
 
@@ -113,7 +116,7 @@ pub struct ScopedChannel {
     pub variables: Variables,
 }
 
-/// The channel name of a scoped channel is the subscription, `-` and a number of the owner: a frame id holds letters, digits, `_` and `-` only.
+/// The channel name of a scoped channel is the subscription, `-` and a number of the owner.
 pub fn subscription_of(channel: &str) -> &str { channel.split_once('-').map_or(channel, |(subscription, _)| subscription) }
 
 /// What a decrypted frame of the server says, as the executor reads it. The owner checks the counter before it reads the meaning.
@@ -121,14 +124,14 @@ pub fn subscription_of(channel: &str) -> &str { channel.split_once('-').map_or(c
 pub enum Frame {
     Ping { ts: serde_json::Number },
     Pong { ts: serde_json::Number },
-    Events { id: String, events: Vec<FramedEvent> },
-    /// The server confirmed the subscription of the channel `id`.
-    Confirmed { id: String },
-    Complete { id: String },
+    Events { id: WireId, events: Vec<FramedEvent> },
+    /// The server confirmed the attempt `id`.
+    Confirmed { id: WireId },
+    Complete { id: WireId },
     /// The server closes the connection.
     Ended,
-    /// An `error` frame: `id` names the subscription it is for, none = the whole connection; `retryable` is the flag of the server.
-    Error { id: Option<String>, retryable: bool },
+    /// An `error` frame: `id` names the attempt it is for, none = the whole connection; `retryable` is the flag of the server.
+    Error { id: Option<WireId>, retryable: bool },
     /// `ready`, `pong`: nothing for the owner.
     Quiet,
 }
@@ -146,11 +149,13 @@ struct Connection {
     pong: Option<u64>,
     last_sent: Option<Time>,
     pong_due: Option<Time>,
+    /// The live attempts of this connection: a retired one is removed, so no frame of it finds a channel.
+    attempts: Attempts,
 }
 
 impl Connection {
     /// A connection in its handshake: nothing sent on it yet.
-    fn handshake(id: ConnectionId) -> Self { Self { id, protocol: Protocol::Handshake, pong: None, last_sent: None, pong_due: None } }
+    fn handshake(id: ConnectionId) -> Self { Self { id, protocol: Protocol::Handshake, pong: None, last_sent: None, pong_due: None, attempts: Attempts::default() } }
 
     fn goodbye(&self) -> bool { matches!(self.protocol, Protocol::Established { .. }) }
 }
@@ -164,8 +169,8 @@ pub struct ChannelError {
 /// The frames Feed sends over an `Established` connection.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outgoing {
-    Subscribe { channel: Channel, variables: Option<Variables> },
-    Unsubscribe { channel: Channel },
+    Subscribe { id: WireId, channel: Channel, variables: Option<Variables> },
+    Unsubscribe { id: WireId },
     /// The answer to a server `ping`.
     Pong { ts: serde_json::Number },
     Ping { ts: u64 },
@@ -187,6 +192,8 @@ pub enum FeedEffect {
     SnapshotRequest { epoch: Epoch },
     /// The answer of `Census`: the channels the models of `want` read on the active connection.
     Census { reply: ReplyId, subscriptions: usize, refused: u64 },
+    /// The answer of `Resolve` to the reader of `connection`.
+    Resolved { connection: ConnectionId, channel: Option<Channel> },
 }
 
 /// What the steps give out: an effect of the runner, a timer, or an input for another owner.
@@ -227,6 +234,8 @@ pub enum FeedInput {
     WantPlus { model: String, id: SubscriptionId, stream: bool, scoped: Vec<ScopedChannel> },
     WantMinus { model: String, id: SubscriptionId },
     HandshakeDone { connection_id: ConnectionId, key_id: u64 },
+    /// The reader holds the data frame `counter` and waits for the channel of its attempt before it decodes.
+    Resolve { connection_id: ConnectionId, counter: u64, id: WireId },
     FrameOpened { connection_id: ConnectionId, counter: u64, frame: Frame },
     ProtocolError { connection_id: ConnectionId, reason: ProtocolReason },
     Event { connection_id: ConnectionId, channel: Channel, event: FramedEvent },
@@ -359,6 +368,7 @@ pub struct FeedState {
 
 mod state;
 mod flow;
+use state::Attempts;
 
 /// The payload of an event of a model that a stream of events reads: the landing adds the rows before and after.
 fn with_observe(payload: &str) -> String {
@@ -496,6 +506,11 @@ impl StateOwner for Feed {
             fx.push(Fx::Run(FeedEffect::Census { reply, subscriptions: state.census(), refused: state.refused }));
             return Self::lower(state, fx, now);
         }
+        // Answered in every mode: the reader reads no further frame without it.
+        if let FeedInput::Resolve { connection_id, counter, id } = &input {
+            fx.push(Fx::Run(FeedEffect::Resolved { connection: *connection_id, channel: state.resolve(*connection_id, *counter, id) }));
+            return Self::lower(state, fx, now);
+        }
         let draining = match state.mode {
             Mode::Draining { connection, then } if !matches!(input, FeedInput::Observed { .. } | FeedInput::Committed(_) | FeedInput::Rejected(_)) => {
                 state.draining(connection, then, input, &mut fx);
@@ -523,7 +538,7 @@ impl StateOwner for Feed {
                 }
             }
             FeedInput::Closing => state.end(true, &mut fx),
-            FeedInput::Census { .. } => {}
+            FeedInput::Census { .. } | FeedInput::Resolve { .. } => {}
             FeedInput::Gate(open) => state.gate_changed(open, &mut fx),
             FeedInput::WantPlus { model, id, stream, scoped, .. } => state.want_plus(model, id, stream, scoped, &mut fx),
             FeedInput::WantMinus { model, id, .. } => state.want_minus(&model, id, &mut fx),

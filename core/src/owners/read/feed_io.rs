@@ -31,6 +31,8 @@ pub trait FeedCodec: Send + Sync + 'static {
 pub(crate) const CLOSE_DRAIN: Duration = Duration::from_secs(2);
 
 struct Open {
+    /// The answers of `Feed` to the one `Resolve` the reader waits for.
+    answers: mpsc::UnboundedSender<Option<String>>,
     frames: Option<mpsc::UnboundedSender<(u64, Value)>>,
     cancel: CancelToken,
     /// Set at a draining `Close`: the line closes when the queue is sent and the connection waits for `Cancel`.
@@ -49,6 +51,12 @@ pub struct FeedIo {
     open: Connections,
     rest: Rest<FeedEffect>,
     gate: Arc<crate::runtime::EpochGate>,
+}
+
+/// A frame of the server as far as it reads without the channel of its attempt.
+enum Scanned {
+    Frame(Frame),
+    Data { id: String, response: Response },
 }
 
 /// What a close of the server means: code 4401 ends the session like a `Revoked` answer, code 4429 asks for a pause (`retryAfter` of a JSON reason, else `CABLE_LIMIT_FLOOR`), every other close is a drop.
@@ -89,7 +97,8 @@ impl FeedIo {
         let reason = Arc::new(AtomicU8::new(0));
         let (frames, queued) = mpsc::unbounded_channel::<(u64, Value)>();
         self.open.retain(|_, open| !open.cancel.is_cancelled());
-        self.open.insert(connection, Open { frames: Some(frames), cancel: cancel.clone(), closing: closing.clone(), reason: reason.clone() });
+        let (answers, answered) = mpsc::unbounded_channel::<Option<String>>();
+        self.open.insert(connection, Open { answers, frames:Some(frames), cancel: cancel.clone(), closing: closing.clone(), reason: reason.clone() });
         let (lines, codec, back, gate) = (self.lines.clone(), self.codec.clone(), back.clone(), self.gate.clone());
         let epoch = match stamp { EpochStamp::Epoch(epoch) => Some(epoch), EpochStamp::Control => None };
         let token = cancel.clone();
@@ -103,12 +112,12 @@ impl FeedIo {
         spawn_on(&self.handle, crate::runtime::counted(launch, async move {
             let _watch = watch;
             let ended = cancel.clone();
-            Self::run((lines, codec), (gate, epoch), connection, (cancel, closing), queued, (reply, move |event| report.reply(stamp, FeedInput::CableClosed(event))), reason).await;
+            Self::run((lines, codec, answered), (gate, epoch), connection, (cancel, closing), queued, (reply, move |event| report.reply(stamp, FeedInput::CableClosed(event))), reason).await;
             ended.cancel();
         }));
     }
 
-    async fn run((lines, codec): (Arc<dyn CableLines>, Arc<dyn FeedCodec>), (gate, epoch): (Arc<crate::runtime::EpochGate>, Option<crate::runtime::Epoch>), connection: ConnectionId, (cancel, closing): (CancelToken, CancelToken), mut queued: mpsc::UnboundedReceiver<(u64, Value)>, (reply, report): (impl Fn(FeedInput) + Clone + Send + 'static, impl Fn(CableClose)), reason: Arc<AtomicU8>) {
+    async fn run((lines, codec, answered): (Arc<dyn CableLines>, Arc<dyn FeedCodec>, mpsc::UnboundedReceiver<Option<String>>), (gate, epoch): (Arc<crate::runtime::EpochGate>, Option<crate::runtime::Epoch>), connection: ConnectionId, (cancel, closing): (CancelToken, CancelToken), mut queued: mpsc::UnboundedReceiver<(u64, Value)>, (reply, report): (impl Fn(FeedInput) + Clone + Send + 'static, impl Fn(CableClose)), reason: Arc<AtomicU8>) {
         {
             let line = match crate::runtime::send_in_epoch(&gate, epoch, || async { Ok(lines.connect(&cancel).await) }).await {
                 Ok(Ok(line)) => line,
@@ -148,7 +157,7 @@ impl FeedIo {
                     true
                 }
             };
-            let reader = Self::read(line.clone(), codec, connection, reply);
+            let reader = Self::read(line.clone(), (codec, answered), connection, reply);
             let event = tokio::select! {
                 biased;
                 () = cancel.cancelled() => None,
@@ -169,12 +178,19 @@ impl FeedIo {
         }
     }
 
-    async fn read(line: Arc<dyn CableLine>, codec: Arc<dyn FeedCodec>, connection: ConnectionId, reply: impl Fn(FeedInput)) -> CableClose {
+    async fn read(line: Arc<dyn CableLine>, (codec, mut answered): (Arc<dyn FeedCodec>, mpsc::UnboundedReceiver<Option<String>>), connection: ConnectionId, reply: impl Fn(FeedInput)) -> CableClose {
         loop {
             match line.next().await {
                 Incoming::Frame { counter, body } => {
-                    let frame = match Self::frame_of(&codec, &body) {
-                        Ok(frame) => frame,
+                    let frame = match Self::frame_of(&body) {
+                        Ok(Scanned::Frame(frame)) => frame,
+                        Ok(Scanned::Data { id, response }) => {
+                            reply(FeedInput::Resolve { connection_id: connection, counter, id: id.clone() });
+                            match answered.recv().await.flatten() {
+                                Some(channel) => Frame::Events { events: codec.events(&channel, response), id },
+                                None => Frame::Quiet,
+                            }
+                        }
                         Err(reason) => { reply(FeedInput::ProtocolError { connection_id: connection, reason }); return CableClose { connection_id: connection, code: None, reason: None, failure: None, initiator: CableCloseInitiator::Client, intended: false }; },
                     };
                     let last = matches!(&frame, Frame::Ended | Frame::Error { id: None, .. });
@@ -198,9 +214,9 @@ impl FeedIo {
     }
 
     /// The meaning of a frame the cable already validated. A `next` that is no response is a broken frame.
-    fn frame_of(codec: &Arc<dyn FeedCodec>, body: &Value) -> Result<Frame, ProtocolReason> {
+    fn frame_of(body: &Value) -> Result<Scanned, ProtocolReason> {
         let id = body["id"].as_str().map(str::to_string);
-        Ok(match body["t"].as_str() {
+        Ok(Scanned::Frame(match body["t"].as_str() {
             Some("ping") => Frame::Ping { ts: body["ts"].as_number().cloned().ok_or(ProtocolReason::Frame)? },
             Some("pong") => Frame::Pong { ts: body["ts"].as_number().cloned().ok_or(ProtocolReason::Frame)? },
             Some("closing") => Frame::Ended,
@@ -211,26 +227,30 @@ impl FeedIo {
                 let response = serde_json::from_value::<Response>(body["result"].clone()).map_err(|_| ProtocolReason::Frame)?;
                 match response.shape() {
                     ResponseShape::Empty => return Err(ProtocolReason::Frame),
-                    ResponseShape::ErrorsOnly | ResponseShape::DataWithErrors => return Ok(Frame::Error { id, retryable: body["retryable"].as_bool().unwrap_or(false) }),
+                    ResponseShape::ErrorsOnly | ResponseShape::DataWithErrors => return Ok(Scanned::Frame(Frame::Error { id, retryable: body["retryable"].as_bool().unwrap_or(false) })),
                     _ => {}
                 }
-                let id = id.unwrap_or_default();
-                let events = codec.events(&id, response);
-                Frame::Events { id, events }
+                return Ok(Scanned::Data { id: id.unwrap_or_default(), response });
             }
             _ => Frame::Quiet,
-        })
+        }))
     }
 
     fn body_of(&self, frame: Outgoing) -> Value {
         match frame {
-            Outgoing::Subscribe { channel, variables } => {
+            Outgoing::Subscribe { id, channel, variables } => {
                 let request = self.codec.request(&channel, variables.map_or_else(|| json!({}), Value::Object));
-                json!({"t":"subscribe", "id":channel, "query":request.document, "variables":request.variables, "operationName":request.operation_name})
+                json!({"t":"subscribe", "id":id, "query":request.document, "variables":request.variables, "operationName":request.operation_name})
             }
-            Outgoing::Unsubscribe { channel } => json!({"t":"unsubscribe", "id":channel}),
+            Outgoing::Unsubscribe { id } => json!({"t":"unsubscribe", "id":id}),
             Outgoing::Pong { ts } => json!({"t":"pong", "ts":ts}),
             Outgoing::Ping { ts } => json!({"t":"ping", "ts":ts}),
+        }
+    }
+
+    fn resolved(&self, connection: ConnectionId, channel: Option<String>) {
+        if let Some(open) = self.open.get(&connection) {
+            let _ = crate::lock::effect(|| open.answers.send(channel));
         }
     }
 
@@ -272,6 +292,7 @@ impl EffectRunner<Feed> for FeedIo {
             FeedEffect::Seal { connection, counter, frame, .. } => self.seal(connection, counter, frame),
             FeedEffect::Close { connection, goodbye, drain, intended } => self.close(connection, goodbye, drain, intended),
             FeedEffect::Cancel { connection } => self.cancel(connection),
+            FeedEffect::Resolved { connection, channel } => self.resolved(connection, channel),
             other => (self.rest)(stamp, other),
         }
     }

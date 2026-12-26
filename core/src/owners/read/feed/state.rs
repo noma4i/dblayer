@@ -1,5 +1,32 @@
 use super::*;
 
+/// The live attempts of one connection, indexed by channel and by wire id. `bind` and `retire` alone change the indexes, together.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Attempts {
+    by_channel: BTreeMap<Channel, WireId>,
+    by_wire: BTreeMap<WireId, Channel>,
+    last: u64,
+}
+
+impl Attempts {
+    /// A new attempt of a channel that has none, under an id this connection never gave before.
+    fn bind(&mut self, channel: Channel) -> WireId {
+        self.last += 1;
+        let id = format!("s{}", self.last);
+        self.by_channel.insert(channel.clone(), id.clone());
+        self.by_wire.insert(id.clone(), channel);
+        id
+    }
+
+    fn retire(&mut self, channel: &Channel) -> Option<WireId> {
+        let id = self.by_channel.remove(channel)?;
+        self.by_wire.remove(&id);
+        Some(id)
+    }
+
+    pub(super) fn holds(&self, channel: &Channel) -> bool { self.by_channel.contains_key(channel) }
+}
+
 impl FeedState {
     pub fn with_kept(mut self, kept: BTreeMap<String, BTreeSet<String>>) -> Self {
         self.kept = kept;
@@ -106,10 +133,27 @@ impl FeedState {
         channel
     }
 
-    pub(super) fn subscribe_frame(&self, channel: Channel) -> Outgoing {
+    /// A new attempt of `channel` on the active connection.
+    pub(super) fn subscribe(&mut self, channel: Channel, fx: &mut Vec<Fx>) {
         let variables = self.channel_variables.get(&channel).cloned();
-        Outgoing::Subscribe { channel, variables }
+        let Some(connection) = self.active.as_mut() else { return };
+        let id = connection.attempts.bind(channel.clone());
+        Self::seal(connection, Outgoing::Subscribe { id, channel, variables }, fx);
     }
+
+    /// The channel of a live attempt of `connection`; a retired or unknown id has none.
+    pub(super) fn channel_of(&self, connection: ConnectionId, id: &str) -> Option<Channel> {
+        self.active.as_ref().filter(|found| found.id == connection)?.attempts.by_wire.get(id).cloned()
+    }
+
+    /// The channel the reader decodes the data frame `counter` of `connection` by: only the next frame of the connection, of a live attempt.
+    pub(super) fn resolve(&self, connection: ConnectionId, counter: u64, id: &str) -> Option<Channel> {
+        let next = matches!(self.protocol(connection), Some(Protocol::Established { recv_counter, .. }) if recv_counter == counter);
+        self.channel_of(connection, id).filter(|_| next)
+    }
+
+    /// Retires the live attempt of `channel`, if it has one, and gives its id.
+    pub(super) fn retire(&mut self, channel: &Channel) -> Option<WireId> { self.active.as_mut()?.attempts.retire(channel) }
 
     pub(super) fn channels_of(&self, model: &str) -> BTreeSet<Channel> {
         let own = self.channels.get(model).into_iter().flatten();
@@ -168,10 +212,10 @@ impl FeedState {
     }
 
     /// Transport `Unsubscribe(connection)`: an established connection says goodbye, then closes.
-    pub(super) fn close(connection: Option<Connection>, subscribed: &BTreeSet<Channel>, drain: bool, fx: &mut Vec<Fx>) {
+    pub(super) fn close(connection: Option<Connection>, drain: bool, fx: &mut Vec<Fx>) {
         let Some(mut connection) = connection else { return };
-        for channel in subscribed {
-            Self::seal(&mut connection, Outgoing::Unsubscribe { channel: channel.clone() }, fx);
+        for id in std::mem::take(&mut connection.attempts).by_channel.into_values() {
+            Self::seal(&mut connection, Outgoing::Unsubscribe { id }, fx);
         }
         fx.push(Fx::CancelResubscribe { connection: connection.id });
         fx.push(Fx::CancelHandshake { connection: connection.id });
@@ -186,8 +230,8 @@ impl FeedState {
 
     /// Transport `Unsubscribe` of both connections, the active one first.
     pub(super) fn close_all(&mut self, drain: bool, fx: &mut Vec<Fx>) {
-        Self::close(self.active.take(), &self.subscribed, drain, fx);
-        Self::close(self.opening.take(), &BTreeSet::new(), false, fx);
+        Self::close(self.active.take(), drain, fx);
+        Self::close(self.opening.take(), false, fx);
     }
 
     pub(super) fn accept(&mut self, event: FramedEvent) -> FeedEvent {
@@ -359,11 +403,8 @@ impl FeedState {
             return;
         }
         let fresh: Vec<Channel> = wanted.into_iter().filter(|channel| self.subscribed.insert(channel.clone())).collect();
-        let frames: Vec<Outgoing> = fresh.into_iter().map(|channel| self.subscribe_frame(channel)).collect();
-        if let Some(connection) = self.active.as_mut() {
-            for frame in frames {
-                Self::seal(connection, frame, fx);
-            }
+        for channel in fresh {
+            self.subscribe(channel, fx);
         }
     }
 
@@ -375,8 +416,9 @@ impl FeedState {
             self.subscribed.remove(&channel);
             self.confirmed.remove(&channel);
             self.channel_attempts.remove(&channel);
+            let Some(id) = self.retire(&channel) else { continue };
             if let Some(connection) = self.active.as_mut() {
-                Self::seal(connection, Outgoing::Unsubscribe { channel }, fx);
+                Self::seal(connection, Outgoing::Unsubscribe { id }, fx);
             }
         }
     }

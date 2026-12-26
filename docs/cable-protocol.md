@@ -126,6 +126,12 @@ Give each new attempt a fresh id on that socket, including a retry or an immedia
 An update already in transit for the retired id cannot change the new reader or its stored row.
 The same rule applies to late confirmations, refusals and completions.
 
+The peer must echo the exact ID from the subscribe frame. Identify the operation by its document and operation name.
+An ID identifies one attempt only. The client checks it again after decoding, before accepting the update.
+
+**Open issue in the development build.** A message received before confirmation can survive cancellation.
+Confirmation of a new attempt can commit that earlier message. A later update can hide the extra write in the final row.
+
 Local reader registration and server confirmation are separate. A local reader can be ready while its subscription awaits confirmation.
 Hold early data in receive order. If confirmation takes 10 seconds, retire that attempt and report a gap.
 With continuing demand, a completion or a retryable error also starts a retry after backoff.

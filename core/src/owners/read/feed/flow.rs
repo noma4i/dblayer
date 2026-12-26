@@ -52,6 +52,7 @@ impl FeedState {
             return;
         }
         let models = self.models_of(&channel);
+        self.retire(&channel);
         self.confirmed.remove(&channel);
         if error.is_none_or(|error| error.retryable) {
             fx.push(Fx::Gap(models.clone()));
@@ -88,10 +89,11 @@ impl FeedState {
         if self.mode != Mode::Live || self.active_connection() != Some(connection) || !self.subscribed.contains(&channel) || self.confirmed.contains(&channel) {
             return;
         }
-        let frame = self.subscribe_frame(channel);
-        if let Some(found) = self.active.as_mut() {
-            Self::seal(found, frame, fx);
+        // A timer of an attempt withdrawn and taken again: the channel already has its live attempt.
+        if self.active.as_ref().is_some_and(|found| found.attempts.holds(&channel)) {
+            return;
         }
+        self.subscribe(channel, fx);
     }
 
     /// `Dropped` and `SubscriptionEnded` of a known connection.
@@ -222,13 +224,20 @@ impl FeedState {
                 }
             }
             Frame::Events { id, events } => {
+                let Some(channel) = self.channel_of(connection, &id) else { return };
                 for event in events {
-                    self.event(connection, &id, event, fx);
+                    self.event(connection, &channel, event, fx);
                 }
             }
-            Frame::Confirmed { id } => self.channel_confirmed(connection, id, fx),
-            Frame::Complete { id } => self.channel_ended(connection, id, None, fx),
-            Frame::Error { id: Some(id), retryable } => self.channel_ended(connection, id, Some(ChannelError { retryable }), fx),
+            Frame::Confirmed { id } => {
+                if let Some(channel) = self.channel_of(connection, &id) { self.channel_confirmed(connection, channel, fx); }
+            }
+            Frame::Complete { id } => {
+                if let Some(channel) = self.channel_of(connection, &id) { self.channel_ended(connection, channel, None, fx); }
+            }
+            Frame::Error { id: Some(id), retryable } => {
+                if let Some(channel) = self.channel_of(connection, &id) { self.channel_ended(connection, channel, Some(ChannelError { retryable }), fx); }
+            }
             Frame::Ended | Frame::Error { id: None, .. } => self.dropped(connection, None, fx),
             Frame::Quiet => {}
         }
