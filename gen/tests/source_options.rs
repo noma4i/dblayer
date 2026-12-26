@@ -14,7 +14,7 @@ fn source(adapter: &str, auth: &str) -> String {
 
 /// The public descriptor of one source file and one local model file, or the reported errors.
 fn compiled(directory: &Path, source: &str) -> Result<Value, Vec<FileError>> {
-    compiled_files(directory, &[("sources.dbl", source), ("models.dbl", LOCAL)])
+    compiled_files(directory, &[("models.dbl", LOCAL), ("sources.dbl", source)])
 }
 
 /// Compiles the named declaration files as one generation unit, in the given order.
@@ -137,4 +137,94 @@ fn duplicate_source_name_across_files_is_refused_at_the_later_declaration() {
         }
     }
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+#[test]
+fn source_name_out_of_place_or_followed_by_a_second_symbol_is_refused_at_that_symbol() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+
+    let control = "\nsource :catalog, adapter: :rest, auth: :bearer\n";
+    match compiled(directory.path(), control) {
+        Ok(descriptor) if local_note(&descriptor) => {}
+        // A refused valid declaration earns no credit for any refusal.
+        outcome => panic!("control `{}`: {outcome:?}", control.trim()),
+    }
+
+    let mut failures = Vec::new();
+    for (declaration, offending) in [
+        ("source adapter: :rest, :catalog, auth: :bearer", ":catalog"),
+        ("source adapter: :rest, auth: :bearer, :catalog", ":catalog"),
+        (
+            "source :catalog, :extra, adapter: :rest, auth: :bearer",
+            ":extra",
+        ),
+    ] {
+        assert!(
+            declaration.is_ascii(),
+            "byte offsets are columns only for ASCII"
+        );
+        let start = declaration.find(offending).expect("the offending symbol") + 1;
+        let columns = start..start + offending.len();
+
+        // The declaration sits on line 2, so a diagnostic at the start of a file never matches.
+        match compiled(directory.path(), &format!("\n{declaration}\n")) {
+            Ok(descriptor) => failures.push(format!("`{declaration}`: accepted: {descriptor}")),
+            Err(errors) => {
+                let located = errors.iter().any(|found| {
+                    Path::new(&found.file).ends_with("sources.dbl")
+                        && found.error.line == 2
+                        && columns.contains(&found.error.column)
+                });
+                if !located {
+                    failures.push(format!(
+                        "`{declaration}`: not at `{offending}`, columns {columns:?}: {errors:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+#[test]
+fn unknown_adapter_and_a_syntax_error_in_another_file_are_both_reported() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let [valid, unknown] = [":rest", ":grpc"]
+        .map(|adapter| format!("\nsource :catalog, adapter: {adapter}, auth: :none\n{LOCAL}"));
+    let [valid, unknown] = [("unit.dbl", valid.as_str()), ("unit.dbl", unknown.as_str())];
+    let extra = ("extra.dbl", "\n\n\nbogus :catalog\n");
+    let refused = |files: &[(&str, &str)]| {
+        compiled_files(directory.path(), files).expect_err(&format!("accepted: {files:?}"))
+    };
+    let all_at = |errors: &[FileError], file: &str, line: usize, start: usize, length: usize| {
+        let inside = |found: &FileError| {
+            Path::new(&found.file).ends_with(file)
+                && found.error.line == line
+                && (start..start + length).contains(&found.error.column)
+        };
+        let exact = !errors.is_empty() && errors.iter().all(inside);
+        assert!(exact, "{errors:?}");
+    };
+
+    let control = compiled_files(directory.path(), &[valid]).expect("the valid control");
+    assert!(local_note(&control), "{control}");
+    let adapter = refused(&[unknown]);
+    let value = "source :catalog, adapter: ".len() + 1;
+    all_at(&adapter, "unit.dbl", 2, value, ":grpc".len());
+
+    for [with_valid, with_unknown] in [
+        [[valid, extra], [unknown, extra]],
+        [[extra, valid], [extra, unknown]],
+    ] {
+        let syntax = refused(&with_valid);
+        all_at(&syntax, "extra.dbl", 4, 1, "bogus".len());
+        let both = refused(&with_unknown);
+        let place = |one: &FileError| (one.file.clone(), one.error.line, one.error.column);
+        let places: Vec<_> = both.iter().map(place).collect();
+        let mut alone = adapter.iter().chain(&syntax).map(place);
+        assert!(
+            alone.all(|one| places.contains(&one)),
+            "{with_unknown:?}: {both:?}"
+        );
+    }
 }
