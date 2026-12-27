@@ -62,6 +62,7 @@ async fn account_list_pending_wait_ends_after_reset_and_peer_delivery() {
         let added_id = database.create(epoch, "AccountNote".into(), r#"{"text":"second"}"#.into(), "{}".into()).await.unwrap().optimistic_value.unwrap().id;
         let control_answer = after_wakes(control_wait, control_wakes, control_poll).await;
         let delivered = advance(&control_answer, revision, &rows).map(|(_, rows)| contents(&rows));
+        let target_wake = tokio::time::timeout(Duration::from_secs(1), target_wakes.0.notified()).await;
         let before_reset = database.session_epoch();
         let reset = tokio::time::timeout(Duration::from_secs(1), database.session_reset()).await;
         let after_reset = database.session_epoch();
@@ -77,6 +78,7 @@ async fn account_list_pending_wait_ends_after_reset_and_peer_delivery() {
         let mut expected = vec![(first_id.clone(), vec![Cell::Text { value: "first".into() }]), (added_id.clone(), vec![Cell::Text { value: "second".into() }])];
         expected.sort_by(|a, b| a.0.cmp(&b.0));
         assert!(control_pending, "control wait was not pending; answer: {answer:?}, exhaustion: {exhaustion:?}");
+        assert!(target_wake.is_ok(), "setup: target wait received no wake before reset");
         assert_ne!(first_id, added_id);
         assert_eq!(before_reset, epoch);
         assert!(matches!(reset, Ok(Ok(()))) && after_reset != epoch, "reset did not complete or change epoch");
