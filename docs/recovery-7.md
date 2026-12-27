@@ -266,7 +266,9 @@ The development build failed a Rust host diagnostic. DBLayer 7.0 must restore th
 The test server executed a create once. The test triggered a panic in the transport task before it returned the reply.
 After the operations stream ended, the test closed the database and reopened it offline.
 The temporary row and queued create were still present.
-After reconnect, the server received the original document request again. The queue emptied, but the local collection was empty.
+After reconnect, the server received the original document request again and held its reply.
+During that hold, separate reads found an empty queue and an empty collection.
+After the server released the reply, the confirmed row was still missing.
 Both remained empty after another orderly close and offline open.
 
 If this happens, check the server result before submitting another create. An empty local queue does not establish that the write failed.

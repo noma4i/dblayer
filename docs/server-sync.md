@@ -272,7 +272,11 @@ Recovery depends on the response and whether it confirms the sequence.
 
 A numbered request is unresolved after an attempt with an unknown outcome: a lost or unreadable answer, an oversized answer, a network loss during the request or a temporary HTTP status. A saved request is unresolved when the database opens. The server may have accepted it, so only an answer with its sequence, a sequence conflict or the end of the session settles it. A later refusal without the sequence (HTTP status, request size, certificate failure, `unauthenticated`) keeps the request pending. The library repeats it unchanged with the usual delays, and later writes wait. A call that runs out of its retry budget returns an error, and its request stays pending.
 
-A failure of the HTTP executor also leaves a numbered request unresolved, even on its first attempt. The caller gets `Http` with status 0, and the database closes. After the next open the library sends the saved request unchanged.
+A failure of the HTTP executor leaves a numbered request unresolved if no answer arrived, even on its first attempt.
+If the failure wins, the direct caller gets `Http` with status 0. The database closes.
+The 7.0 design requires shutdown to end a pending receipt wait with `Closed`. This outcome still needs verification.
+The end of a wait does not establish that the queued write failed.
+Only an eligible retry can resend the saved request unchanged. See [recovery limits and current exceptions](recovery-7.md).
 
 The table below covers a request that has no earlier unknown outcome:
 
@@ -488,7 +492,7 @@ Each request has one retry owner. Core `RetryPolicy` defines the common delay ca
 | Direct session call, including logout | Session | Up to 40 sends for the caller, with no overall time limit |
 | Standalone query or mutation (`DB.call`) | Calls | 30-second deadline for the caller. A saved mutation can still reach the server. |
 | Window load | Query executor | 3 sends for network failures, 2 for temporary server failures, the first included |
-| Queued mutation, including encrypted and final upload mutations      | Durable outbox                | 40 undelivered attempts, then Failed with the edit and Pending owner preserved    |
+| Queued mutation, including encrypted and final upload mutations | Durable outbox | 7.0 target of 40 sends including the first. Exhausted unnumbered work enters `Failed`. See below for numbered work. |
 | Upload transfer step or multipart part                               | Durable upload step           | 50 retries per step or part                                                       |
 | Logical subscription and shared socket reconnect                     | Each connection independently | Unlimited while needed                                                            |
 
@@ -497,9 +501,15 @@ A sent mutation can still finish. Do not resubmit it on cancellation alone.
 
 Cancelling a Swift task or Kotlin coroutine stops the caller from waiting for `sessionCall`.
 A call that has not made its first request is withdrawn: it is never sent, also when connectivity returns or a rate limit pause ends. The credential and the next sequence stay as they were, and a sign-in withdrawn this way removes its new credential.
-After the first request the call goes on and its numbered pair stays: the same request and sequence are sent again until the server answers.
+After the first request, cancellation leaves the pair in place. Each eligible retry uses the same request and sequence within the remaining budget.
 When that call is an authentication challenge or confirmation, its answer goes to `interruptedSessionAnswer`, once, whether the recovery waits already or asks later, also while the library waits to publish the confirmed session. Cancelling a waiting `interruptedSessionAnswer` unregisters it; it does not take a later answer. A withdrawn call never produces an interrupted answer. With several interrupted calls in a row, the recovery returns the answer of the latest one and never an earlier unclaimed answer; the earlier answer is not returned later or after a reopen.
-After 40 failed sends, the caller gets the last error. The core keeps retrying an unresolved numbered request with the same sequence.
+For a session call without a disputed number or required successor, exhaustion returns the last error to the caller.
+
+The following 7.0 requirements still need acceptance. The development build sent another request after 40 losses.
+Exhaustion with a disputed number or a required successor enters `BudgetBlocked`.
+Immediate numbered calls receive the blocking reason.
+Confirmation reports `BudgetExhausted` after publication if the wait is still open.
+Reopening grants no sends. Only a matching resume grants another budget. See [recovery](recovery-7.md) for current test results.
 For operations with external effects, cancellation after the first request does not prove that the server skipped the operation.
 
 Encrypted HTTP retries network errors, timeouts, HTTP 408, 429 and 5xx.
