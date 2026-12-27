@@ -1734,10 +1734,84 @@ async fn executed_create_survives_offline_reopen_after_its_transport_executor_is
             else if !released_by_test { "dropped: the transport call ended before the release" }
             else if !exchange_valid { "invalid peer exchange: the replay is not the executed request sent once more" }
             else { "valid" };
+        let held = hold == "valid";
         eprintln!("before online (same queue, sends, transport entries): {before_online:?}, unread {unread:?}; online call: {switched:?}");
         eprintln!("hold: {hold} (arrived {arrived}, released by the test {released_by_test}, expired {expired}); exchange (changed, faults, executions, forms, lines): ({held_changed:?}, {held_faults}, {held_executions}, {held_forms:?}, {held_lines:?})");
         eprintln!("samples, a held-state verdict only when the hold is valid: queue (length, same) {held_queue:?}; rows {held_rows:?}; account {held_account:?}");
-        assert_eq!(close_outcome(database).await, "closed", "cleanup: close of the second handle");
+        let settlement = loop {
+            let Some(reader) = reader else { break Err("the claim was not granted".to_owned()) };
+            match bounded("settlement", stream.pull(reader)).await {
+                Ok(Some(ReadValue::Operations { items, .. })) if items.is_empty() => break Ok(()),
+                Ok(Some(ReadValue::Operations { .. })) => {}
+                other => break Err(format!("inconclusive: {other:?}")),
+            }
+        };
+        let server = database.read_row(database.session_epoch(), "Draft".into(), "9".into()).await.map(|row| row.map(|row| (row.id, row.cells))).map_err(|error| format!("{error:?}"));
+        let rows = listed_drafts(&database).await;
+        let queue_after = match first_value(&database, ReadRequest::Operations).await {
+            Ok(Some(ReadValue::Operations { items, .. })) => Ok(items.len()),
+            other => Err(format!("{other:?}")),
+        };
+        let account_after_settlement = database.session_status().map(|status| (status.phase, status.identity == account.identity)).map_err(|error| format!("{error:?}"));
+        let connected_close = close_outcome(database).await;
+
+        let changed = changed();
+        let cursor = http.peer.lock().unwrap().contract.last();
+        let faults = http.faults.lock().unwrap().len();
+        let exchanged = (admitted().len(), sent(), cursor, faults);
+        let lines = replay.lines.lock().unwrap().clone();
+
+        // Third open of the same file and vault, offline: whether what the connected handle showed persists. No write, no sign-in.
+        let persisted = if connected_close != "closed" { Err("not reopened: the connected handle did not close".to_owned()) } else {
+            match open(http.clone()).await {
+                Err(error) => Err(format!("open refused: {error:?}")),
+                Ok(database) => {
+                    let status = database.session_status().map(|status| (status.phase, status.identity == account.identity)).map_err(|error| format!("{error:?}"));
+                    let server = database.read_row(database.session_epoch(), "Draft".into(), "9".into()).await.map(|row| row.map(|row| (row.id, row.cells))).map_err(|error| format!("{error:?}"));
+                    let rows = listed_drafts(&database).await;
+                    let pending = match first_value(&database, ReadRequest::Operations).await {
+                        Ok(Some(ReadValue::Operations { items, .. })) => Ok(items.iter().map(|one| (one.seq, one.status, one.attempts, one.error.clone(), one.blocked_by)).collect::<Vec<_>>()),
+                        other => Err(format!("{other:?}")),
+                    };
+                    Ok((status, server, rows, pending, close_outcome(database).await))
+                }
+            }
+        };
+        let through_close = (admitted().len(), sent());
+        let stamped = ("9".to_owned(), vec![Cell::Text { value: "stamped".into() }]);
+        let same_account = (SessionStanding::Active, true);
+        let forms = vec!["hash", "document", "document"];
+        // Every failed name is reported. The list orders no events.
+        let checks = [
+            ("offline reopen", offline == (Ok(same_account), Ok(1), true, Ok(row.clone()), true, (FIRST.to_vec(), 3))),
+            ("before the online call", before_online == (true, (FIRST.to_vec(), 3), 0)),
+            ("online call", switched == Ok(())),
+            ("replay reply held", arrived),
+            ("release without expiry", released_by_test && !expired),
+            ("peer exchange while held", exchange_valid),
+            ("queue while held", !held || held_queue == Ok((1, true))),
+            ("collection while held", !held || held_rows == Ok(row.into_iter().collect())),
+            ("account while held", !held || held_account == Ok(same_account)),
+            ("settlement", settlement == Ok(())),
+            ("server row", server == Ok(Some(stamped.clone()))),
+            ("all rows", rows == Ok(vec![stamped.clone()])),
+            ("queue after the rows", queue_after == Ok(0)),
+            ("account after settlement", account_after_settlement == Ok(same_account)),
+            ("replay route and binding", lines == ["POST https://peer.test/graphql"] && changed == Some(Vec::new())),
+            ("executions, sends, cursor, faults", exchanged == (1, (forms.clone(), 4), 2, 0)),
+            ("close of the connected handle", connected_close == "closed"),
+            ("third open", persisted == Ok((Ok(same_account), Ok(Some(stamped.clone())), Ok(vec![stamped]), Ok(Vec::new()), "closed"))),
+            ("executions and sends through close", through_close == (1, (forms, 4))),
+        ];
+        let failed = checks.iter().filter(|(_, held)| !held).map(|(name, _)| *name).collect::<Vec<_>>();
+        assert_eq!(failed, Vec::<&str>::new(), "outcome: failed checks.
+offline (account, queue length, same operation, row, unharmed, sends): {offline:?}; (status, attempts, error, blocked by): {state:?}
+before online (same queue, sends, transport entries): {before_online:?}, unread {unread:?}; online call: {switched:?}
+hold: {hold} (arrived {arrived}, released by the test {released_by_test}, expired {expired}); exchange (changed, faults, executions, forms, lines): ({held_changed:?}, {held_faults}, {held_executions}, {held_forms:?}, {held_lines:?})
+samples, a held-state verdict only when the hold is valid: queue (length, same) {held_queue:?}; rows {held_rows:?}; account {held_account:?}
+settlement: {settlement:?}; server row {server:?}; all rows {rows:?}; queue length {queue_after:?}; account {account_after_settlement:?}
+replay: lines {lines:?}, changed fields {changed:?}; (executions, sends, cursor, faults) {exchanged:?}; close {connected_close}
+third open: {persisted:?}; through close: {through_close:?}");
     }).await;
 }
 
