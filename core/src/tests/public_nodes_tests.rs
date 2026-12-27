@@ -1482,8 +1482,9 @@ async fn retained_never_entity_reader_follows_a_created_row_to_its_server_id() {
     }).await;
 }
 
-/// The peer decides and executes each request; the reply to the first full document is then lost.
-struct LostDocumentReply { peer: Arc<SignedPeer>, hold: Mutex<Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)>> }
+/// The peer decides and executes each request; the reply to the first full document is then lost. With `unwind` the
+/// transport call panics in place of that reply, after an explicit release only, and sets the flag just before it.
+struct LostDocumentReply { peer: Arc<SignedPeer>, hold: Mutex<Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)>>, unwind: Option<Arc<AtomicBool>> }
 
 #[async_trait::async_trait]
 impl Transport for LostDocumentReply {
@@ -1495,7 +1496,11 @@ impl Transport for LostDocumentReply {
         let held = self.hold.lock().unwrap().take();
         let Some((arrived, released)) = held else { return answer };
         let _ = arrived.send(());
-        let _ = tokio::time::timeout(Duration::from_secs(6), released).await;
+        let released = tokio::time::timeout(Duration::from_secs(6), released).await;
+        if let (Some(injected), Ok(Ok(()))) = (&self.unwind, released) {
+            injected.store(true, Ordering::SeqCst);
+            panic!("injected: the transport executor is lost after the execution");
+        }
         RawOutcome::Failed { failure: RawFailure::deadline() }
     }
     async fn open_cable(&self, url: String, headers: HashMap<String, String>, timeout: u64, events: Arc<dyn CableEvents>) -> CableOutcome { self.peer.open_cable(url, headers, timeout, events).await }
@@ -1531,7 +1536,7 @@ async fn discard_of_an_executed_unanswered_create_is_in_flight_after_offline_reo
         };
 
         let ((arrived, arrival), (release, released)) = (tokio::sync::oneshot::channel(), tokio::sync::oneshot::channel());
-        let database = open(Arc::new(LostDocumentReply { peer: http.clone(), hold: Mutex::new(Some((arrived, released))) })).await;
+        let database = open(Arc::new(LostDocumentReply { peer: http.clone(), hold: Mutex::new(Some((arrived, released))), unwind: None })).await;
         database.set_online(true).await.expect("setup: online switch refused");
         database.session_call("signIn".into(), json!({"value":"account"}).to_string()).await.expect("setup: login refused");
         let accepted = database.create(database.session_epoch(), "Draft".into(), r#"{"text":"held"}"#.into(), "{}".into()).await.expect("setup: create refused");
@@ -1560,6 +1565,80 @@ async fn discard_of_an_executed_unanswered_create_is_in_flight_after_offline_reo
 
         assert_eq!(sent(), (FIRST.to_vec(), 3), "setup: an offline open or discard reached the transport");
         assert_eq!((decision, after.len(), after == before), ("in flight", 1, true), "outcome: (discard, queued operations, queue unchanged)");
+    }).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn executed_create_survives_offline_reopen_after_its_transport_executor_is_lost() {
+    let (peer, server_key, pin) = Peer::new();
+    within(async {
+        let mut model = ModelSpec::new("Draft", vec![FieldSpec::scalar("id", ScalarKind::Id), FieldSpec::scalar("text", ScalarKind::Str)]);
+        model.storage = Storage::Disk;
+        let mut create = ActionDeclaration::new("create", RootShape::Upsert);
+        (create.mutation, create.root) = (Some("CreateDraft".into()), Some("createDraft".into()));
+        model.actions.push(create);
+        let schema = json!({"models":[model],"operations":[]}).to_string();
+        let document = "mutation CreateDraft($text: String!) { createDraft(text: $text) { __typename id text } }";
+        let (directory, http, vault) = (tempfile::tempdir().unwrap(), Arc::new(SignedPeer::new(peer)), Arc::new(Vault::default()));
+        let open = |executor: Arc<dyn Transport>| {
+            let config = Config { path: Some(directory.path().join("lost.sqlite").to_str().unwrap().to_owned()) };
+            let mut ports = signed_ports(http.clone(), server_key.clone(), pin.clone(), vault.clone());
+            ports.executor = Some(executor);
+            let options = OpenOptions { operations: vec![OperationDefinition { name: "CreateDraft".into(), document: document.into() }] };
+            let schema = schema.clone();
+            async move { OpenDatabase::new().open_with_clock(config, schema, ports, TestClock::new(1_000), options, None).await }
+        };
+        let admitted = || http.exchanges.lock().unwrap().iter().map(|one| (one.signed, one.document.clone(), one.variables.clone())).collect::<Vec<_>>();
+        let sent = || (http.handoffs.lock().unwrap().clone(), http.attempts.load(Ordering::SeqCst));
+
+        let ((arrived, arrival), (release, released)) = (tokio::sync::oneshot::channel(), tokio::sync::oneshot::channel());
+        let injected = Arc::new(AtomicBool::new(false));
+        let database = open(Arc::new(LostDocumentReply { peer: http.clone(), hold: Mutex::new(Some((arrived, released))), unwind: Some(injected.clone()) })).await.expect("setup: signed open refused");
+        database.set_online(true).await.expect("setup: online switch refused");
+        database.session_call("signIn".into(), json!({"value":"account"}).to_string()).await.expect("setup: login refused");
+        let accepted = database.create(database.session_epoch(), "Draft".into(), r#"{"text":"held"}"#.into(), "{}".into()).await.expect("setup: create refused");
+        tokio::time::timeout(Duration::from_secs(2), arrival).await.expect("setup: no full document within 2 s").expect("setup: arrival signal lost");
+
+        // Executed, not answered: the state that the loss must not change.
+        let temporary = accepted.optimistic_value.as_ref().expect("setup: the create showed no row").id.clone();
+        let row = database.read_row(database.session_epoch(), "Draft".into(), temporary.clone()).await.expect("setup: row read refused").map(|row| (row.id, row.cells));
+        assert_eq!(row, Some((temporary.clone(), vec![Cell::Text { value: "held".into() }])), "setup: the optimistic row before the loss");
+        let entries = |items: &[OperationInfo]| items.iter().map(|one| (one.seq, one.row_id.clone(), one.key.clone(), one.model.clone(), one.action.clone())).collect::<Vec<_>>();
+        let original = entries(&queued(&database).await);
+        assert!(original.len() == 1 && accepted.operation == Some(original[0].0) && original[0].1 == temporary && !original[0].2.is_empty() && original[0].3 == "Draft" && original[0].4 == "create", "setup: the queue does not hold the original create");
+        let account = database.session_status().expect("setup: status refused");
+        assert_eq!(account.phase, SessionStanding::Active, "setup: no active account");
+        assert_eq!(admitted(), [(true, json!(document), json!({"text":"held"}))], "setup: the full document did not execute once");
+        assert_eq!(sent(), (FIRST.to_vec(), 3), "setup: (forms, attempts) before the loss");
+        // Plain requests hold secrets: compare them, never format them.
+        let requests = http.sent.lock().unwrap().clone();
+        let filled = ["requestId", "credential", "responseKey"].iter().all(|field| requests[2][*field].as_str().is_some_and(|text| !text.is_empty()));
+        assert!(filled && requests[2]["method"] == "POST" && requests[2]["sequence"] == 2 && requests[2]["credential"] == requests[0]["credential"] && requests[2]["body"]["query"] == document, "setup: binding of the executed document request");
+        let one_pair = ["method", "path", "audience", "kid", "requestId", "sequence", "credential", "responseKey"].iter().all(|field| requests[1][*field] == requests[2][*field]);
+        assert!(one_pair && requests[1]["body"]["query"].is_null() && requests[2]["path"] == "/graphql", "setup: the hash and the document form do not carry one pair on one route");
+        let line = http.exchanges.lock().unwrap()[0].line.clone();
+        assert_eq!(line, "POST https://peer.test/graphql", "setup: route of the executed document request");
+        assert!(account.identity.is_some() && temporary.starts_with(crate::identity::TEMP_ID_PREFIX) && temporary != "9", "setup: no active identity or no distinct temporary id");
+
+        let stream = database.subscribe_values(database.session_epoch(), ReadRequest::Operations);
+        let Ok(ReadClaim::Claimed { reader }) = tokio::time::timeout(Duration::from_secs(1), stream.claim_reader()).await else { panic!("setup: the queue was not claimed") };
+        let first = bounded("queue", stream.pull(reader)).await;
+        assert!(matches!(first, Ok(Some(ReadValue::Operations { .. }))), "setup: no first queue value");
+        release.send(()).expect("setup: the transport call left its hold early");
+        // No close is called before this end, so the database stopped by itself after the injected loss.
+        let mut queue_length = None;
+        let ended = loop {
+            match bounded("end after the loss", stream.pull(reader)).await {
+                Ok(Some(ReadValue::Operations { items, .. })) => queue_length = Some(items.len()),
+                Ok(Some(ReadValue::Ended { cause })) => break cause,
+                other => panic!("inconclusive, not a product verdict: no end of the queue stream after the loss, injected {}, last queue length {queue_length:?}, (forms, attempts) {:?}: {other:?}", injected.load(Ordering::SeqCst), sent()),
+            }
+        };
+        assert!(injected.load(Ordering::SeqCst), "setup: the queue stream ended without the injected failure");
+        assert_eq!(ended, EndCause::Closed, "outcome: terminal cause of the queue stream after the injected failure");
+        let stopped = database.session_status().map(|status| status.phase);
+        assert!(matches!(stopped, Err(DbError::Closed { .. })), "outcome: session status after the end of the stream, before cleanup: {stopped:?}");
+        assert_eq!(close_outcome(database).await, "closed", "cleanup: close after the loss");
     }).await;
 }
 
