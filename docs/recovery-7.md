@@ -269,6 +269,14 @@ While the peer held the replay reply, the queue showed 2 attempts instead of 3.
 By then the test server had executed the create once.
 These queue samples do not establish which charge was missing or how many sends remained.
 
+Two Rust host checks moved the hash miss to the end of the allowance.
+After 38 lost attempts, the test server received the hash on attempt 39 and the matching document on attempt 40.
+The create returned confirmation.
+After 39 lost attempts, the test server received the hash on attempt 40.
+The transport recorded the matching document as attempt 41 without an explicit resume.
+The test dropped that attempt before it reached the server.
+The development build therefore exceeded the limit at the transport. These checks do not measure the saved allowance.
+
 ### Missing local data after a transport task panics
 
 The Rust host test reproduced a lost create before the fix.
