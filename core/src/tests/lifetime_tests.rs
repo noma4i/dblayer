@@ -15,7 +15,8 @@ struct HeldStart {
     release: Mutex<mpsc::Receiver<()>>,
     expired: AtomicBool,
     stops: AtomicUsize,
-    last: Mutex<Option<oneshot::Sender<(usize, bool)>>>,
+    resource: Mutex<(bool, bool)>,
+    last: Mutex<Option<oneshot::Sender<(usize, bool, bool, bool)>>>,
 }
 
 impl PlatformObserver for HeldStart {
@@ -23,14 +24,21 @@ impl PlatformObserver for HeldStart {
         self.entered.lock().unwrap().take().expect("the observer started twice").send(()).unwrap();
         let gate = self.release.lock().unwrap().recv_timeout(Duration::from_secs(5));
         self.expired.store(gate == Err(mpsc::RecvTimeoutError::Timeout), Ordering::SeqCst);
+        self.resource.lock().unwrap().0 = true;
     }
 
-    fn stop(&self) { self.stops.fetch_add(1, Ordering::SeqCst); }
+    fn stop(&self) {
+        self.stops.fetch_add(1, Ordering::SeqCst);
+        let mut resource = self.resource.lock().unwrap();
+        if !resource.0 { resource.1 = true; }
+        resource.0 = false;
+    }
 }
 impl Drop for HeldStart {
     fn drop(&mut self) {
         if let Some(last) = self.last.lock().unwrap().take() {
-            let _ = last.send((self.stops.load(Ordering::SeqCst), self.expired.load(Ordering::SeqCst)));
+            let resource = self.resource.lock().unwrap();
+            let _ = last.send((self.stops.load(Ordering::SeqCst), self.expired.load(Ordering::SeqCst), resource.0, resource.1));
         }
     }
 }
@@ -105,7 +113,7 @@ async fn abandon_a_started_open(directory: &Path) {
     let (release, gate) = mpsc::channel::<()>();
     let (last, let_go) = oneshot::channel();
     // The library gets the only reference: its drop means that no later stop can happen.
-    let observer = Arc::new(HeldStart { entered: Mutex::new(Some(entered)), release: Mutex::new(gate), expired: AtomicBool::new(false), stops: AtomicUsize::new(0), last: Mutex::new(Some(last)) });
+    let observer = Arc::new(HeldStart { entered: Mutex::new(Some(entered)), release: Mutex::new(gate), expired: AtomicBool::new(false), stops: AtomicUsize::new(0), resource: Mutex::new((false, false)), last: Mutex::new(Some(last)) });
     // Held through the final count: dropping the last opener must not stand in for the cleanup of an abandoned caller.
     let owner = OpenDatabase::new(); let opener = owner.clone();
     let attempt = tokio::spawn(async move {
@@ -126,10 +134,12 @@ async fn abandon_a_started_open(directory: &Path) {
         }
     }
     drop(release);
-    let (stops, expired) = tokio::time::timeout(Duration::from_secs(2), let_go).await.expect("failed release: the library kept the observer, so the stop count is unproven").unwrap();
+    let (stops, expired, resource_live, stopped_early) = tokio::time::timeout(Duration::from_secs(2), let_go).await.expect("failed release: the library kept the observer, so the stop count is unproven").unwrap();
     drop(owner);
     assert!(!expired, "inconclusive: the start gate expired before the test released it");
     assert_eq!(stops, 1, "stop entries of the started observer of an abandoned open");
+    assert!(!stopped_early, "stop ran before the final resource was registered");
+    assert!(!resource_live, "the final resource survived observer destruction");
 }
 
 /// Holds the account observation that an open waits for before it installs the platform observer.
@@ -138,28 +148,45 @@ struct HeldCloud {
     release: Mutex<Option<oneshot::Receiver<()>>>,
     expired: Arc<AtomicBool>,
     entries: Arc<ObserverEntries>,
+    gone: Mutex<Option<oneshot::Sender<()>>>,
+}
+
+struct ObserveGuard(Arc<ObserverEntries>);
+impl Drop for ObserveGuard {
+    fn drop(&mut self) { self.0.observing.store(false, Ordering::SeqCst); }
+}
+
+impl Drop for HeldCloud {
+    fn drop(&mut self) {
+        if let Some(gone) = self.gone.lock().unwrap().take() { let _ = gone.send(()); }
+    }
 }
 
 #[async_trait::async_trait]
 impl CloudPort for HeldCloud {
     async fn observe(&self, _signals: Arc<CloudSignals>) {
+        self.entries.observing.store(true, Ordering::SeqCst);
+        let _guard = ObserveGuard(self.entries.clone());
         self.entered.lock().unwrap().take().expect("the cloud observation started twice").send(()).unwrap();
         let release = self.release.lock().unwrap().take().expect("the cloud observation has one gate");
-        // The test releases the gate or drops its sender. The library may instead cancel this future, so only the bound marks a gate nobody opened.
+        // The test releases the gate. Cancellation before the final marker is a failure.
         if tokio::time::timeout(Duration::from_secs(5), release).await.is_err() {
             self.expired.store(true, Ordering::SeqCst);
         }
         // The final return point: nothing of this callback runs after it.
         self.entries.returned.store(true, Ordering::SeqCst);
     }
-    async fn unobserve(&self) {}
+    async fn unobserve(&self) {
+        if self.entries.observing.load(Ordering::SeqCst) { self.entries.unobserve_while_live.store(true, Ordering::SeqCst); }
+        self.entries.unobserves.fetch_add(1, Ordering::SeqCst);
+    }
     async fn start(&self, _scope: CloudWireScope, _progress: Option<Vec<u8>>, _signals: Arc<CloudSignals>) -> Result<(), DbError> { Ok(()) }
     async fn stop(&self, _generation: u64) {}
     async fn send(&self, _scope: CloudWireScope, _records: Vec<CloudOutbound>) -> Result<Vec<CloudSendResult>, DbError> { Ok(Vec::new()) }
 }
 
 #[derive(Default)]
-struct ObserverEntries { starts: AtomicUsize, stops: AtomicUsize, returned: AtomicBool, start_saw_return: AtomicBool }
+struct ObserverEntries { starts: AtomicUsize, stops: AtomicUsize, returned: AtomicBool, start_saw_return: AtomicBool, observing: AtomicBool, unobserves: AtomicUsize, unobserve_while_live: AtomicBool }
 
 impl ObserverEntries {
     fn counts(&self) -> (usize, usize) { (self.starts.load(Ordering::SeqCst), self.stops.load(Ordering::SeqCst)) }
@@ -190,6 +217,7 @@ struct HeldOpen {
     expired: Arc<AtomicBool>,
     entries: Arc<ObserverEntries>,
     gone: oneshot::Receiver<()>,
+    cloud_gone: oneshot::Receiver<()>,
 }
 
 /// Opens through `owner` and returns once the open is held in the cloud observation.
@@ -198,10 +226,11 @@ async fn open_held_before_the_observer(owner: &Arc<OpenDatabase>, path: String) 
     let (release, gate) = oneshot::channel();
     let expired = Arc::new(AtomicBool::new(false));
     let entries = Arc::new(ObserverEntries::default());
+    let (cloud_drop, cloud_gone) = oneshot::channel();
     let cloud = CloudConfig {
         backend: CloudBackend::CloudKit,
         application: CloudApplication::Standalone { namespace: "lifetime".into() },
-        port: Arc::new(HeldCloud { entered: Mutex::new(Some(entered)), release: Mutex::new(Some(gate)), expired: expired.clone(), entries: entries.clone() }),
+        port: Arc::new(HeldCloud { entered: Mutex::new(Some(entered)), release: Mutex::new(Some(gate)), expired: expired.clone(), entries: entries.clone(), gone: Mutex::new(Some(cloud_drop)) }),
         initially_enabled: true,
     };
     let (let_go, gone) = oneshot::channel();
@@ -217,7 +246,8 @@ async fn open_held_before_the_observer(owner: &Arc<OpenDatabase>, path: String) 
     }
     assert!(!attempt.is_finished(), "the open answered while its cloud observation was held");
     assert_eq!(entries.counts(), (0, 0), "setup: the observer was entered before the held callback returned");
-    HeldOpen { attempt, release, expired, entries, gone }
+    assert_eq!(entries.unobserves.load(Ordering::SeqCst), 0, "setup: cloud unobserved while observe is held");
+    HeldOpen { attempt, release, expired, entries, gone, cloud_gone }
 }
 
 #[test]
@@ -245,6 +275,8 @@ async fn abandon_an_open_before_its_observer(directory: &Path) {
     assert!(control.entries.start_saw_return.load(Ordering::SeqCst), "control: the observer started before the held callback reached its return point");
     tokio::time::timeout(Duration::from_secs(2), database.close_database()).await.expect("control: close did not finish").unwrap();
     assert_eq!(control.entries.counts(), (1, 1), "control: observer entries at the return of close");
+    assert_eq!(control.entries.unobserves.load(Ordering::SeqCst), 1, "control: cloud unobserve at close");
+    assert!(!control.entries.unobserve_while_live.load(Ordering::SeqCst), "control: unobserve entered while observe was live");
     drop(database);
 
     let abandoned = open_held_before_the_observer(&owner, path("abandoned.sqlite")).await;
@@ -253,11 +285,15 @@ async fn abandon_an_open_before_its_observer(directory: &Path) {
         Err(error) if error.is_cancelled() => {}
         other => panic!("inconclusive: the open ended before the caller was abandoned: {:?}", other.map(Result::err)),
     }
-    // A library that cancels the held callback with its caller has already dropped the gate.
+    // A cancelled callback cannot reach its final return marker.
     let _ = abandoned.release.send(());
     tokio::time::timeout(Duration::from_secs(3), abandoned.gone).await.expect("the library kept the observer, so the entry counts are not final").unwrap();
+    tokio::time::timeout(Duration::from_secs(3), abandoned.cloud_gone).await.expect("the library kept the cloud port, so the unobserve count is not final").unwrap();
+    assert!(abandoned.entries.returned.load(Ordering::SeqCst), "abandoned: cloud observation did not reach its final return point");
     assert!(!abandoned.expired.load(Ordering::SeqCst), "inconclusive: the held callback expired before its release");
     assert_eq!(abandoned.entries.counts(), (0, 0), "observer (starts, stops) of an open abandoned before the observer was installed");
+    assert_eq!(abandoned.entries.unobserves.load(Ordering::SeqCst), 1, "abandoned: cloud unobserve count");
+    assert!(!abandoned.entries.unobserve_while_live.load(Ordering::SeqCst), "abandoned: unobserve entered while observe was live");
     drop(owner);
 }
 
