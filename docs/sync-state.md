@@ -1,5 +1,42 @@
 # Sync state of a record
 
+## Numbered writes in the 7.0 design
+
+This section describes requirements for 7.0. The development build lacks the blocked state and explicit resume described here.
+Host tests [undercounted document sends](recovery-7.md#document-fallback) and [observed another send after 40 losses](recovery-7.md#discard-after-a-lost-reply).
+For numbered writes, including updates and deletes, these requirements replace the existing rules below for attempts, delays, exhaustion and retry.
+They also replace the state list, state priority, filter values and dependency reporting for those writes.
+
+The queue shows the number of sends charged to the current allowance for the step.
+Sending a hash and then its full document costs 2 sends. Selecting a document costs nothing.
+If the library proves that transport never started, it refunds that reservation once.
+An offline restart alone gives no refund.
+
+The retry delay uses the count of retryable send failures in this allowance.
+A document miss, clock correction or sequence replacement does not increase that count.
+Each resulting transmission still costs one send.
+For a queued mutation, start at 1 second and double the delay after each failure, up to 30 seconds.
+Multiply by a random factor uniformly distributed from 0.8 to 1. Respect the server's minimum delay.
+For example, losing the document reply after a hash miss gives 2 attempts and 1 failure.
+Reopening preserves the failure count and due time. A new allowance resets the count and respects the server's minimum delay.
+
+At 40 sends, a disputed request or a required next request enters `BudgetBlocked`.
+For example, a document miss on send 40 leaves the full document waiting for explicit resume.
+The receipt wait reports `BudgetExhausted` for the same occurrence.
+An ordinary retry cannot renew it. A matching resume starts at 0 and preserves the cumulative count.
+After two exhausted allowances and one send on the third, the queue shows 1. The saved cumulative count is 81.
+A definitive answer settles normally. At exhaustion, a conclusive retryable failure without a dispute or required successor follows the action's failure policy.
+
+The record state and the `sync` filter use `budgetBlocked`. The block alone sets no `sync.error`.
+When several actions affect a row, choose the first state present in this order.
+Use `unconfirmed`, `budgetBlocked`, `failed`, `sending`, then `pending`. With no open action, use `synced`.
+For a tie, the earliest queued action supplies the state, error and attempts together.
+Each dependent write stays pending with its own count. On the same row, `blockedBy` identifies the earliest blocking write.
+Across rows, the queue identifies the blocking occurrence on the shared credential. Resume clears only the matching block.
+Recompute state, dependencies and attempts together. Keep any independent blocker visible.
+
+## Existing record behavior
+
 Every record knows whether the server has seen it. The state is live like everything else, so you can build UI and logic on it: show a spinner on a moment that is still being sent, a retry button on a message that failed, a badge on a record that has unsaved edits.
 
 For CloudKit and Drive, see [cloud synchronization settings and status](cloud-sync.md#status).
