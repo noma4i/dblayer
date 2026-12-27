@@ -2,7 +2,7 @@
 
 This guide describes the 7.0 target. Use the 6.x guide for installed releases.
 
-Read the [acceptance checkpoint](../PLAN-7.md#acceptance-checkpoint) for verified behavior and open decisions. A design example does not establish package availability or upgrade safety.
+See [testing](testing.md) for verification scope and [recovery](recovery-7.md) for upgrade risks. A design example does not establish package availability or upgrade safety.
 
 ## Choose the work a screen needs
 

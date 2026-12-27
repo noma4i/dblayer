@@ -2,7 +2,7 @@
 
 Use this 7.0 design alongside [database and observation lifetimes](design-7.md).
 
-**Upgrade checks remain open.** Keep the original installation intact. The [acceptance checkpoint](../PLAN-7.md#acceptance-checkpoint) records local row loss after adding a field or changing only a default. Opening a file successfully does not prove that its data survived.
+**Upgrade checks remain open.** Keep the original installation intact. Tests exposed local row loss after adding a field or changing only a default. Opening a file successfully does not prove that its data survived.
 
 ### Signed reset with session ports
 

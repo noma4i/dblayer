@@ -1,6 +1,6 @@
 # DBlayer
 
-**7.0 has not passed candidate acceptance.** See the [checkpoint and remaining checks](PLAN-7.md#acceptance-checkpoint) before using this branch. Keep installed databases on the released version.
+**7.0 has not passed candidate acceptance.** Keep installed databases on the released version. See [upgrade risks](docs/recovery-7.md) before testing on a copy.
 
 The generator validates [unused source declarations](docs/data-sources.md). Binding a model to a named source remains unsupported.
 

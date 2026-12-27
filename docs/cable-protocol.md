@@ -1,6 +1,6 @@
 # Cable protocol
 
-The close rules below describe the 7.0 design. See the [acceptance checklist](../PLAN-7.md) for current implementation gaps.
+The close rules below describe the 7.0 design. Verification of shutdown on both platforms remains incomplete.
 
 `transport::CableLink` implements the cryptographic exchange for `EncryptedConfig.endpoints.cable`. It has no socket, timer, database or credential storage access.
 

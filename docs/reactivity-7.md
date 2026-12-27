@@ -2,7 +2,7 @@
 
 This guide describes the 7.0 design. A selection describes the values a screen needs. Rust follows changes to those values. Swift and Kotlin subscribe, display the result and release the subscription.
 
-See the [acceptance checkpoint](../PLAN-7.md#acceptance-checkpoint) before relying on ordered subscriptions, cancellation or overflow handling.
+Verification of ordered subscriptions, cancellation and overflow handling remains incomplete. See [testing](testing.md) for the scope of the checks.
 
 ## Local observation and network use
 
@@ -211,7 +211,7 @@ These checks used synthetic data in one process. Keep this build away from real 
 A local model belongs to the device unless you declare another scope.
 Reset must preserve a device list and its existing subscription, even when no account was signed in.
 For example, adding a second note after reset must deliver both notes to the original reader.
-The [device reader check](../PLAN-7.md#session-reset-evidence) remains red. Closing the database ends the subscription.
+The device reader check still fails. Closing the database ends the subscription.
 For an account list, subscribe again after verified login.
 
 ### Cancelling a stream with a pending read

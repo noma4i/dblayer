@@ -1,6 +1,6 @@
 # Testing
 
-For 7.0, see the [acceptance checkpoint](../PLAN-7.md#acceptance-checkpoint) and [Rust scenario list](../core/src/ffi/selftest/manifest.tsv). Each entry names one public behavior. A green entry covers only that observation. Native delivery, upgrades and device performance need separate evidence. The examples below use 6.x.
+For 7.0, see the [Rust scenario list](../core/src/ffi/selftest/manifest.tsv). Each entry names one public behavior. A green entry covers only that observation. Native delivery, upgrades and device performance need separate evidence. The examples below use 6.x.
 
 ## In your app
 

@@ -15,7 +15,7 @@ It also opened a separate database with an unrecognized top-level `sources` stri
 
 Choose where values live, who can see them and how updates arrive. A single database can store local history, a remote catalog and short-lived UI state together. Each operation has one source.
 
-Before changing fields or keys on an installed database, check the [upgrade evidence](../PLAN-7.md#acceptance-checkpoint). A valid declaration alone gives no guarantee about existing rows.
+Before changing fields or keys on an installed database, review the [upgrade risks](recovery-7.md). A valid declaration alone gives no guarantee about existing rows.
 
 For local models, omitting `partition` means `:device`. Accounts using the same database share those rows. Choose `partition: :account` for one account or `partition: :subject` for one delegated profile. Use a symbol once. The compiler records the scope without an identity.
 
@@ -27,7 +27,7 @@ The development reader accepts an explicit `partition` only as the string `devic
 
 Without session ports, direct reads of explicitly scoped account and subject models return `NoSession`. This includes missing IDs, cached misses and empty queries. A saved login cannot authorize a read on its own. Device rows remain readable in this setup.
 
-**Development limitation.** On the 7.0 branch, reopening a signed database without session ports exposed a cached GraphQL row in an offline host check. Keep public and signed data in separate databases until [replica isolation is verified](../PLAN-7.md).
+**Development limitation.** On the 7.0 branch, reopening a signed database without session ports exposed a cached GraphQL row in an offline host check. Keep public and signed data in separate databases until replica isolation is verified.
 
 Keep the original credential store attached when reopening a signed database. Connecting an empty store can trigger a reset and prevent later recovery with the original store.
 
@@ -180,7 +180,7 @@ Returning only the same IDs refreshes no card fields. A local observation can us
 
 ## Reopening a replica at a different address
 
-**Development limitation.** The current 7.0 branch returned a row from port 443 after reopening the same file on port 8443. This happened before the first request to port 8443. Keep each server's data in a separate file until [origin isolation passes](../PLAN-7.md). Preserve existing files during upgrades.
+**Development limitation.** The current 7.0 branch returned a row from port 443 after reopening the same file on port 8443. This happened before the first request to port 8443. Keep each server's data in a separate file until origin isolation is verified. Preserve existing files during upgrades.
 
 In the 7.0 design, the scheme, host and effective port identify the origin. For the same public source and dataset, `https://a.test/graphql` and `https://A.test:443/query` share stored rows. The route still matters when sending a request. Use a distinct source namespace or environment for different datasets on one origin.
 
