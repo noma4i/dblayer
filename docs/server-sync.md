@@ -274,7 +274,8 @@ A numbered request is unresolved after an attempt with an unknown outcome: a los
 
 A failure of the HTTP executor leaves a numbered request unresolved if no answer arrived, even on its first attempt.
 If the failure wins, the direct caller gets `Http` with status 0. The database closes.
-The 7.0 design requires shutdown to end a pending receipt wait with `Closed`. This outcome still needs verification.
+In a Rust host diagnostic, a pending receipt wait returned `Closed` after the transport task panicked.
+The test observed this before requesting cleanup. It did not test an application calling close first.
 The end of a wait does not establish that the queued write failed.
 Only an eligible retry can resend the saved request unchanged. See [recovery limits and current exceptions](recovery-7.md).
 

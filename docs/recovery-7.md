@@ -257,8 +257,14 @@ When the server confirms that it lacks the document for a hash, DBLayer sends th
 Both attempts use the same request ID, sequence, credential, variables and response key.
 Each transmission uses a fresh envelope. The application keeps the original receipt.
 Only an authorized change of sequence starts a new numbered pair for that operation.
-Both transmissions count toward the send limit. If the hash used the last attempt, DBLayer saves the full document selection.
-It waits for explicit recovery before sending that document, even after reopening.
+
+The 7.0 design counts both transmissions toward the send limit. Selecting the document costs no attempt.
+If the hash uses the last attempt, the design requires saving the selection and waiting for explicit recovery, even after reopening.
+
+The development build underreported attempts in a Rust host test. The peer received the hash and the full document for one create.
+While the peer held the document reply, the queue showed 1 attempt instead of 2.
+After an orderly close and offline reopen, the same action still showed 1 attempt.
+This observation does not establish the remaining send allowance.
 
 ### Missing local data after a transport task panics
 
