@@ -264,7 +264,10 @@ If the hash uses the last attempt, the design requires saving the selection and 
 The development build underreported attempts in a Rust host test. The peer received the hash and the full document for one create.
 While the peer held the document reply, the queue showed 1 attempt instead of 2.
 After an orderly close and offline reopen, the same action still showed 1 attempt.
-This observation does not establish the remaining send allowance.
+In a separate run, DBLayer replayed the document after reopening.
+While the peer held the replay reply, the queue showed 2 attempts instead of 3.
+By then the test server had executed the create once.
+These queue samples do not establish which charge was missing or how many sends remained.
 
 ### Missing local data after a transport task panics
 
