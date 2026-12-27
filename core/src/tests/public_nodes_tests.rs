@@ -1815,6 +1815,80 @@ third open: {persisted:?}; through close: {through_close:?}");
     }).await;
 }
 
+/// V920: a create whose hash misses has two possible sends, the hash and the full document. The public count states both
+/// while the document reply is held and after an orderly close and offline reopen. The sign-in is not one of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn hash_miss_create_counts_two_sends_during_the_held_document_and_after_offline_reopen() {
+    let (peer, server_key, pin) = Peer::new();
+    within(async {
+        let mut model = ModelSpec::new("Draft", vec![FieldSpec::scalar("id", ScalarKind::Id), FieldSpec::scalar("text", ScalarKind::Str)]);
+        model.storage = Storage::Disk;
+        let mut create = ActionDeclaration::new("create", RootShape::Upsert);
+        (create.mutation, create.root) = (Some("CreateDraft".into()), Some("createDraft".into()));
+        model.actions.push(create);
+        let schema = json!({"models":[model],"operations":[]}).to_string();
+        let document = "mutation CreateDraft($text: String!) { createDraft(text: $text) { __typename id text } }";
+        let (directory, http, vault) = (tempfile::tempdir().unwrap(), Arc::new(SignedPeer::new(peer)), Arc::new(Vault::default()));
+        let open = |executor: Arc<dyn Transport>| {
+            let config = Config { path: Some(directory.path().join("count.sqlite").to_str().unwrap().to_owned()) };
+            let mut ports = signed_ports(http.clone(), server_key.clone(), pin.clone(), vault.clone());
+            ports.executor = Some(executor);
+            let options = OpenOptions { operations: vec![OperationDefinition { name: "CreateDraft".into(), document: document.into() }] };
+            let schema = schema.clone();
+            async move { OpenDatabase::new().open_with_clock(config, schema, ports, TestClock::new(1_000), options, None).await }
+        };
+        // Queue entries hold their key: the identities are compared only, the counts alone are formatted.
+        let sample = |database: Arc<Database>| async move {
+            match first_value(&database, ReadRequest::Operations).await {
+                Ok(Some(ReadValue::Operations { items, .. })) => Ok((items.iter().map(|one| (one.seq, one.row_id.clone(), one.key.clone(), one.model.clone(), one.action.clone())).collect::<Vec<_>>(), items.iter().map(|one| one.attempts).collect::<Vec<_>>())),
+                other => Err(format!("{other:?}")),
+            }
+        };
+        let account = |database: &Database| database.session_status().map(|status| (status.phase, status.identity)).map_err(|error| format!("{error:?}"));
+        let sends = || (http.handoffs.lock().unwrap().clone(), http.attempts.load(Ordering::SeqCst));
+
+        let ((arrived, arrival), (release, released)) = (tokio::sync::oneshot::channel(), tokio::sync::oneshot::channel());
+        let database = open(Arc::new(LostDocumentReply { peer: http.clone(), hold: Mutex::new(Some((arrived, released))), unwind: None })).await.expect("setup: signed open refused");
+        database.set_online(true).await.expect("setup: online switch refused");
+        database.session_call("signIn".into(), json!({"value":"account"}).to_string()).await.expect("setup: login refused");
+        let accepted = database.create(database.session_epoch(), "Draft".into(), r#"{"text":"held"}"#.into(), "{}".into()).await.expect("setup: create refused");
+        let arrived = matches!(tokio::time::timeout(Duration::from_secs(2), arrival).await, Ok(Ok(())));
+        let held = sample(database.clone()).await;
+        // The receiver lives as long as the hold: still open after the sample means neither expired nor dropped before it.
+        let still_held = !release.is_closed();
+        let verified = account(&database);
+        let during_hold = sends();
+        let first_close = close_outcome(database).await;
+        drop(release);
+
+        // Offline on the same file and vault: `set_online` and sign-in are never called on this open.
+        let database = open(http.clone()).await.expect("setup: offline reopen refused");
+        let restored_account = account(&database);
+        let restored = sample(database.clone()).await;
+        let second_close = close_outcome(database).await;
+        let through_close = sends();
+
+        assert!(arrived && still_held, "invalid hold, no count verdict: (full document held, still held after the sample) = ({arrived}, {still_held})");
+        assert_eq!((first_close, second_close), ("closed", "closed"), "cleanup: close over the held reply, close after the reopen");
+        // Opened requests hold secrets: only the verdict is formatted.
+        let bound = match http.sent.lock().unwrap().as_slice() {
+            [login, hash, full] => ["method", "path", "audience", "kid", "requestId", "sequence", "credential", "responseKey"].iter().all(|field| !hash[*field].is_null() && hash[*field] == full[*field])
+                && hash["credential"] == login["credential"] && hash["body"]["query"].is_null() && full["body"]["query"] == document && hash["body"]["variables"] == full["body"]["variables"],
+            _ => false,
+        };
+        let executed = http.exchanges.lock().unwrap().iter().map(|one| (one.signed, one.document.clone(), one.variables.clone())).collect::<Vec<_>>();
+        assert!(bound, "setup: not one authenticated binding carried by the hash and then the full document");
+        assert_eq!((executed, http.faults.lock().unwrap().len()), (vec![(true, json!(document), json!({"text":"held"}))], 0), "setup: (executions, peer faults)");
+        assert_eq!((during_hold, through_close), ((FIRST.to_vec(), 3), (FIRST.to_vec(), 3)), "setup: (forms, transport calls with the sign-in) during the hold and through offline cleanup");
+        assert!(matches!(&verified, Ok((SessionStanding::Active, Some(_)))) && restored_account == verified, "setup: not the same verified account after the reopen");
+        let (held, restored) = (held.expect("setup: no queue value during the hold"), restored.expect("setup: no queue value after the reopen"));
+        let temporary = accepted.optimistic_value.as_ref().map(|row| row.id.as_str());
+        assert!(matches!(held.0.as_slice(), [(seq, row, key, model, action)] if accepted.operation == Some(*seq) && temporary == Some(row.as_str()) && !key.is_empty() && model == "Draft" && action == "create"), "setup: the queue during the hold is not the original create alone");
+        assert!(restored.0 == held.0, "outcome: the reopened queue does not hold the same action");
+        assert_eq!((held.1, restored.1), (vec![2], vec![2]), "outcome: public attempts (during the hold, after the offline reopen)");
+    }).await;
+}
+
 /// The send allowance of one durable mutation cycle as specified for recovery. It is not read from the retry code.
 const DURABLE_SENDS: usize = 40;
 
