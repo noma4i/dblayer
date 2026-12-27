@@ -1889,6 +1889,90 @@ async fn hash_miss_create_counts_two_sends_during_the_held_document_and_after_of
     }).await;
 }
 
+/// V923: the public queue count of one create while the reply of its third send is held, after an orderly close over an
+/// unavailable document reply, an offline reopen and an online switch. No claim on a delta, a debit, settlement or a later count.
+#[tokio::test(flavor = "multi_thread")]
+async fn hash_miss_create_shows_three_attempts_during_the_held_resend_after_close_reopen_and_online() {
+    let (peer, server_key, pin) = Peer::new();
+    within(async {
+        let mut model = ModelSpec::new("Draft", vec![FieldSpec::scalar("id", ScalarKind::Id), FieldSpec::scalar("text", ScalarKind::Str)]);
+        model.storage = Storage::Disk;
+        let mut create = ActionDeclaration::new("create", RootShape::Upsert);
+        (create.mutation, create.root) = (Some("CreateDraft".into()), Some("createDraft".into()));
+        model.actions.push(create);
+        let schema = json!({"models":[model],"operations":[]}).to_string();
+        let document = "mutation CreateDraft($text: String!) { createDraft(text: $text) { __typename id text } }";
+        let (directory, http, vault) = (tempfile::tempdir().unwrap(), Arc::new(SignedPeer::new(peer)), Arc::new(Vault::default()));
+        let open = |executor: Arc<dyn Transport>| {
+            let config = Config { path: Some(directory.path().join("resend.sqlite").to_str().unwrap().to_owned()) };
+            let mut ports = signed_ports(http.clone(), server_key.clone(), pin.clone(), vault.clone());
+            ports.executor = Some(executor);
+            let options = OpenOptions { operations: vec![OperationDefinition { name: "CreateDraft".into(), document: document.into() }] };
+            let schema = schema.clone();
+            async move { OpenDatabase::new().open_with_clock(config, schema, ports, TestClock::new(1_000), options, None).await.expect("setup: signed open refused") }
+        };
+        // Queue entries hold their key: the identities are compared only, the counts alone are formatted.
+        let split = |items: &[OperationInfo]| (items.iter().map(|one| (one.seq, one.row_id.clone(), one.key.clone(), one.model.clone(), one.action.clone())).collect::<Vec<_>>(), items.iter().map(|one| one.attempts).collect::<Vec<_>>());
+        let sends = || (http.handoffs.lock().unwrap().clone(), http.attempts.load(Ordering::SeqCst));
+
+        let ((arrived, arrival), (release, released)) = (tokio::sync::oneshot::channel(), tokio::sync::oneshot::channel());
+        let database = open(Arc::new(LostDocumentReply { peer: http.clone(), hold: Mutex::new(Some((arrived, released))), unwind: None })).await;
+        // Errors of an open handle are collected as fixed text, so it is closed within its bound before any verdict.
+        let first = tokio::time::timeout(Duration::from_secs(3), async {
+            database.set_online(true).await.map_err(|_| "online switch refused")?;
+            database.session_call("signIn".into(), json!({"value":"account"}).to_string()).await.map_err(|_| "login refused")?;
+            let accepted = database.create(database.session_epoch(), "Draft".into(), r#"{"text":"held"}"#.into(), "{}".into()).await.map_err(|_| "create refused")?;
+            if !matches!(tokio::time::timeout(Duration::from_secs(2), arrival).await, Ok(Ok(()))) { return Err("no full document within 2 s"); }
+            let Ok(Some(ReadValue::Operations { items, .. })) = first_value(&database, ReadRequest::Operations).await else { return Err("no queue value during the first hold") };
+            // The receiver lives as long as the hold: still open after the sample means neither expired nor dropped before it.
+            if release.is_closed() { return Err("the first hold ended before the identity sample"); }
+            Ok::<_, &'static str>((accepted, split(&items).0))
+        }).await.unwrap_or(Err("the first phase is unanswered within 3 s"));
+        let first_close = close_outcome(database).await;
+        drop(release);
+        let (accepted, original) = first.unwrap_or_else(|error| panic!("setup: {error}; first close: {first_close}"));
+        assert_eq!(first_close, "closed", "setup: close over the unavailable document reply");
+        let temporary = accepted.optimistic_value.as_ref().map(|row| row.id.as_str());
+        assert!(matches!(original.as_slice(), [(seq, row, key, model, action)] if accepted.operation == Some(*seq) && temporary == Some(row.as_str()) && !key.is_empty() && model == "Draft" && action == "create"), "setup: the queue is not the original create alone");
+        assert_eq!(sends(), (FIRST.to_vec(), 3), "setup: (forms, transport calls with the sign-in) before the resend");
+
+        let ((arrived, arrival), (release, released)) = (tokio::sync::oneshot::channel(), tokio::sync::oneshot::channel());
+        let replay = Arc::new(HeldReply { peer: http.clone(), hold: Mutex::new(Some((arrived, released))), lines: Mutex::default(), expired: AtomicBool::new(false) });
+        let database = open(replay.clone()).await;
+        let second = tokio::time::timeout(Duration::from_secs(3), async {
+            database.set_online(true).await.map_err(|_| "online switch after the reopen refused")?;
+            if !matches!(tokio::time::timeout(Duration::from_secs(2), arrival).await, Ok(Ok(()))) { return Err("no resend held within 2 s"); }
+            let Ok(Some(ReadValue::Operations { items, .. })) = first_value(&database, ReadRequest::Operations).await else { return Err("no queue value during the hold") };
+            // Taken before the release, so a later request cannot change these verdicts.
+            let during_hold = (sends(), http.exchanges.lock().unwrap().len(), http.faults.lock().unwrap().len());
+            if release.is_closed() || replay.expired.load(Ordering::SeqCst) { return Err("invalid hold, no count verdict: the resend hold ended before the sample"); }
+            Ok::<_, &'static str>((split(&items), during_hold))
+        }).await.unwrap_or(Err("the second phase is unanswered within 3 s"));
+        let _ = release.send(());
+        let second_close = close_outcome(database).await;
+        // Recorded apart from the count, which stays the first verdict over a valid hold.
+        if second_close != "closed" { eprintln!("cleanup: second close: {second_close}"); }
+
+        let ((identity, attempts), during_hold) = second.unwrap_or_else(|error| panic!("setup: {error}; second close: {second_close}"));
+        // Opened requests hold secrets: only the verdict is formatted.
+        let bound = match http.sent.lock().unwrap().as_slice() {
+            [login, hash, full, again, ..] => {
+                // The peer faults a document that differs from the hash sent with it; the fault count below is zero.
+                let digest = |one: &Value| one["body"]["extensions"]["persistedQuery"]["sha256Hash"].clone();
+                ["method", "path", "audience", "kid", "requestId", "sequence", "credential", "responseKey"].iter().all(|field| !full[*field].is_null() && hash[*field] == full[*field] && full[*field] == again[*field])
+                    && full["credential"] == login["credential"] && full["sequence"] == 2 && hash["body"]["query"].is_null() && full["body"]["query"] == document && full["body"] == again["body"]
+                    && digest(hash).is_string() && digest(hash) == digest(full) && [hash, full, again].iter().all(|one| one["body"]["variables"] == json!({"text":"held"}))
+            }
+            _ => false,
+        };
+        assert!(bound, "setup: the three requests do not carry one binding, the original variables and the hashed document");
+        assert_eq!(during_hold, ((vec!["hash", "document", "document"], 4), 1, 0), "setup: ((forms, transport calls with the sign-in), executions, peer faults) through the sample");
+        assert!(identity == original, "outcome: the queue during the resend does not hold the original create");
+        assert_eq!(attempts, vec![3], "outcome: public attempts while the third reply is held");
+        assert_eq!(second_close, "closed", "cleanup: close after the release");
+    }).await;
+}
+
 /// The send allowance of one durable mutation cycle as specified for recovery. It is not read from the retry code.
 const DURABLE_SENDS: usize = 40;
 
