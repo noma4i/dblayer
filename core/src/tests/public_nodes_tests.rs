@@ -1568,11 +1568,44 @@ async fn discard_of_an_executed_unanswered_create_is_in_flight_after_offline_reo
     }).await;
 }
 
+/// Records the request line of every call. The reply of the first GraphQL call that reaches the peer is held after the
+/// peer decided it, and delivered on release; `expired` records a hold the test did not release.
+struct HeldReply { peer: Arc<SignedPeer>, hold: Mutex<Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)>>, lines: Mutex<Vec<String>>, expired: AtomicBool }
+
+#[async_trait::async_trait]
+impl Transport for HeldReply {
+    fn app_headers(&self) -> HashMap<String, String> { self.peer.app_headers() }
+    fn rotate_connections(&self) {}
+    async fn send(&self, request: HttpRequest) -> RawOutcome {
+        self.lines.lock().unwrap().push(format!("{} {}", request.method, request.url));
+        let before = self.peer.handoffs.lock().unwrap().len();
+        let answer = self.peer.send(request).await;
+        if self.peer.handoffs.lock().unwrap().len() == before { return answer; }
+        let held = self.hold.lock().unwrap().take();
+        let Some((arrived, mut released)) = held else { return answer };
+        let _ = arrived.send(());
+        // The receiver outlives the flag, so a release refused without the flag means the caller dropped this call.
+        if !matches!(tokio::time::timeout(Duration::from_secs(4), &mut released).await, Ok(Ok(()))) { self.expired.store(true, Ordering::SeqCst); }
+        answer
+    }
+    async fn open_cable(&self, url: String, headers: HashMap<String, String>, timeout: u64, events: Arc<dyn CableEvents>) -> CableOutcome { self.peer.open_cable(url, headers, timeout, events).await }
+    async fn put(&self, target: PutTarget, file: PutFile, identity: TransferIdentity, progress: Arc<ByteProgress>) -> RawOutcome { self.peer.put(target, file, identity, progress).await }
+}
+
 /// The first value of a new stream. A refused claim or a late value is returned, so the caller keeps what it has seen.
 async fn first_value(database: &Database, request: ReadRequest) -> Result<Option<ReadValue>, String> {
     let stream = database.subscribe_values(database.session_epoch(), request);
     let Ok(ReadClaim::Claimed { reader }) = tokio::time::timeout(Duration::from_secs(1), stream.claim_reader()).await else { return Err("the claim was not granted".into()) };
     bounded("first value", stream.pull(reader)).await
+}
+
+/// Every `Draft` row of a new list, in id order.
+async fn listed_drafts(database: &Database) -> Result<Vec<(String, Vec<Cell>)>, String> {
+    let query = QuerySpec { model: "Draft".into(), relation: None, params_json: "{}".into(), conditions: Vec::new(), order: vec![QueryOrder { field: "id".into(), direction: SortDirection::Asc }], limit: None, offset: None, refresh_on_connect: false };
+    match first_value(database, ReadRequest::List { query }).await {
+        Ok(Some(ReadValue::Snapshot { rows, .. })) => Ok(row_contents(&rows)),
+        other => Err(format!("{other:?}")),
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1648,7 +1681,9 @@ async fn executed_create_survives_offline_reopen_after_its_transport_executor_is
         assert_eq!(close_outcome(database).await, "closed", "cleanup: close after the loss");
 
         // Offline on the same file and vault: `set_online` and sign-in are never called on this open.
-        let database = open(http.clone()).await.unwrap_or_else(|error| panic!("outcome: offline reopen refused: {error:?}"));
+        let ((replay_arrived, replay_arrival), (replay_release, replay_released)) = (tokio::sync::oneshot::channel(), tokio::sync::oneshot::channel());
+        let replay = Arc::new(HeldReply { peer: http.clone(), hold: Mutex::new(Some((replay_arrived, replay_released))), lines: Mutex::default(), expired: AtomicBool::new(false) });
+        let database = open(replay.clone()).await.unwrap_or_else(|error| panic!("outcome: offline reopen refused: {error:?}"));
         let status = database.session_status().map(|status| (status.phase, status.identity == account.identity)).map_err(|error| format!("{error:?}"));
         let kept = database.read_row(database.session_epoch(), "Draft".into(), temporary.clone()).await.map(|row| row.map(|row| (row.id, row.cells))).map_err(|error| format!("{error:?}"));
         let shown = match first_value(&database, ReadRequest::Operations).await {
@@ -1663,6 +1698,45 @@ async fn executed_create_survives_offline_reopen_after_its_transport_executor_is
         let offline = (status, queue_length, entries(items) == original, kept, unharmed, sent());
         // Printed as observed, so a later hang or panic keeps it. No entry of the queue is formatted: it holds its key.
         eprintln!("offline (account, queue length, same operation, row, unharmed, sends): {offline:?}; (status, attempts, error, blocked by): {state:?}");
+
+        // Settlement is the publication of an empty queue after the online switch; its stream holds the queue first.
+        let stream = database.subscribe_values(database.session_epoch(), ReadRequest::Operations);
+        let claim = tokio::time::timeout(Duration::from_secs(1), stream.claim_reader()).await;
+        let reader = match claim { Ok(ReadClaim::Claimed { reader }) => Some(reader), _ => None };
+        let snapshot = match reader { Some(reader) => bounded("queue before online", stream.pull(reader)).await, None => Err("the claim was not granted".into()) };
+        let positive = matches!(&snapshot, Ok(Some(ReadValue::Operations { items, .. })) if entries(items) == original);
+        let unread = match &snapshot { Ok(Some(ReadValue::Operations { .. })) => None, other => Some(format!("{other:?}")) };
+        let before_online = (positive, sent(), replay.lines.lock().unwrap().len());
+        let switched = database.set_online(true).await.map_err(|error| format!("{error:?}"));
+
+        // The peer has decided the replay and its reply has not been delivered. The exchange is judged before any sample.
+        let arrived = matches!(tokio::time::timeout(Duration::from_secs(2), replay_arrival).await, Ok(Ok(())));
+        // Names of the fields of the replay that differ from the executed request. Values hold secrets.
+        let changed = || http.sent.lock().unwrap().get(3).map(|replay| ["method", "path", "audience", "kid", "requestId", "sequence", "credential", "responseKey", "body"].into_iter().filter(|field| requests[2][*field] != replay[*field]).collect::<Vec<_>>());
+        let held_changed = changed();
+        let held_faults = http.faults.lock().unwrap().len();
+        let held_executions = admitted().len();
+        let held_forms = http.handoffs.lock().unwrap().clone();
+        let held_lines = replay.lines.lock().unwrap().clone();
+        let exchange_valid = held_changed == Some(Vec::new()) && held_faults == 0 && held_executions == 1 && held_forms == ["hash", "document", "document"] && held_lines == ["POST https://peer.test/graphql"];
+        let held_queue = match first_value(&database, ReadRequest::Operations).await {
+            Ok(Some(ReadValue::Operations { items, .. })) => Ok((items.len(), entries(&items) == original)),
+            other => Err(format!("{other:?}")),
+        };
+        let held_rows = listed_drafts(&database).await;
+        let held_account = database.session_status().map(|status| (status.phase, status.identity == account.identity)).map_err(|error| format!("{error:?}"));
+        let released_by_test = replay_release.send(()).is_ok();
+        let expired = replay.expired.load(Ordering::SeqCst);
+        // Only a valid hold makes the samples above a verdict on the held state.
+        let hold = if held_faults != 0 { "invalid peer exchange: the peer refused a request" }
+            else if !arrived { "missing: no reply of the replay was held within 2 s" }
+            else if expired { "expired before the release" }
+            else if !released_by_test { "dropped: the transport call ended before the release" }
+            else if !exchange_valid { "invalid peer exchange: the replay is not the executed request sent once more" }
+            else { "valid" };
+        eprintln!("before online (same queue, sends, transport entries): {before_online:?}, unread {unread:?}; online call: {switched:?}");
+        eprintln!("hold: {hold} (arrived {arrived}, released by the test {released_by_test}, expired {expired}); exchange (changed, faults, executions, forms, lines): ({held_changed:?}, {held_faults}, {held_executions}, {held_forms:?}, {held_lines:?})");
+        eprintln!("samples, a held-state verdict only when the hold is valid: queue (length, same) {held_queue:?}; rows {held_rows:?}; account {held_account:?}");
         assert_eq!(close_outcome(database).await, "closed", "cleanup: close of the second handle");
     }).await;
 }
