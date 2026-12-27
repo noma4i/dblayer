@@ -475,6 +475,50 @@ async fn state_iterator_redelivers_current_rows_after_its_woken_data_wait_is_dro
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn state_iterator_recovers_latest_row_after_two_edits_and_abandoned_wake() {
+    within(async {
+        let notes = open_notes().await;
+        let subscribe = || notes.database.subscribe_values(notes.database.session_epoch(), ReadRequest::List { query: notes.query.clone() });
+        let (stream, peer) = (subscribe(), subscribe());
+        let (reader, first_revision, first_rows) = claim_and_read(&stream).await.expect("setup: target initial value");
+        let (peer_reader, mut peer_revision, mut peer_rows) = claim_and_read(&peer).await.expect("setup: observer initial value");
+        let expected = |text: &str| vec![(notes.id.clone(), vec![Cell::Text { value: text.into() }])];
+        assert_eq!(contents(&first_rows), expected("kept"));
+        assert_eq!(contents(&peer_rows), expected("kept"));
+
+        let mut outstanding = Box::pin(stream.pull(reader));
+        let wakes = Arc::new(Wakes::default());
+        let pending = poll_with(outstanding.as_mut(), &std::task::Waker::from(wakes.clone()));
+        assert!(pending.is_pending(), "setup: target wait was not pending: {pending:?}");
+        let competing = bounded("competing wait", stream.pull(reader)).await;
+        assert!(matches!(competing, Ok(Some(ReadValue::Ended { cause: EndCause::Invalid { .. } }))), "setup: wait was not outstanding: {competing:?}");
+        let early = tokio::time::timeout(std::time::Duration::ZERO, wakes.0.notified()).await;
+        assert!(early.is_err(), "setup: notification before writes");
+
+        for text in ["first", "second"] {
+            notes.database.update(notes.database.session_epoch(), "Note".into(), notes.id.clone(), serde_json::json!({"text": text}).to_string(), "{}".into()).await.unwrap();
+            let observed = bounded("observer update", peer.pull(peer_reader)).await.map_err(|_| "observer timed out");
+            let Some((revision, rows)) = advance(&observed, peer_revision, &peer_rows) else { panic!("setup: observer did not advance: {observed:?}") };
+            assert_eq!(contents(&rows), expected(text), "setup: observer order: {observed:?}");
+            peer_revision = revision;
+            peer_rows = rows;
+            if text == "first" {
+                tokio::time::timeout(std::time::Duration::from_secs(1), wakes.0.notified()).await.expect("setup: target was not notified before the second edit");
+            }
+        }
+        drop(outstanding);
+        let result = bounded("renewed demand", stream.pull(reader)).await;
+        stream.release_reader(reader);
+        peer.release_reader(peer_reader);
+        notes.database.close_database().await.unwrap();
+
+        let advanced = advance(&result.as_ref().map(|value| value.clone()).map_err(|_| "renewed demand timed out"), first_revision, &first_rows);
+        assert!(matches!(&advanced, Some((revision, rows)) if *revision >= peer_revision && contents(rows) == expected("second")),
+            "renewed demand must cover the second edit from the accepted base; initial revision {first_revision}, observer revision {peer_revision}, answer {result:?}");
+    }).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn change_stream_keeps_its_event_after_the_woken_wait_is_dropped() {
     within(async {
         let notes = open_notes().await;
