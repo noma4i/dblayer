@@ -836,6 +836,13 @@ impl SessionState {
     pub(super) fn calling(&mut self, pending: PendingCall, attempts: u64, phase: AttemptPhase, input: SessionInput, fx: &mut Vec<SessionEffect>) {
         let mine = |request_id: RequestId, attempt_id: AttemptId| pending.request_id == request_id && phase == AttemptPhase::InFlight(attempt_id);
         if matches!(&input, SessionInput::HttpFailed { attempt_id } if mine(pending.request_id, *attempt_id)) {
+            // A numbered queued write gets no landing: its pair, owner and operation stay for the replay after the reopen.
+            if pending.author == Some(OUTBOX_AUTHOR) && pending.class != OperationClass::Sessionless {
+                self.mark_unresolved(&pending);
+                self.phase = SessionPhase::AwaitingClose { answered: pending.request_id };
+                fx.push(SessionEffect::ExecutorFailed);
+                return;
+            }
             self.failed_batch = Some(self.next_batch);
             self.land(pending, Err(SessionError::Http { status: 0 }), None, None, false, fx);
             return;

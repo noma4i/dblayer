@@ -7,6 +7,7 @@ The generator validates [unused source declarations](docs/data-sources.md). Bind
 At open, the development reader requires a JSON object for each compiled model and checks explicit [local partition values](docs/data-sources.md). Without session ports it withholds the saved identity and refuses direct reads and creates on account and subject models. Read checks include [local attachment metadata and URLs](docs/recovery-7.md#restoring-a-signed-database). Keep scoped models out of deployed schemas until account isolation and upgrade checks pass.
 
 For numbered GraphQL writes, [document fallback](docs/recovery-7.md#document-fallback) keeps the original request identity.
+If the HTTP executor stops after a queued create reaches the server, [recovery](docs/recovery-7.md#missing-local-data-after-a-transport-task-panics) keeps the create linked to its saved request.
 
 Cable uses a fresh [subscription ID](docs/cable-protocol.md#subscription-lifetime-in-dblayer-7) when readers return on the same socket.
 An accepted WebSocket 4429 pause survives reader replacement, including when the server closes before the first challenge.

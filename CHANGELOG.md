@@ -8,6 +8,7 @@
 
 ### Fixed
 
+- Preserve queued creates through HTTP executor loss and replay after reopening.
 - Refuse direct writes to restricted local models without session verification ports.
 - Refuse restricted local attachment reads without session verification ports.
 - Reject positional arrays in the compiled model list when opening a database.

@@ -216,7 +216,7 @@ pub enum SessionPhase {
     Calling { pending: PendingCall, attempts: u64, phase: AttemptPhase },
     Landing { pending: PendingCall, batch: BatchId, writing: bool, answer: SessionAnswer, identity: Option<Digest>, sequence: Option<u64>, server_ended: bool, authentication: Option<bool> },
     Blocked { pending: Option<PendingCall>, reason: Block },
-    /// The retained landing of `answered` is committed: nothing is in flight and nothing is sent, commands queue until `Closing`.
+    /// The executor of the pair `answered` is lost: its retained landing is committed, or a queued write needs none. Nothing is in flight, commands queue until `Closing`.
     AwaitingClose { answered: RequestId },
     Closed,
 }

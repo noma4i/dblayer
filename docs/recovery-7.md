@@ -262,7 +262,7 @@ It waits for explicit recovery before sending that document, even after reopenin
 
 ### Missing local data after a transport task panics
 
-The development build failed a Rust host diagnostic. DBLayer 7.0 must restore the confirmed row after recovery.
+The Rust host test reproduced a lost create before the fix.
 The test server executed a create once. The test triggered a panic in the transport task before it returned the reply.
 After the operations stream ended, the test closed the database and reopened it offline.
 The temporary row and queued create were still present.
@@ -271,7 +271,12 @@ During that hold, separate reads found an empty queue and an empty collection.
 After the server released the reply, the confirmed row was still missing.
 Both remained empty after another orderly close and offline open.
 
-If this happens, check the server result before submitting another create. An empty local queue does not establish that the write failed.
+With the fix, the same test found the queued create and temporary row while the server held the reply.
+After release, the confirmed row replaced the temporary row and the queue emptied.
+Another offline open showed the confirmed row. The server executed the create once.
+This check covers a transport task failure with sends remaining. It does not cover process death or repair previously detached writes.
+
+If you encounter missing data, check the server result before submitting another create. An empty local queue does not establish that the write failed.
 
 ### Discard after a lost reply
 
