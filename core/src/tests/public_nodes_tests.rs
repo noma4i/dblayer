@@ -1568,6 +1568,13 @@ async fn discard_of_an_executed_unanswered_create_is_in_flight_after_offline_reo
     }).await;
 }
 
+/// The first value of a new stream. A refused claim or a late value is returned, so the caller keeps what it has seen.
+async fn first_value(database: &Database, request: ReadRequest) -> Result<Option<ReadValue>, String> {
+    let stream = database.subscribe_values(database.session_epoch(), request);
+    let Ok(ReadClaim::Claimed { reader }) = tokio::time::timeout(Duration::from_secs(1), stream.claim_reader()).await else { return Err("the claim was not granted".into()) };
+    bounded("first value", stream.pull(reader)).await
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn executed_create_survives_offline_reopen_after_its_transport_executor_is_lost() {
     let (peer, server_key, pin) = Peer::new();
@@ -1639,6 +1646,24 @@ async fn executed_create_survives_offline_reopen_after_its_transport_executor_is
         let stopped = database.session_status().map(|status| status.phase);
         assert!(matches!(stopped, Err(DbError::Closed { .. })), "outcome: session status after the end of the stream, before cleanup: {stopped:?}");
         assert_eq!(close_outcome(database).await, "closed", "cleanup: close after the loss");
+
+        // Offline on the same file and vault: `set_online` and sign-in are never called on this open.
+        let database = open(http.clone()).await.unwrap_or_else(|error| panic!("outcome: offline reopen refused: {error:?}"));
+        let status = database.session_status().map(|status| (status.phase, status.identity == account.identity)).map_err(|error| format!("{error:?}"));
+        let kept = database.read_row(database.session_epoch(), "Draft".into(), temporary.clone()).await.map(|row| row.map(|row| (row.id, row.cells))).map_err(|error| format!("{error:?}"));
+        let shown = match first_value(&database, ReadRequest::Operations).await {
+            Ok(Some(ReadValue::Operations { items, .. })) => Ok(items),
+            other => Err(format!("{other:?}")),
+        };
+        let items = shown.as_deref().unwrap_or_default();
+        let state = items.iter().map(|one| (one.status, one.attempts, one.error.clone(), one.blocked_by)).collect::<Vec<_>>();
+        // Waiting to be sent or being sent, with no failure and no block. Which of the two is not asserted.
+        let unharmed = items.iter().all(|one| matches!(one.status, crate::ffi::OperationQueueStatus::Pending | crate::ffi::OperationQueueStatus::Sending) && one.error.is_none() && one.blocked_by.is_none());
+        let queue_length = shown.as_ref().map(Vec::len).map_err(String::clone);
+        let offline = (status, queue_length, entries(items) == original, kept, unharmed, sent());
+        // Printed as observed, so a later hang or panic keeps it. No entry of the queue is formatted: it holds its key.
+        eprintln!("offline (account, queue length, same operation, row, unharmed, sends): {offline:?}; (status, attempts, error, blocked by): {state:?}");
+        assert_eq!(close_outcome(database).await, "closed", "cleanup: close of the second handle");
     }).await;
 }
 
