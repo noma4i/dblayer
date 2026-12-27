@@ -530,6 +530,37 @@ async fn change_stream_keeps_its_event_after_the_woken_wait_is_dropped() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn change_stream_delivers_after_an_accepted_event_and_abandoned_pending_wait() {
+    within(async {
+        let notes = open_notes().await;
+        let stream = notes.database.subscribe_values(notes.database.session_epoch(), ReadRequest::Changes);
+        let ReadClaim::Claimed { reader } = stream.claim_reader().await else { panic!("reader refused") };
+        let ready = bounded("ready", stream.pull(reader)).await;
+        let first_id = notes.database.create(notes.database.session_epoch(), "Note".into(), r#"{"text":"first"}"#.into(), "{}".into()).await.unwrap().optimistic_value.unwrap().id;
+        let first = bounded("first event", stream.pull(reader)).await;
+
+        let mut abandoned = Box::pin(stream.pull(reader));
+        let pending = poll_with(abandoned.as_mut(), std::task::Waker::noop());
+        let was_pending = pending.is_pending();
+        drop(abandoned);
+
+        let second_id = notes.database.create(notes.database.session_epoch(), "Note".into(), r#"{"text":"second"}"#.into(), "{}".into()).await.unwrap().optimistic_value.unwrap().id;
+        let second = bounded("second event", stream.pull(reader)).await;
+        let first_row = notes.database.read_row(notes.database.session_epoch(), "Note".into(), first_id.clone()).await;
+        let second_row = notes.database.read_row(notes.database.session_epoch(), "Note".into(), second_id.clone()).await;
+        stream.release_reader(reader);
+        notes.database.close_database().await.unwrap();
+
+        let matches_id = |answer: &Result<Option<ReadValue>, String>, id: &str| matches!(answer, Ok(Some(ReadValue::Changes { rows, .. })) if rows.len() == 1 && rows[0].model == "Note" && rows[0].id == id);
+        assert_eq!(ready, Ok(Some(ReadValue::Ready)), "initial event: {ready:?}");
+        assert!(first_row.is_ok_and(|row| row.is_some()) && second_row.is_ok_and(|row| row.is_some()) && first_id != second_id, "both distinct writes must persist");
+        assert!(matches_id(&first, &first_id), "first event: {first:?}");
+        assert!(was_pending, "later wait completed before the second write: {pending:?}");
+        assert!(matches_id(&second, &second_id), "expected first id {first_id}, second id {second_id}; first event {first:?}; next event after abandoning the wait {second:?}");
+    }).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn device_reader_keeps_delivering_local_rows_after_a_session_reset() {
     within(async {
         let notes = open_notes().await;
